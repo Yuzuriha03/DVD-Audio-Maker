@@ -6,6 +6,7 @@ mod logs;
 mod native;
 mod profile;
 mod task;
+mod ui_text;
 mod updates;
 
 use std::{io::Write, path::PathBuf};

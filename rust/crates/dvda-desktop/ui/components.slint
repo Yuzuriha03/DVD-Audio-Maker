@@ -1,0 +1,899 @@
+// Reusable Fluent-style building blocks for the desktop UI.
+
+import { Button, LineEdit, Spinner } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+
+export enum Severity { info, success, warning, error }
+
+// Keyboard focus indicator drawn around custom controls. Only shown after
+// keyboard navigation so mouse users do not see a lingering ring.
+component FocusRing inherits Rectangle {
+    in property <length> radius: Theme.radius-control;
+    border-radius: self.radius + 3px;
+    border-width: 2px;
+    border-color: Theme.text;
+}
+
+export component Icon inherits Image {
+    in property <length> size: 16px;
+    width: self.size;
+    height: self.size;
+    image-fit: contain;
+    colorize: Theme.text;
+    accessible-role: none;
+}
+
+// Page section header: a short label above a group of cards.
+export component GroupHeader inherits Text {
+    color: Theme.text;
+    font-size: Theme.body;
+    font-weight: 600;
+    accessible-role: text;
+}
+
+// Fluent SettingsCard: icon, title and description on the left, the control on
+// the right. `flat` removes the card chrome for rows nested inside an Expander.
+export component SettingsCard inherits Rectangle {
+    in property <image> icon;
+    in property <bool> has-icon: true;
+    in property <string> title;
+    in property <string> description;
+    in property <bool> enabled: true;
+    in property <bool> flat: false;
+    in property <bool> clickable: false;
+    in property <image> action-icon: @image-url("icons/chevron-right.svg");
+    callback clicked();
+
+    accessible-role: groupbox;
+    accessible-label: root.title;
+    accessible-description: root.description;
+    accessible-enabled: root.enabled;
+
+    border-radius: Theme.radius-card;
+    border-width: root.flat ? 0px : 1px;
+    border-color: Theme.card-stroke;
+    background: root.flat ? transparent : (root.clickable && touch.pressed ? Theme.card-secondary : root.clickable && touch.has-hover ? Theme.control-hover : Theme.card);
+    animate background { duration: 100ms; }
+    min-height: root.flat ? 52px : 64px;
+
+    touch := TouchArea {
+        enabled: root.clickable && root.enabled;
+        mouse-cursor: root.clickable && root.enabled ? MouseCursor.pointer : MouseCursor.default;
+        clicked => { root.clicked(); }
+    }
+    if root.clickable : Rectangle {
+        accessible-role: button;
+        accessible-label: root.title;
+        accessible-description: root.description;
+        accessible-enabled: root.enabled;
+        accessible-action-default => {
+            if root.enabled { root.clicked(); }
+        }
+    }
+    focus := FocusScope {
+        enabled: root.clickable && root.enabled;
+        focus-on-click: false;
+        focus-on-tab-navigation: root.clickable && root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    if focus.has-focus : FocusRing { x: -3px; y: -3px; width: parent.width + 6px; height: parent.height + 6px; radius: Theme.radius-card; }
+
+    VerticalLayout {
+        padding-left: root.flat ? 0px : Theme.card-padding;
+        padding-right: root.flat ? 0px : Theme.card-padding;
+        padding-top: root.flat ? 10px : 13px;
+        padding-bottom: root.flat ? 10px : 13px;
+        spacing: 12px;
+        HorizontalLayout {
+            spacing: 16px;
+            if root.has-icon : VerticalLayout {
+                alignment: center;
+                Icon {
+                    source: root.icon;
+                    size: 20px;
+                    colorize: root.enabled ? Theme.text : Theme.text-disabled;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 2px;
+                horizontal-stretch: 1;
+                Text {
+                    text: root.title;
+                    color: root.enabled ? Theme.text : Theme.text-disabled;
+                    font-size: Theme.body;
+                    wrap: word-wrap;
+                }
+                if root.description != "" : Text {
+                    text: root.description;
+                    color: root.enabled ? Theme.text-secondary : Theme.text-disabled;
+                    font-size: Theme.caption;
+                    wrap: word-wrap;
+                }
+            }
+            HorizontalLayout {
+                alignment: end;
+                horizontal-stretch: 0;
+                VerticalLayout {
+                    alignment: center;
+                    @children
+                }
+            }
+            if root.clickable : VerticalLayout {
+                alignment: center;
+                Icon {
+                    source: root.action-icon;
+                    size: 14px;
+                    colorize: Theme.text-secondary;
+                }
+            }
+        }
+    }
+}
+
+// Settings card whose control sits on its own full-width row below the title,
+// for wide controls such as segmented selectors with many options.
+export component StackedCard inherits Rectangle {
+    in property <image> icon;
+    in property <string> title;
+    in property <string> description;
+    in property <bool> enabled: true;
+    in property <bool> flat: false;
+
+    accessible-role: groupbox;
+    accessible-label: root.title;
+    accessible-description: root.description;
+    border-radius: Theme.radius-card;
+    border-width: root.flat ? 0px : 1px;
+    border-color: Theme.card-stroke;
+    background: root.flat ? transparent : Theme.card;
+
+    VerticalLayout {
+        padding-left: root.flat ? 0px : Theme.card-padding;
+        padding-right: root.flat ? 0px : Theme.card-padding;
+        padding-top: root.flat ? 10px : 13px;
+        padding-bottom: root.flat ? 10px : 14px;
+        spacing: 10px;
+        HorizontalLayout {
+            spacing: 16px;
+            VerticalLayout {
+                alignment: center;
+                Icon {
+                    source: root.icon;
+                    size: 20px;
+                    colorize: root.enabled ? Theme.text : Theme.text-disabled;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 2px;
+                horizontal-stretch: 1;
+                Text {
+                    text: root.title;
+                    color: root.enabled ? Theme.text : Theme.text-disabled;
+                    font-size: Theme.body;
+                    wrap: word-wrap;
+                }
+                if root.description != "" : Text {
+                    text: root.description;
+                    color: root.enabled ? Theme.text-secondary : Theme.text-disabled;
+                    font-size: Theme.caption;
+                    wrap: word-wrap;
+                }
+            }
+        }
+        HorizontalLayout {
+            padding-left: 36px;
+            @children
+        }
+    }
+}
+
+// Folder or file picker presented as a settings card: title and description
+// with a Browse button, and the editable path on its own full-width row.
+export component PathCard inherits Rectangle {
+    in property <image> icon;
+    in property <string> title;
+    in property <string> description;
+    in-out property <string> text;
+    in property <string> placeholder;
+    in property <string> browse-label;
+    in property <bool> enabled: true;
+    in property <bool> flat: false;
+    callback browse();
+
+    accessible-role: groupbox;
+    accessible-label: root.title;
+    border-radius: Theme.radius-card;
+    border-width: root.flat ? 0px : 1px;
+    border-color: Theme.card-stroke;
+    background: root.flat ? transparent : Theme.card;
+
+    VerticalLayout {
+        padding-left: root.flat ? 0px : Theme.card-padding;
+        padding-right: root.flat ? 0px : Theme.card-padding;
+        padding-top: root.flat ? 10px : 13px;
+        padding-bottom: root.flat ? 10px : 14px;
+        spacing: 10px;
+        HorizontalLayout {
+            spacing: 16px;
+            VerticalLayout {
+                alignment: center;
+                Icon {
+                    source: root.icon;
+                    size: 20px;
+                    colorize: root.enabled ? Theme.text : Theme.text-disabled;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 2px;
+                horizontal-stretch: 1;
+                Text {
+                    text: root.title;
+                    color: root.enabled ? Theme.text : Theme.text-disabled;
+                    font-size: Theme.body;
+                    wrap: word-wrap;
+                }
+                if root.description != "" : Text {
+                    text: root.description;
+                    color: root.enabled ? Theme.text-secondary : Theme.text-disabled;
+                    font-size: Theme.caption;
+                    wrap: word-wrap;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                Button {
+                    text: root.browse-label;
+                    icon: @image-url("icons/folder-open.svg");
+                    icon-size: 16px;
+                    colorize-icon: true;
+                    enabled: root.enabled;
+                    clicked => { root.browse(); }
+                }
+            }
+        }
+        HorizontalLayout {
+            padding-left: 36px;
+            LineEdit {
+                text <=> root.text;
+                placeholder-text: root.placeholder;
+                enabled: root.enabled;
+                accessible-label: root.title;
+                accessible-description: root.description;
+                horizontal-stretch: 1;
+            }
+        }
+    }
+}
+
+// Collapsible card (Fluent SettingsExpander). Nested rows use `flat` cards.
+export component Expander inherits Rectangle {
+    in property <image> icon;
+    in property <string> title;
+    in property <string> description;
+    in-out property <bool> expanded: false;
+
+    border-radius: Theme.radius-card;
+    border-width: 1px;
+    border-color: Theme.card-stroke;
+    background: Theme.card;
+    clip: true;
+
+    VerticalLayout {
+        header := Rectangle {
+            min-height: 64px;
+            accessible-role: button;
+            accessible-label: root.title;
+            accessible-description: root.description;
+            accessible-expandable: true;
+            accessible-expanded: root.expanded;
+            accessible-action-default => { root.expanded = !root.expanded; }
+            accessible-action-expand => { root.expanded = !root.expanded; }
+            background: header-touch.has-hover ? Theme.subtle-hover : transparent;
+            border-top-left-radius: Theme.radius-card;
+            border-top-right-radius: Theme.radius-card;
+            animate background { duration: 100ms; }
+            header-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.expanded = !root.expanded; }
+            }
+            header-focus := FocusScope {
+                focus-on-click: false;
+                key-pressed(event) => {
+                    if event.text == Key.Return || event.text == " " {
+                        root.expanded = !root.expanded;
+                        return accept;
+                    }
+                    reject
+                }
+            }
+            if header-focus.has-focus : FocusRing { x: 0px; y: 0px; width: parent.width; height: parent.height; radius: Theme.radius-card - 3px; }
+            HorizontalLayout {
+                padding-left: Theme.card-padding;
+                padding-right: Theme.card-padding;
+                padding-top: 13px;
+                padding-bottom: 13px;
+                spacing: 16px;
+                VerticalLayout {
+                    alignment: center;
+                    Icon { source: root.icon; size: 20px; }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 2px;
+                    horizontal-stretch: 1;
+                    Text { text: root.title; color: Theme.text; font-size: Theme.body; wrap: word-wrap; }
+                    if root.description != "" : Text {
+                        text: root.description;
+                        color: Theme.text-secondary;
+                        font-size: Theme.caption;
+                        wrap: word-wrap;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 32px;
+                        height: 32px;
+                        border-radius: Theme.radius-control;
+                        background: header-touch.has-hover ? Theme.subtle-hover : transparent;
+                        Icon {
+                            source: @image-url("icons/chevron-down.svg");
+                            size: 14px;
+                            colorize: Theme.text-secondary;
+                            transform-rotation: root.expanded ? 180deg : 0deg;
+                            animate transform-rotation { duration: 200ms; easing: ease-out; }
+                        }
+                    }
+                }
+            }
+        }
+        Rectangle {
+            height: 1px;
+            background: root.expanded ? Theme.divider : transparent;
+        }
+        body := Rectangle {
+            visible: root.expanded || self.height > 0px;
+            height: root.expanded ? content.preferred-height : 0px;
+            animate height { duration: 220ms; easing: cubic-bezier(0.1, 0.9, 0.2, 1); }
+            clip: true;
+            background: Theme.card-secondary;
+            content := VerticalLayout {
+                y: 0px;
+                height: self.preferred-height;
+                padding-left: Theme.card-padding;
+                padding-right: Theme.card-padding;
+                padding-top: 4px;
+                padding-bottom: 10px;
+                spacing: 0px;
+                @children
+            }
+        }
+    }
+}
+
+// Thin divider between rows inside an Expander.
+export component RowDivider inherits Rectangle {
+    height: 1px;
+    background: Theme.divider;
+}
+
+// Segmented selector with a sliding selection indicator. Segments share the
+// width equally so the indicator can animate between them.
+export component Segmented inherits Rectangle {
+    in property <[string]> model;
+    in-out property <int> current-index;
+    in property <bool> enabled: true;
+    in property <length> segment-min-width: 72px;
+    in property <string> label;
+    callback selected(int);
+
+    property <int> count: max(1, root.model.length);
+    property <length> segment-width: (root.width - 4px) / root.count;
+
+    function select(index: int) {
+        if root.enabled && index >= 0 && index < root.model.length && index != root.current-index {
+            root.current-index = index;
+            root.selected(index);
+        }
+    }
+
+    accessible-role: tab-list;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    min-width: root.count * root.segment-min-width + 4px;
+    height: 32px;
+    border-radius: Theme.radius-control + 1px;
+    background: Theme.control-track;
+    opacity: root.enabled ? 1 : 0.5;
+
+    focus := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if event.text == Key.LeftArrow {
+                root.select(root.current-index - 1);
+                return accept;
+            }
+            if event.text == Key.RightArrow {
+                root.select(root.current-index + 1);
+                return accept;
+            }
+            if event.text == Key.Home {
+                root.select(0);
+                return accept;
+            }
+            if event.text == Key.End {
+                root.select(root.model.length - 1);
+                return accept;
+            }
+            reject
+        }
+    }
+    if focus.has-focus : FocusRing { x: -3px; y: -3px; width: parent.width + 6px; height: parent.height + 6px; radius: Theme.radius-control + 1px; }
+
+    thumb := Rectangle {
+        visible: root.current-index >= 0 && root.current-index < root.model.length;
+        x: 2px + root.current-index * root.segment-width;
+        y: 2px;
+        width: root.segment-width;
+        height: root.height - 4px;
+        border-radius: Theme.radius-control;
+        background: Theme.control-thumb;
+        border-width: 1px;
+        border-color: Theme.card-stroke;
+        drop-shadow-blur: Theme.dark ? 0px : 2px;
+        drop-shadow-offset-y: 1px;
+        drop-shadow-color: #0000001a;
+        animate x { duration: 220ms; easing: cubic-bezier(0.1, 0.9, 0.2, 1); }
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: parent.height - 4px;
+            width: 14px;
+            height: 3px;
+            border-radius: 1.5px;
+            background: Theme.accent;
+        }
+    }
+
+    for item[index] in root.model : Rectangle {
+        x: 2px + index * root.segment-width;
+        y: 2px;
+        width: root.segment-width;
+        height: root.height - 4px;
+        border-radius: Theme.radius-control;
+        background: index != root.current-index && segment-touch.has-hover && root.enabled ? Theme.subtle-hover : transparent;
+        accessible-role: radio-button;
+        accessible-label: item;
+        accessible-checkable: true;
+        accessible-checked: index == root.current-index;
+        accessible-enabled: root.enabled;
+        accessible-action-default => { root.select(index); }
+        segment-touch := TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+            clicked => { root.select(index); }
+        }
+        Text {
+            x: 8px;
+            width: parent.width - 16px;
+            height: parent.height - 2px;
+            text: item;
+            color: index == root.current-index ? Theme.text : Theme.text-secondary;
+            font-size: 13px;
+            font-weight: index == root.current-index ? 600 : 400;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+// Large selectable card with a radio indicator, used for mutually exclusive
+// modes that benefit from a short description.
+export component ChoiceCard inherits Rectangle {
+    in property <image> icon;
+    in property <string> title;
+    in property <string> description;
+    in property <bool> selected;
+    in property <bool> enabled: true;
+    callback activated();
+
+    accessible-role: radio-button;
+    accessible-label: root.title;
+    accessible-description: root.description;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if root.enabled { root.activated(); }
+    }
+
+    border-radius: Theme.radius-card;
+    border-width: root.selected ? 2px : 1px;
+    border-color: root.selected ? Theme.accent : (touch.has-hover && root.enabled ? Theme.control-stroke : Theme.card-stroke);
+    background: root.selected ? Theme.accent-subtle : (touch.pressed ? Theme.card-secondary : touch.has-hover && root.enabled ? Theme.control-hover : Theme.card);
+    opacity: root.enabled ? 1 : 0.5;
+    animate background, border-color { duration: 120ms; }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+        clicked => { root.activated(); }
+    }
+    focus := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " {
+                root.activated();
+                return accept;
+            }
+            reject
+        }
+    }
+    if focus.has-focus : FocusRing { x: -3px; y: -3px; width: parent.width + 6px; height: parent.height + 6px; radius: Theme.radius-card; }
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 10px;
+        HorizontalLayout {
+            Rectangle {
+                width: 36px;
+                height: 36px;
+                border-radius: 18px;
+                background: root.selected ? Theme.accent : Theme.subtle-selected;
+                animate background { duration: 120ms; }
+                Icon {
+                    source: root.icon;
+                    size: 18px;
+                    colorize: root.selected ? Theme.text-on-accent : Theme.text-secondary;
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            VerticalLayout {
+                alignment: start;
+                Rectangle {
+                    width: 18px;
+                    height: 18px;
+                    border-radius: 9px;
+                    border-width: root.selected ? 0px : 1px;
+                    border-color: Theme.text-tertiary;
+                    background: root.selected ? Theme.accent : transparent;
+                    Rectangle {
+                        width: root.selected ? 8px : 0px;
+                        height: self.width;
+                        border-radius: self.width / 2;
+                        background: Theme.text-on-accent;
+                        animate width { duration: 120ms; easing: ease-out; }
+                    }
+                }
+            }
+        }
+        Text {
+            text: root.title;
+            color: Theme.text;
+            font-size: Theme.body;
+            font-weight: 600;
+            wrap: word-wrap;
+        }
+        Text {
+            text: root.description;
+            color: Theme.text-secondary;
+            font-size: Theme.caption;
+            wrap: word-wrap;
+            vertical-stretch: 1;
+            vertical-alignment: top;
+        }
+    }
+}
+
+// Borderless square button that shows only an icon.
+export component IconButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if root.enabled { root.clicked(); }
+    }
+    width: 32px;
+    height: 32px;
+    border-radius: Theme.radius-control;
+    background: touch.pressed ? Theme.subtle-pressed : touch.has-hover ? Theme.subtle-hover : transparent;
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+    Icon {
+        source: root.icon;
+        size: 14px;
+        colorize: root.enabled ? Theme.text-secondary : Theme.text-disabled;
+    }
+}
+
+// Fluent InfoBar for persistent, inline notifications.
+export component InfoBar inherits Rectangle {
+    in property <Severity> severity: Severity.info;
+    in property <string> title;
+    in property <string> message;
+    in property <string> action-label;
+    in property <bool> closable: false;
+    callback action();
+    callback closed();
+
+    property <brush> tint: root.severity == Severity.success ? Theme.success : root.severity == Severity.warning ? Theme.caution : root.severity == Severity.error ? Theme.critical : Theme.accent;
+
+    accessible-role: groupbox;
+    accessible-label: root.title;
+    accessible-description: root.message;
+    border-radius: Theme.radius-card;
+    border-width: 1px;
+    border-color: Theme.card-stroke;
+    background: root.severity == Severity.success ? Theme.success-background : root.severity == Severity.warning ? Theme.caution-background : root.severity == Severity.error ? Theme.critical-background : Theme.accent-subtle;
+
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: root.closable ? 6px : 16px;
+        padding-top: 8px;
+        padding-bottom: 8px;
+        spacing: 12px;
+        min-height: 48px;
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                size: 18px;
+                colorize: root.tint;
+                source: root.severity == Severity.success ? @image-url("icons/success.svg") : root.severity == Severity.warning ? @image-url("icons/warning.svg") : root.severity == Severity.error ? @image-url("icons/error.svg") : @image-url("icons/about.svg");
+            }
+        }
+        HorizontalLayout {
+            horizontal-stretch: 1;
+            spacing: 10px;
+            alignment: start;
+            Text {
+                text: root.title;
+                color: Theme.text;
+                font-size: Theme.body;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            Text {
+                text: root.message;
+                color: Theme.text-secondary;
+                font-size: Theme.body;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+        }
+        if root.action-label != "" : VerticalLayout {
+            alignment: center;
+            Button {
+                text: root.action-label;
+                primary: true;
+                clicked => { root.action(); }
+            }
+        }
+        if root.closable : VerticalLayout {
+            alignment: center;
+            IconButton {
+                icon: @image-url("icons/close.svg");
+                label: "×";
+                clicked => { root.closed(); }
+            }
+        }
+    }
+}
+
+// Navigation pane item with a sliding selection pill, optional count badge and
+// activity dot. In compact mode only the icon is drawn.
+export component NavItem inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <bool> selected;
+    in property <bool> enabled: true;
+    in property <bool> compact: false;
+    in property <string> help: "";
+    in property <int> badge: 0;
+    in property <bool> active: false;
+    callback activated();
+
+    accessible-role: tab;
+    accessible-label: root.label;
+    accessible-description: root.help;
+    accessible-enabled: root.enabled;
+    accessible-item-selected: root.selected;
+    accessible-action-default => {
+        if root.enabled { root.activated(); }
+    }
+    height: 40px;
+    border-radius: 5px;
+    background: touch.pressed ? Theme.subtle-pressed : (root.selected ? (touch.has-hover ? Theme.subtle-hover : Theme.subtle-selected) : (touch.has-hover && root.enabled ? Theme.subtle-hover : transparent));
+    opacity: root.enabled ? 1 : 0.45;
+    animate background { duration: 100ms; }
+    animate opacity { duration: 120ms; }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+        clicked => { root.activated(); }
+    }
+    focus := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " {
+                root.activated();
+                return accept;
+            }
+            reject
+        }
+    }
+    if focus.has-focus : FocusRing { x: -3px; y: -3px; width: parent.width + 6px; height: parent.height + 6px; radius: 5px; }
+
+    Rectangle {
+        x: 0px;
+        y: (parent.height - self.height) / 2;
+        width: 3px;
+        height: root.selected ? (touch.pressed ? 10px : 16px) : 0px;
+        border-radius: 1.5px;
+        background: Theme.accent;
+        animate height { duration: 180ms; easing: cubic-bezier(0.1, 0.9, 0.2, 1); }
+    }
+    icon-image := Icon {
+        x: root.compact ? (parent.width - self.width) / 2 : 14px;
+        y: (parent.height - self.height) / 2;
+        source: root.icon;
+        size: 18px;
+        colorize: root.selected ? Theme.accent : Theme.text-secondary;
+    }
+    if !root.compact : Text {
+        x: 46px;
+        width: parent.width - 46px - (root.badge > 0 ? 40px : 12px);
+        height: parent.height;
+        text: root.label;
+        color: Theme.text;
+        font-size: Theme.body;
+        font-weight: root.selected ? 600 : 400;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    // Count badge (expanded) or dot (compact) for notices.
+    if root.badge > 0 && !root.compact : Rectangle {
+        x: parent.width - self.width - 10px;
+        y: (parent.height - self.height) / 2;
+        width: max(20px, badge-text.preferred-width + 10px);
+        height: 18px;
+        border-radius: 9px;
+        background: Theme.caution;
+        badge-text := Text {
+            text: root.badge > 99 ? "99+" : "\{root.badge}";
+            color: Theme.dark ? #000000 : #ffffff;
+            font-size: 11px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    // Activity indicator while a task is running.
+    if root.active || (root.badge > 0 && root.compact) : Rectangle {
+        x: icon-image.x + icon-image.width - 3px;
+        y: icon-image.y - 3px;
+        width: 8px;
+        height: 8px;
+        border-radius: 4px;
+        border-width: 1px;
+        border-color: Theme.window-background;
+        background: root.active ? Theme.accent : Theme.caution;
+        opacity: root.active ? (0.55 + 0.45 * sin(mod(animation-tick(), 1400ms) / 1400ms * 360deg)) : 1;
+    }
+}
+
+// Metric tile for the task page.
+export component StatTile inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <string> value;
+    in property <brush> tint: Theme.text-secondary;
+    in property <brush> value-color: Theme.text;
+
+    accessible-role: text;
+    accessible-label: root.label;
+    accessible-value: root.value;
+    border-radius: Theme.radius-card;
+    border-width: 1px;
+    border-color: Theme.card-stroke;
+    background: Theme.card;
+    min-width: 140px;
+    VerticalLayout {
+        padding: 16px;
+        padding-top: 14px;
+        spacing: 6px;
+        HorizontalLayout {
+            spacing: 8px;
+            Icon { source: root.icon; size: 16px; colorize: root.tint; }
+            Text {
+                text: root.label;
+                color: Theme.text-secondary;
+                font-size: Theme.caption;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+        }
+        Text {
+            text: root.value;
+            color: root.value-color;
+            font-size: Theme.subtitle;
+            font-weight: 600;
+            overflow: elide;
+        }
+        @children
+    }
+}
+
+// Linear progress bar with determinate and indeterminate modes.
+export component ProgressBar inherits Rectangle {
+    in property <float> progress;
+    in property <bool> indeterminate;
+    in property <brush> fill: Theme.accent;
+    in property <bool> show-track: true;
+
+    height: 3px;
+    border-radius: 1.5px;
+    background: root.show-track ? Theme.control-stroke : transparent;
+    clip: true;
+    accessible-role: progress-indicator;
+    accessible-value: root.indeterminate ? "" : round(root.progress * 100) + "%";
+    property <float> phase: mod(animation-tick(), 1600ms) / 1600ms;
+
+    if !root.indeterminate : Rectangle {
+        x: 0px;
+        width: parent.width * clamp(root.progress, 0, 1);
+        border-radius: parent.border-radius;
+        background: root.fill;
+        animate width { duration: 300ms; easing: ease-out; }
+    }
+    if root.indeterminate : Rectangle {
+        width: parent.width * 0.35;
+        x: -self.width + (parent.width + self.width) * root.phase;
+        border-radius: parent.border-radius;
+        background: root.fill;
+    }
+}
+
+// Status glyph for the current task state: 0 ready, 1 running, 2 completed,
+// 3 failed, 4 cancelled.
+export component StatusGlyph inherits Rectangle {
+    in property <int> kind;
+    in property <length> size: 36px;
+    width: root.size;
+    height: root.size;
+    border-radius: root.size / 2;
+    background: root.kind == 2 ? Theme.success-background : root.kind == 3 ? Theme.critical-background : root.kind == 4 ? Theme.caution-background : Theme.accent-subtle;
+    animate background { duration: 200ms; }
+    accessible-role: none;
+    if root.kind == 1 : Spinner {
+        width: root.size * 0.58;
+        height: root.size * 0.58;
+        indeterminate: true;
+    }
+    if root.kind != 1 : Icon {
+        size: root.size * 0.52;
+        source: root.kind == 2 ? @image-url("icons/success.svg") : root.kind == 3 ? @image-url("icons/error.svg") : root.kind == 4 ? @image-url("icons/cancelled.svg") : @image-url("icons/output.svg");
+        colorize: root.kind == 2 ? Theme.success : root.kind == 3 ? Theme.critical : root.kind == 4 ? Theme.caution : Theme.accent;
+    }
+}
