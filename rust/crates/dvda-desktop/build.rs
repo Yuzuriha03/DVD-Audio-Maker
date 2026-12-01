@@ -14,6 +14,9 @@ fn main() {
         "DVD-Audio Maker supports only Windows x64/ARM64 MSVC, got {target}"
     );
     println!("cargo:rerun-if-env-changed=DVDA_RUNTIME_ARCHIVE");
+    let slint_config = slint_build::CompilerConfiguration::new().with_style("fluent".into());
+    slint_build::compile_with_config("ui/app.slint", slint_config)
+        .expect("compile Slint desktop UI with the Fluent style");
     let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let product_version = effective_product_version(&manifest_dir);
     println!("cargo:rustc-env=DVDA_DESKTOP_PRODUCT_VERSION={product_version}");
@@ -126,6 +129,7 @@ fn embed_licenses(manifest_dir: &Path, generated: &Path) {
         ("THIRD_PARTY_EN", "tools/win-build/docs/THIRD-PARTY.en.txt"),
         ("IMAGE_NOTICES", "NOTICE-Image.txt"),
         ("MENU_NOTICES", "NOTICE-Menu.txt"),
+        ("DESKTOP_NOTICES", "NOTICE-Desktop.txt"),
     ] {
         let path = repository.join(relative);
         println!("cargo:rerun-if-changed={}", path.display());

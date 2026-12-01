@@ -17,6 +17,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\win-build\cargo-msvc.p
 
 GUI 只提供制作光盘；制作流程内部自动检查音源并验证成品。dry-run 仅属于开发 CLI 诊断入口，不显示在 GUI 中。
 
+Windows GUI 使用 Slint 1.19、WGPU/D3D 和系统原生文件对话框，不再包含 Win32/GDI 自绘控件、无边框窗口或滚动条实现。D3D 窗口在创建时禁用重定向位图，直接呈现以避免透明表面的灰块与边框闪烁。Windows 11 Build 22621+ 的主窗口使用 Mica，独立许可证阅读窗口使用 Acrylic；不支持系统材质时回退为不透明 Fluent 界面。许可证窗口启用 Acrylic 时使用透明背景，正文放在不透明内容卡中，避免叠加半透明底色影响文字对比度。界面声明位于 `rust/crates/dvda-desktop/ui/app.slint`；`app.rs` 负责回调与生命周期，`profile.rs` 负责方案映射，`task.rs` 负责有界后台任务事件，`logs.rs` 负责日志存储与筛选。制盘、恢复和验证顺序继续由 `dvda-core::gui` 与 Android 共用。修改界面后必须通过 x64/ARM64 构建，并检查原生窗口、键盘、多语言、高 DPI 和任务期间关闭行为。
+
 ## 原生组件
 
 按 [Windows 构建说明](../tools/win-build/README.md) 准备第三方库与 Rust author。直链构建使用 `DVDA_FFMPEG_PREFIX`，可由 `cargo-msvc.ps1` 设置默认值；`DVDA_MAGICK_WORK` 和 `DVDA_IMAGE_DEPS_DIR` 已退役，不再需要 ImageMagick 或菜单 vendor。生产默认使用 MSVC static profile，将五个 FFmpeg 库及 soxr 静态链接到 EXE，不包含原生 zlib；内嵌运行资源只解压字体、XML 配置和菜单素材。shared profile 仍可用于开发对照测试，其 GUI 使用延迟导入。
@@ -80,7 +82,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/win-build/test-rust-wo
 
 工作区将 `clippy::pedantic` 保持为 `warn`，严格验收入口用 `-D warnings` 提升为错误。协议数值转换和 C 对应实现只使用带理由的局部豁免；FFmpeg 生成代码在 `build.rs` 修复，不能直接编辑 `target` 产物。
 
-审计既有豁免时，另运行 `cargo  clippy --manifest-path rust/Cargo.toml --target x86_64-pc-windows-msvc --workspace --all-targets --all-features --locked --offline --message-format=json -- --force-warn clippy::pedantic`，并对 default / no-default-features 分别收集结果。这会展开被抑制的诊断，退出成功不代表零警告；比较时每条诊断只取第一个 primary span，按规则、文件和行号去重，保持相同工具链与 feature，同时检查 `unfulfilled_lint_expectations`。workspace 的 no-default-features 不会消除依赖重新启用的 Core 默认 feature，因此上面单独检查 Core 的 fallback 分支。补齐具体 Errors/Panics 契约后删除对应文档豁免，不以 `allow` 改为 `expect` 作为修复。长函数优先按独立职责拆分；共享控件注册表的 GUI 装配、平铺的配置映射、GDI 资源生命周期及顺序 WAV 解析可以保留有具体理由的函数级豁免，不为行数引入平行状态结构。MLP 的 C 对应函数边界、算术和调用关系不属于 lint 重构范围。
+审计既有豁免时，另运行 `cargo  clippy --manifest-path rust/Cargo.toml --target x86_64-pc-windows-msvc --workspace --all-targets --all-features --locked --offline --message-format=json -- --force-warn clippy::pedantic`，并对 default / no-default-features 分别收集结果。这会展开被抑制的诊断，退出成功不代表零警告；比较时每条诊断只取第一个 primary span，按规则、文件和行号去重，保持相同工具链与 feature，同时检查 `unfulfilled_lint_expectations`。workspace 的 no-default-features 不会消除依赖重新启用的 Core 默认 feature，因此上面单独检查 Core 的 fallback 分支。补齐具体 Errors/Panics 契约后删除对应文档豁免，不以 `allow` 改为 `expect` 作为修复。长函数优先按独立职责拆分；Slint 回调装配、平铺的配置映射及顺序 WAV 解析可以保留有具体理由的函数级豁免，不为行数引入平行状态结构。MLP 的 C 对应函数边界、算术和调用关系不属于 lint 重构范围。
 
 菜单 fixture 会生成菜单、索引页、静图、AUDIO_TS 和 ISO，并调用项目构建的 author。MLP 的逐字节样本对照和 PCM 比较由当前 Rust 回归覆盖；历史 C17 ABI 差分仅作为记录保留，验收入口已移除。
 

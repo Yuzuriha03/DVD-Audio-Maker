@@ -889,7 +889,7 @@
   "Media job cancelled": "媒體任務已取消。",
   "固定空辅助 TLV": "固定空輔助 TLV",
   "WAVE 块超出文件边界。": "WAVE 塊超出檔案邊界。",
-  "一般使用随程序附带的字体。": "一般使用隨程序附帶的字型。",
+  "留空使用内置 Noto CJK；也可选择 TTF、OTF 或 TTC 字体文件。": "留空使用內建 Noto CJK；也可選擇 TTF、OTF 或 TTC 字型檔案。",
   "Menu image library is missing: {0}": "選單圖像組件缺失：{0}",
   "ffprobe 无法枚举 ALAC 包（退出码 {0}）: {1}": "ffprobe 無法枚舉 ALAC 包（退出碼 {0}）: {1}",
   "无法把 ISO 映射到构建日志中的 dvda-author 命令": "無法把 ISO 映射到構建日志中的 dvda-author 命令",

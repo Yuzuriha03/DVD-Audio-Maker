@@ -33,8 +33,13 @@ DVD-Audio Maker bundles its Rust implementation and several open-source componen
 6. Distribution notes
   The release does not contain ffmpeg.exe, ffprobe.exe, ImageMagick command-line programs, eac3to or an external MLP encoder.
   FFmpeg, the image stack, menu fonts and the Rust author are statically integrated.
-  When redistributing or modifying the software, retain LICENSE.txt, FFMPEG-LICENSE.txt, NOTICE-Image.txt, NOTICE-Menu.txt and this notice, and provide source or patches as required by each upstream license.
+  When redistributing or modifying the software, retain LICENSE.txt, FFMPEG-LICENSE.txt, NOTICE-Image.txt, NOTICE-Menu.txt, NOTICE-Desktop.txt and this notice, and provide source or patches as required by each upstream license.
 
-7. Source and build records
+7. Desktop GUI
+  Slint 1.19.1: used under GPL-3.0-only for the native declarative Windows interface
+  rfd 0.15.4: MIT, used for system file and folder picker dialogs
+  Attribution and license notices: NOTICE-Desktop.txt
+
+8. Source and build records
   https://github.com/Yuzuriha03/DVD-Audio-Maker
   Author migration source and hashes: rust/crates/dvda-author/tests/fixtures/legacy-source-provenance.json

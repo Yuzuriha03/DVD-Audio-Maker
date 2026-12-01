@@ -3985,10 +3985,10 @@
     "English": "Chinese menu font"
   },
   {
-    "Source": "一般使用随程序附带的字体。",
+    "Source": "留空使用内置 Noto CJK；也可选择 TTF、OTF 或 TTC 字体文件。",
     "Parameters": 0,
     "Nested": [],
-    "English": "Normally use the font included with the application."
+    "English": "Leave empty to use the bundled Noto CJK font, or choose a TTF, OTF, or TTC font file."
   },
   {
     "Source": "日文菜单字体",

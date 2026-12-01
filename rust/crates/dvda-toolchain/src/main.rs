@@ -365,6 +365,10 @@ fn package(options: Args) -> Result<(), String> {
             ],
             &stage.join("NOTICE-Menu.txt"),
         )?;
+        copy_file(
+            &repository.join("NOTICE-Desktop.txt"),
+            &stage.join("NOTICE-Desktop.txt"),
+        )?;
         copy_first_file(
             &[
                 repository.join("FFMPEG-LICENSE.txt"),
