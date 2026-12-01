@@ -21,7 +21,7 @@
   "DVDA_MENU_NORM": "菜单视频的制式，应与播放设备一致。中国、欧洲通常选 PAL，美国、日本选 NTSC；SECAM 与 PAL 画面尺寸相同。",
   "DVDA_MENU_COVER_DIM": "仅用于菜单背景的专辑封面；数值越大越暗，与播放静像开关无关。",
   "DVDA_MENU_INDEX_MIN_ALBUMS": "专辑页达到此数量才生成一级专辑索引；发布界面不提供修改。",
-  "DVDA_MENU_FONT": "一般使用随程序附带的字体。",
+  "DVDA_MENU_FONT": "留空使用内置 Noto CJK；也可选择 TTF、OTF 或 TTC 字体文件。",
   "DVDA_AUTHOR": "dvda-author-dev.exe，通常由发布包自动配置。",
   "DVDA_AUTHOR_SRC": "应包含 menu 子文件夹；发布包通常自动配置。",
   "DVDA_KEEP_TMP": "仅在排查问题时启用，会占用额外磁盘空间。",

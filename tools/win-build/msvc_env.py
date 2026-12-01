@@ -8,6 +8,10 @@ import shutil
 import subprocess
 
 
+# Visual Studio tools and cmd.exe use the system ANSI code page, even in Python UTF-8 mode.
+NATIVE_COMMAND_OUTPUT = {'text': True, 'encoding': 'mbcs'}
+
+
 def find_vsdevcmd(base_environment=None, arch='x64'):
     env = dict(os.environ if base_environment is None else base_environment)
     override = env.get('DVDA_VSDEVCMD')
@@ -29,7 +33,7 @@ def find_vsdevcmd(base_environment=None, arch='x64'):
              if arch == 'arm64'
              else 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64',
              '-property', 'installationPath'],
-            env=env, capture_output=True, text=True, check=True,
+            env=env, capture_output=True, check=True, **NATIVE_COMMAND_OUTPUT,
         ).stdout.strip()
         if found:
             path = Path(found)/'Common7/Tools/VsDevCmd.bat'
@@ -62,7 +66,7 @@ def msvc_environment(base_environment=None, arch='x64'):
         cmdline += ' /d /s /c "'+command+'"'
         process = subprocess.run(
             cmdline,
-            env=env, capture_output=True, text=True,
+            env=env, capture_output=True, **NATIVE_COMMAND_OUTPUT,
         )
         if process.returncode:
             raise RuntimeError(

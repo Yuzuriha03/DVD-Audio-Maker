@@ -33,8 +33,13 @@
 六、分发说明
   发布包不包含 ffmpeg.exe、ffprobe.exe、ImageMagick 命令行程序、eac3to 或外部 MLP 编码器。
   FFmpeg、图像库、菜单字体和 Rust author 均以静态方式集成。
-  重新分发或修改时，请保留 LICENSE.txt、FFMPEG-LICENSE.txt、NOTICE-Image.txt、NOTICE-Menu.txt 及本说明，并按各上游许可证提供源码或补丁。
+  重新分发或修改时，请保留 LICENSE.txt、FFMPEG-LICENSE.txt、NOTICE-Image.txt、NOTICE-Menu.txt、NOTICE-Desktop.txt 及本说明，并按各上游许可证提供源码或补丁。
 
-七、源码与构建记录
+七、桌面 GUI
+  Slint 1.19.1：按 GPL-3.0-only 使用，用于 Windows 原生声明式界面
+  rfd 0.15.4：MIT，用于系统文件与目录选择对话框
+  归属与许可证说明：NOTICE-Desktop.txt
+
+八、源码与构建记录
   https://github.com/Yuzuriha03/DVD-Audio-Maker
   author 迁移来源与哈希：rust/crates/dvda-author/tests/fixtures/legacy-source-provenance.json

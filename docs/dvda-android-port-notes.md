@@ -5,6 +5,7 @@
 > 吞吐/压缩比数字，都是当时环境的记录，已被当前流程取代：构建与发布唯一入口为
 > `tools/android/build-flutter.ps1`（Flutter + flutter_rust_bridge，NDK r30，
 > minSdk/NDK API 24，compileSdk/targetSdk 37）。本文数字不得引用为现行性能基线。
+> Windows GUI 后续已重构为 Slint；下文 Win32/GDI 描述仅指当时的历史源码快照。
 
 ## 环境
 - 主机：aarch64（Android 17 内核），6 核，15GB RAM，Ubuntu 24.04 proot

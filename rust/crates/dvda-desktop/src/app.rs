@@ -1,0 +1,1420 @@
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{Receiver, SyncSender, TryRecvError, sync_channel},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use dvda_core::app::AppOptions;
+use slint::winit_030::winit::platform::windows::WindowAttributesExtWindows;
+use slint::{
+    CloseRequestResponse, ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel, Weak,
+};
+
+use crate::{
+    AppWindow, LicenseParagraph, LicenseParagraphKind, LicenseWindow,
+    i18n::{Lang, tr},
+    logs::LogStore,
+    native,
+    profile::{ProfileForm, normalized_profile_path, profile_language},
+    task::{self, TaskFinished, TaskStatus, WorkerEvent},
+    updates::{self, UpdateCheckError},
+};
+
+include!(concat!(env!("OUT_DIR"), "/licenses.rs"));
+
+const DOCUMENTS: [(&str, &str); 7] = [
+    ("LICENSE", PROJECT_LICENSE),
+    ("FFMPEG-LICENSE.txt", FFMPEG_LICENSE),
+    ("THIRD-PARTY.txt", THIRD_PARTY_ZH),
+    ("THIRD-PARTY.en.txt", THIRD_PARTY_EN),
+    ("NOTICE-Image.txt", IMAGE_NOTICES),
+    ("NOTICE-Menu.txt", MENU_NOTICES),
+    ("NOTICE-Desktop.txt", DESKTOP_NOTICES),
+];
+
+type SharedState = Rc<RefCell<AppState>>;
+type UpdateResult = Result<Option<dvda_core::updates::Update>, UpdateCheckError>;
+
+enum DialogAction {
+    None,
+    Close,
+    Recovery(Box<AppOptions>),
+    Retention(Box<AppOptions>),
+    Download(String),
+}
+
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "Busy, cancellation, deferred close and manual update state are independent UI flags"
+)]
+struct AppState {
+    lang: Lang,
+    base: Option<AppOptions>,
+    logs: LogStore,
+    sender: SyncSender<WorkerEvent>,
+    receiver: Receiver<WorkerEvent>,
+    busy: bool,
+    cancelling: bool,
+    cancel: Option<Arc<AtomicBool>>,
+    started: Option<Instant>,
+    elapsed_seconds: u64,
+    status_key: &'static str,
+    pending_finish: Option<TaskFinished>,
+    close_when_done: bool,
+    dialog_action: DialogAction,
+    update_receiver: Option<Receiver<UpdateResult>>,
+    update_manual: bool,
+    update_url: Option<String>,
+    toast_timer: Option<Timer>,
+    license_window: Option<Weak<LicenseWindow>>,
+}
+
+impl AppState {
+    fn new(lang: Lang, base: Option<AppOptions>) -> Self {
+        let (sender, receiver) = sync_channel(task::EVENT_QUEUE_CAPACITY);
+        Self {
+            lang,
+            base,
+            logs: LogStore::new(),
+            sender,
+            receiver,
+            busy: false,
+            cancelling: false,
+            cancel: None,
+            started: None,
+            elapsed_seconds: 0,
+            status_key: "ready",
+            pending_finish: None,
+            close_when_done: false,
+            dialog_action: DialogAction::None,
+            update_receiver: None,
+            update_manual: false,
+            update_url: None,
+            toast_timer: None,
+            license_window: None,
+        }
+    }
+}
+
+pub(crate) fn run(profile: Option<PathBuf>, language: Option<&str>) -> Result<(), String> {
+    let selected = profile.or_else(|| {
+        let path = dvda_core::app::default_profile_path();
+        path.is_file().then_some(path)
+    });
+    let options = AppOptions::load(selected.as_deref())?;
+    let lang = language
+        .map(Lang::from_code)
+        .or_else(|| {
+            selected
+                .as_deref()
+                .and_then(profile_language)
+                .map(|code| Lang::from_code(&code))
+        })
+        .unwrap_or_else(|| {
+            if selected.is_some() {
+                Lang::from_code(&options.language)
+            } else {
+                Lang::from_code("auto")
+            }
+        });
+    let form = ProfileForm::from_options(&options);
+    slint::BackendSelector::new()
+        .require_d3d()
+        .with_winit_window_attributes_hook(|attributes| {
+            attributes
+                .with_transparent(true)
+                .with_no_redirection_bitmap(true)
+        })
+        .select()
+        .map_err(|error| error.to_string())?;
+    let window = AppWindow::new().map_err(|error| error.to_string())?;
+    window.set_version(updates::display_version().as_str().into());
+    window.set_language(language_index(lang));
+    window.set_status_text(tr(lang, "ready").into());
+    window.set_activity_text(tr(lang, "ready_hint").into());
+    form.apply(&window);
+    if let Some(path) = selected {
+        window.set_profile_path(path.to_string_lossy().as_ref().into());
+    }
+    let state = Rc::new(RefCell::new(AppState::new(lang, Some(options))));
+    state.borrow_mut().logs.ensure_file()?;
+    bind_callbacks(&window, &state);
+
+    let timer = Timer::default();
+    timer.start(TimerMode::Repeated, Duration::from_millis(100), {
+        let state = Rc::clone(&state);
+        let window = window.as_weak();
+        move || {
+            if let Some(window) = window.upgrade() {
+                poll(&state, &window);
+            }
+        }
+    });
+    start_update_check(&state, &window, false);
+    window.show().map_err(|error| error.to_string())?;
+    Timer::single_shot(Duration::from_millis(200), {
+        let window = window.as_weak();
+        move || {
+            if let Some(window) = window.upgrade() {
+                let dark = window.get_dark();
+                let enabled = native::apply_system_backdrop(
+                    window.window(),
+                    dark,
+                    native::SystemBackdrop::Mica,
+                );
+                window.set_mica_enabled(enabled);
+            }
+        }
+    });
+    slint::run_event_loop().map_err(|error| error.to_string())?;
+    drop(timer);
+    autosave(&state, &window);
+    Ok(())
+}
+
+fn bind_callbacks(window: &AppWindow, state: &SharedState) {
+    window.on_lookup(|key, language| interface_text(lang_from_index(language), &key).into());
+    window.on_field_help(|key, language| setting_help(lang_from_index(language), &key).into());
+    window.on_browse_target({
+        let state = Rc::clone(state);
+        let window = window.as_weak();
+        move |target| {
+            if let Some(window) = window.upgrade() {
+                browse_target(&state, &window, target.as_str());
+            }
+        }
+    });
+    window.on_open_profile(bind(state, window, open_profile));
+    window.on_save_profile(bind(state, window, save_profile));
+    window.on_save_profile_as(bind(state, window, save_profile_as));
+    window.on_start_task(bind(state, window, start_task));
+    window.on_cancel_task(bind(state, window, cancel_task));
+    window.on_open_output(bind(state, window, open_output));
+    window.on_export_log(bind(state, window, export_log));
+    window.on_copy_log(bind(state, window, copy_log));
+    window.on_refresh_logs(bind(state, window, refresh_logs));
+    window.on_language_changed({
+        let state = Rc::clone(state);
+        let window = window.as_weak();
+        move |index| {
+            if let Some(window) = window.upgrade() {
+                window.set_language(index);
+                change_language(&state, &window);
+            }
+        }
+    });
+    bind_native_theme(window, state);
+    window.on_open_licenses(bind(state, window, open_license_window));
+    window.on_notify({
+        let state = Rc::clone(state);
+        let window = window.as_weak();
+        move |message| {
+            if let Some(window) = window.upgrade() {
+                notify_text(&state, &window, message.to_string());
+            }
+        }
+    });
+    window.on_check_updates(bind(state, window, |state, window| {
+        start_update_check(state, window, true);
+    }));
+    window.on_open_project(bind(state, window, |state, window| {
+        if let Err(error) = native::open_url(tr(state.borrow().lang, "project_url")) {
+            show_error(state, window, error);
+        }
+    }));
+    window.on_download_update(bind(state, window, |state, window| {
+        let url = state.borrow().update_url.clone();
+        if let Some(url) = url {
+            match native::open_url(&url) {
+                Ok(()) => {
+                    window.set_update_version("".into());
+                    state.borrow_mut().update_url = None;
+                }
+                Err(error) => show_error(state, window, error),
+            }
+        }
+    }));
+    window.on_dialog_primary(bind(state, window, |state, window| {
+        resolve_dialog(state, window, true);
+    }));
+    window.on_dialog_secondary(bind(state, window, |state, window| {
+        resolve_dialog(state, window, false);
+    }));
+    window.window().on_close_requested({
+        let state = Rc::clone(state);
+        let window = window.as_weak();
+        move || {
+            let Some(window) = window.upgrade() else {
+                return CloseRequestResponse::HideWindow;
+            };
+            if state.borrow().busy {
+                if !window.get_dialog_open() {
+                    show_close_confirmation(&state, &window);
+                }
+                CloseRequestResponse::KeepWindowShown
+            } else {
+                let license = state
+                    .borrow()
+                    .license_window
+                    .as_ref()
+                    .and_then(Weak::upgrade);
+                if let Some(license) = license {
+                    let _ = license.hide();
+                }
+                autosave(&state, &window);
+                CloseRequestResponse::HideWindow
+            }
+        }
+    });
+}
+
+fn bind_native_theme(window: &AppWindow, state: &SharedState) {
+    window.on_theme_changed({
+        let window = window.as_weak();
+        let state = Rc::clone(state);
+        move |dark| {
+            if let Some(window) = window.upgrade() {
+                native::set_dark_title_bar(window.window(), dark);
+            }
+            let license = state
+                .borrow()
+                .license_window
+                .as_ref()
+                .and_then(Weak::upgrade);
+            if let Some(license) = license {
+                license.set_dark(dark);
+                native::set_dark_title_bar(license.window(), dark);
+            }
+        }
+    });
+}
+
+fn bind(
+    state: &SharedState,
+    window: &AppWindow,
+    callback: impl Fn(&SharedState, &AppWindow) + 'static,
+) -> impl Fn() + 'static {
+    let state = Rc::clone(state);
+    let window = window.as_weak();
+    move || {
+        if let Some(window) = window.upgrade() {
+            callback(&state, &window);
+        }
+    }
+}
+
+fn browse_target(state: &SharedState, window: &AppWindow, target: &str) {
+    if window.get_busy() || window.get_dialog_open() {
+        return;
+    }
+    let current = match target {
+        "source" => window.get_source(),
+        "final" => window.get_final_dir(),
+        "work" => window.get_work_dir(),
+        "import" => window.get_import_folder(),
+        "font-sc" => window.get_font_sc(),
+        "font-jp" => window.get_font_jp(),
+        "font-kr" => window.get_font_kr(),
+        _ => return,
+    };
+    let lang = state.borrow().lang;
+    let dialog = file_dialog_at(&current).set_title(tr(lang, "browse"));
+    let path = if target.starts_with("font-") {
+        dialog
+            .add_filter(tr(lang, "font_filter"), &["ttf", "otf", "ttc"])
+            .pick_file()
+    } else {
+        dialog.pick_folder()
+    };
+    let Some(path) = path else {
+        return;
+    };
+    let value = SharedString::from(path.to_string_lossy().as_ref());
+    match target {
+        "source" => window.set_source(value),
+        "final" => window.set_final_dir(value),
+        "work" => window.set_work_dir(value),
+        "import" => window.set_import_folder(value),
+        "font-sc" => window.set_font_sc(value),
+        "font-jp" => window.set_font_jp(value),
+        "font-kr" => window.set_font_kr(value),
+        _ => {}
+    }
+}
+
+fn open_profile(state: &SharedState, window: &AppWindow) {
+    if window.get_busy() || window.get_dialog_open() {
+        return;
+    }
+    let current = window.get_profile_path().to_string();
+    let dialog = file_dialog_at(&current).add_filter("JSON", &["json"]);
+    let Some(path) = dialog.pick_file() else {
+        return;
+    };
+    match AppOptions::load(Some(&path)) {
+        Ok(options) => {
+            let form = ProfileForm::from_options(&options);
+            form.apply(window);
+            window.set_profile_path(path.to_string_lossy().as_ref().into());
+            if let Some(code) = profile_language(&path) {
+                let lang = Lang::from_code(&code);
+                state.borrow_mut().lang = lang;
+                window.set_language(language_index(lang));
+            }
+            state.borrow_mut().base = Some(options);
+            let lang = state.borrow().lang;
+            state
+                .borrow_mut()
+                .logs
+                .push_status(tr(lang, "loaded"), false);
+            refresh_logs(state, window);
+            autosave(state, window);
+        }
+        Err(error) => show_error(
+            state,
+            window,
+            format!("{}{error}", tr(state.borrow().lang, "profile_error")),
+        ),
+    }
+}
+
+fn save_profile(state: &SharedState, window: &AppWindow) {
+    save_profile_to(
+        state,
+        window,
+        &normalized_profile_path(&window.get_profile_path()),
+    );
+}
+
+fn save_profile_as(state: &SharedState, window: &AppWindow) {
+    if window.get_busy() || window.get_dialog_open() {
+        return;
+    }
+    let current = normalized_profile_path(&window.get_profile_path());
+    let mut dialog = file_dialog_at(&current.to_string_lossy());
+    dialog = dialog
+        .set_file_name(
+            current
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .as_ref(),
+        )
+        .add_filter("JSON", &["json"]);
+    if let Some(path) = dialog.save_file() {
+        window.set_profile_path(path.to_string_lossy().as_ref().into());
+        save_profile_to(state, window, &path);
+    }
+}
+
+fn save_profile_to(state: &SharedState, window: &AppWindow, path: &Path) {
+    if window.get_busy() || window.get_dialog_open() {
+        return;
+    }
+    let lang = state.borrow().lang;
+    let form = ProfileForm::from_window(window);
+    if let Err(error) = form.validate(lang, false) {
+        show_error(state, window, error);
+        return;
+    }
+    let base = state.borrow().base.clone();
+    match form.save(path, base.as_ref(), lang) {
+        Ok(()) => {
+            window.set_profile_path(path.to_string_lossy().as_ref().into());
+            state.borrow_mut().base = AppOptions::load(Some(path)).ok().or(base);
+            state
+                .borrow_mut()
+                .logs
+                .push_status(&format!("{}{}", tr(lang, "saved"), path.display()), false);
+            refresh_logs(state, window);
+            autosave(state, window);
+        }
+        Err(error) => show_error(
+            state,
+            window,
+            format!("{}{error}", tr(lang, "profile_error")),
+        ),
+    }
+}
+
+fn autosave(state: &SharedState, window: &AppWindow) {
+    let lang = state.borrow().lang;
+    let base = state.borrow().base.clone();
+    let form = ProfileForm::from_window(window);
+    if let Err(error) = form.save(&dvda_core::app::default_profile_path(), base.as_ref(), lang) {
+        state
+            .borrow_mut()
+            .logs
+            .push_status(&format!("{}{error}", tr(lang, "profile_error")), true);
+    }
+}
+
+fn change_language(state: &SharedState, window: &AppWindow) {
+    let lang = lang_from_index(window.get_language());
+    state.borrow_mut().lang = lang;
+    if !window.get_busy() {
+        let key = state.borrow().status_key;
+        window.set_status_text(tr(lang, key).into());
+    }
+    let activity = state.borrow().logs.activity_text(lang);
+    if activity.is_empty() {
+        window.set_activity_text(tr(lang, "ready_hint").into());
+    } else {
+        window.set_activity_text(activity.into());
+    }
+    refresh_logs(state, window);
+    autosave(state, window);
+}
+
+fn open_license_window(state: &SharedState, main: &AppWindow) {
+    let existing = state
+        .borrow()
+        .license_window
+        .as_ref()
+        .and_then(Weak::upgrade);
+    if let Some(existing) = existing {
+        if let Err(error) = existing.show() {
+            show_error(state, main, error.to_string());
+        }
+        return;
+    }
+
+    let window = match LicenseWindow::new() {
+        Ok(window) => window,
+        Err(error) => {
+            show_error(state, main, error.to_string());
+            return;
+        }
+    };
+    let lang = state.borrow().lang;
+    window.set_language(language_index(lang));
+    window.set_dark(main.get_dark());
+    let names = Rc::new(VecModel::from(
+        DOCUMENTS
+            .iter()
+            .map(|(name, _)| SharedString::from(name.strip_suffix(".txt").unwrap_or(name)))
+            .collect::<Vec<_>>(),
+    ));
+    window.set_license_names(ModelRc::from(names));
+    window.set_license_paragraphs(license_model(DOCUMENTS[0].1));
+    window.on_lookup(|key, language| interface_text(lang_from_index(language), &key).into());
+    window.on_select_license({
+        let window = window.as_weak();
+        move |index| {
+            let Ok(index) = usize::try_from(index) else {
+                return;
+            };
+            let Some(&(_, document)) = DOCUMENTS.get(index) else {
+                return;
+            };
+            if let Some(window) = window.upgrade() {
+                window.set_license_index(i32::try_from(index).unwrap_or(0));
+                window.set_license_paragraphs(license_model(document));
+            }
+        }
+    });
+    window.on_theme_changed({
+        let window = window.as_weak();
+        move |dark| {
+            if let Some(window) = window.upgrade() {
+                native::set_dark_title_bar(window.window(), dark);
+            }
+        }
+    });
+    if let Err(error) = window.show() {
+        show_error(state, main, error.to_string());
+        return;
+    }
+    state.borrow_mut().license_window = Some(window.as_weak());
+    Timer::single_shot(Duration::from_millis(200), {
+        let window = window.as_weak();
+        move || {
+            if let Some(window) = window.upgrade() {
+                let enabled = native::apply_system_backdrop(
+                    window.window(),
+                    window.get_dark(),
+                    native::SystemBackdrop::Acrylic,
+                );
+                window.set_acrylic_enabled(enabled);
+            }
+        }
+    });
+}
+
+fn license_model(text: &str) -> ModelRc<LicenseParagraph> {
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let mut blocks = Vec::new();
+    let mut current = String::new();
+    for line in normalized.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            if !current.is_empty() {
+                blocks.push(std::mem::take(&mut current));
+            }
+        } else {
+            let is_version_subtitle =
+                line.starts_with("Version ") && current.contains("GENERAL PUBLIC LICENSE");
+            if !current.is_empty() && (is_version_subtitle || is_section_heading(&current)) {
+                blocks.push(std::mem::take(&mut current));
+            }
+            if !current.is_empty() {
+                current.push(' ');
+            }
+            current.push_str(line);
+        }
+    }
+    if !current.is_empty() {
+        blocks.push(current);
+    }
+    let paragraphs = blocks
+        .into_iter()
+        .enumerate()
+        .map(|(index, text)| LicenseParagraph {
+            kind: paragraph_kind(index, &text),
+            text: text.into(),
+        })
+        .collect::<Vec<_>>();
+    ModelRc::from(Rc::new(VecModel::from(paragraphs)))
+}
+
+fn is_section_heading(text: &str) -> bool {
+    let is_chinese_heading = text.chars().next().is_some_and(|first| {
+        matches!(
+            first,
+            '一' | '二' | '三' | '四' | '五' | '六' | '七' | '八' | '九' | '十'
+        )
+    }) && text.chars().nth(1) == Some('、');
+    let is_numbered_heading = text.len() < 160
+        && text.split_once(". ").is_some_and(|(number, _)| {
+            !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+        });
+    is_chinese_heading
+        || is_numbered_heading
+        || matches!(
+            text,
+            "Preamble" | "TERMS AND CONDITIONS" | "END OF TERMS AND CONDITIONS"
+        )
+}
+
+fn paragraph_kind(index: usize, text: &str) -> LicenseParagraphKind {
+    if index == 0 && text.contains("GENERAL PUBLIC LICENSE") {
+        return LicenseParagraphKind::Title;
+    }
+    if text == "Version 3, 29 June 2007" {
+        return LicenseParagraphKind::Subtitle;
+    }
+    if text.starts_with("Copyright") || text.starts_with("---") {
+        return LicenseParagraphKind::Small;
+    }
+    let letters = text
+        .chars()
+        .filter(|character| character.is_alphabetic())
+        .count();
+    let uppercase = text
+        .chars()
+        .filter(|character| character.is_uppercase())
+        .count();
+    let is_short_heading = letters > 0 && letters == uppercase && text.len() < 120;
+    if is_section_heading(text) || is_short_heading || index == 0 {
+        LicenseParagraphKind::Heading
+    } else {
+        LicenseParagraphKind::Body
+    }
+}
+
+fn start_task(state: &SharedState, window: &AppWindow) {
+    if window.get_busy() || window.get_dialog_open() {
+        return;
+    }
+    let lang = state.borrow().lang;
+    let form = ProfileForm::from_window(window);
+    if let Err(error) = form.validate(lang, true) {
+        show_error(state, window, error);
+        return;
+    }
+    let path = normalized_profile_path(&window.get_profile_path());
+    let (base, options) = match form.options(&path, lang) {
+        Ok(options) => options,
+        Err(error) => {
+            show_error(
+                state,
+                window,
+                format!("{}{error}", tr(lang, "profile_error")),
+            );
+            return;
+        }
+    };
+    state.borrow_mut().base = Some(base);
+    if options.has_unfinished_task() {
+        let title = phrase(
+            lang,
+            "发现未完成的制作",
+            "發現未完成的製作",
+            "Unfinished production found",
+            "未完了の制作が見つかりました",
+            "완료되지 않은 제작 발견",
+        );
+        let message = phrase(
+            lang,
+            "继续制作会校验并使用已保存的进度；重新制作会删除此任务的中间文件，从头开始。已输出的 ISO 不受影响。",
+            "繼續製作會校驗並使用已保存的進度；重新製作會刪除此任務的中間檔案並從頭開始。已輸出的 ISO 不受影響。",
+            "Continue to validate and reuse saved progress, or restart to delete intermediate files for this task. Published ISO files are not affected.",
+            "保存された進行状況を検証して続行するか、中間ファイルを削除して最初から作成するかを選択してください。出力済み ISO には影響しません。",
+            "저장된 진행 상태를 확인하고 이어서 제작하거나, 중간 파일을 삭제하고 처음부터 시작할 수 있습니다. 출력된 ISO는 영향을 받지 않습니다.",
+        );
+        show_dialog(
+            state,
+            window,
+            title,
+            message,
+            phrase(lang, "继续制作", "繼續製作", "Continue", "続行", "계속"),
+            Some(phrase(
+                lang,
+                "重新制作",
+                "重新製作",
+                "Restart",
+                "最初から",
+                "다시 시작",
+            )),
+            DialogAction::Recovery(Box::new(options)),
+        );
+        return;
+    }
+    match options.task_options() {
+        Ok(options) => launch_task(state, window, options),
+        Err(error) => show_error(state, window, error),
+    }
+}
+
+fn launch_task(state: &SharedState, window: &AppWindow, options: AppOptions) {
+    autosave(state, window);
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut state_ref = state.borrow_mut();
+        state_ref.busy = true;
+        state_ref.cancelling = false;
+        state_ref.cancel = Some(Arc::clone(&cancel));
+        state_ref.started = Some(Instant::now());
+        state_ref.elapsed_seconds = 0;
+        state_ref.status_key = "started_build";
+        state_ref.pending_finish = None;
+        state_ref.close_when_done = false;
+        state_ref.logs.clear();
+        if let Err(error) = state_ref.logs.ensure_file() {
+            state_ref.logs.push_status(&error, true);
+        }
+        let lang = state_ref.lang;
+        state_ref.logs.push_status(tr(lang, "started_build"), false);
+    }
+    window.set_busy(true);
+    window.set_cancelling(false);
+    window.set_progress(0);
+    window.set_status_text(tr(state.borrow().lang, "started_build").into());
+    window.set_activity_text(tr(state.borrow().lang, "started_build").into());
+    window.set_active_page(3);
+    refresh_logs(state, window);
+    if let Err(error) = task::spawn(
+        options,
+        state.borrow().sender.clone(),
+        cancel,
+        state.borrow().lang,
+    ) {
+        finish_task(
+            state,
+            window,
+            TaskFinished {
+                status: TaskStatus::Failed,
+                text: error,
+            },
+        );
+    }
+}
+
+fn cancel_task(state: &SharedState, window: &AppWindow) {
+    if let Some(cancel) = state.borrow().cancel.clone() {
+        cancel.store(true, Ordering::Relaxed);
+        state.borrow_mut().cancelling = true;
+        window.set_cancelling(true);
+        let lang = state.borrow().lang;
+        window.set_status_text(tr(lang, "stopping").into());
+        state
+            .borrow_mut()
+            .logs
+            .push_status(tr(Lang::Zh, "stopping"), false);
+        refresh_logs(state, window);
+    }
+}
+
+fn finish_task(state: &SharedState, window: &AppWindow, finished: TaskFinished) {
+    let lang = state.borrow().lang;
+    {
+        let mut state_ref = state.borrow_mut();
+        state_ref.busy = false;
+        state_ref.cancelling = false;
+        state_ref.cancel = None;
+        state_ref.elapsed_seconds = state_ref
+            .started
+            .map_or(0, |started| started.elapsed().as_secs());
+        state_ref.started = None;
+        state_ref.status_key = match finished.status {
+            TaskStatus::Succeeded => "done",
+            TaskStatus::Cancelled => "cancelled",
+            TaskStatus::Failed => "failed",
+        };
+        let failed = finished.status == TaskStatus::Failed;
+        state_ref.logs.push_status(&finished.text, failed);
+        if failed {
+            let advice = error_advice(lang, &finished.text);
+            state_ref.logs.push_status(&advice, false);
+        }
+    }
+    window.set_busy(false);
+    window.set_cancelling(false);
+    if finished.status == TaskStatus::Succeeded {
+        window.set_progress(100);
+    }
+    let key = state.borrow().status_key;
+    window.set_status_text(tr(lang, key).into());
+    let activity = state.borrow().logs.activity_text(lang);
+    window.set_activity_text(if activity.is_empty() {
+        finished.text.into()
+    } else {
+        activity.into()
+    });
+    refresh_logs(state, window);
+    autosave(state, window);
+    if state.borrow().close_when_done && !window.get_dialog_open() {
+        let _ = slint::quit_event_loop();
+    }
+}
+
+fn poll(state: &SharedState, window: &AppWindow) {
+    let started = Instant::now();
+    let mut processed = 0;
+    let mut log_changed = false;
+    while processed < 1024 && started.elapsed() < Duration::from_millis(10) {
+        let event = state.borrow().receiver.try_recv();
+        let Ok(event) = event else {
+            break;
+        };
+        processed += 1;
+        match event {
+            WorkerEvent::Log(text) => {
+                state.borrow_mut().logs.push(&text);
+                log_changed = true;
+            }
+            WorkerEvent::Progress(value) => {
+                let value = i32::from(value);
+                if value > window.get_progress() {
+                    window.set_progress(value);
+                }
+                if window.get_busy() && !window.get_cancelling() {
+                    let lang = state.borrow().lang;
+                    window.set_status_text(
+                        format!("{} · {}%", tr(lang, "started_build"), window.get_progress())
+                            .into(),
+                    );
+                }
+            }
+            WorkerEvent::Retention {
+                options,
+                cancelled,
+                error,
+            } => {
+                show_retention(state, window, options, cancelled, &error);
+            }
+            WorkerEvent::Finished(finished) => {
+                state.borrow_mut().pending_finish = Some(finished);
+                break;
+            }
+        }
+    }
+    if log_changed {
+        if window.get_live_log() {
+            refresh_logs(state, window);
+        } else {
+            let (problems, activity) = {
+                let state_ref = state.borrow();
+                (
+                    state_ref.logs.problem_count,
+                    state_ref.logs.activity_text(state_ref.lang),
+                )
+            };
+            window.set_problem_count(i32::try_from(problems).unwrap_or(i32::MAX));
+            if window.get_busy() && !window.get_cancelling() && !activity.is_empty() {
+                window.set_activity_text(activity.into());
+            }
+        }
+    }
+    let finished = state.borrow_mut().pending_finish.take();
+    if let Some(finished) = finished {
+        finish_task(state, window, finished);
+    }
+    update_elapsed(state, window);
+    poll_update(state, window);
+}
+
+fn refresh_logs(state: &SharedState, window: &AppWindow) {
+    let (text, problems, activity) = {
+        let state_ref = state.borrow();
+        (
+            state_ref.logs.render(
+                state_ref.lang,
+                window.get_log_mode() == 1,
+                window.get_log_mode() == 0 && window.get_issues_only(),
+            ),
+            state_ref.logs.problem_count,
+            state_ref.logs.activity_text(state_ref.lang),
+        )
+    };
+    window.set_log_text(text.into());
+    window.set_problem_count(i32::try_from(problems).unwrap_or(i32::MAX));
+    if window.get_busy() && !window.get_cancelling() && !activity.is_empty() {
+        window.set_activity_text(activity.into());
+    }
+    let elapsed = state.borrow().elapsed_seconds;
+    if !window.get_busy() && elapsed > 0 {
+        window.set_elapsed_text(format_elapsed(elapsed).into());
+    }
+}
+
+fn update_elapsed(state: &SharedState, window: &AppWindow) {
+    let elapsed = {
+        let state_ref = state.borrow();
+        state_ref
+            .started
+            .map_or(state_ref.elapsed_seconds, |started| {
+                started.elapsed().as_secs()
+            })
+    };
+    let text = format_elapsed(elapsed);
+    if window.get_elapsed_text() != text.as_str() {
+        window.set_elapsed_text(text.into());
+    }
+}
+
+fn open_output(state: &SharedState, window: &AppWindow) {
+    let path = PathBuf::from(window.get_final_dir().to_string());
+    if !path.is_dir() {
+        let lang = state.borrow().lang;
+        show_dialog(
+            state,
+            window,
+            tr(lang, "dialog_info_title").into(),
+            tr(lang, "no_output").into(),
+            tr(lang, "dialog_ok").into(),
+            None,
+            DialogAction::None,
+        );
+        return;
+    }
+    if let Err(error) = native::open_path(&path) {
+        show_error(state, window, error);
+    }
+}
+
+fn copy_log(state: &SharedState, window: &AppWindow) {
+    let text = window.get_log_text().to_string();
+    match native::set_clipboard_text(&text) {
+        Ok(()) => {
+            let lang = state.borrow().lang;
+            notify_text(state, window, tr(lang, "copy_ok").into());
+        }
+        Err(error) => show_error(state, window, error),
+    }
+}
+
+fn export_log(state: &SharedState, window: &AppWindow) {
+    poll(state, window);
+    let lang = state.borrow().lang;
+    let Some(path) = rfd::FileDialog::new()
+        .set_title(tr(lang, "select_log"))
+        .set_file_name("DVD-Audio-Maker.log.txt")
+        .add_filter(tr(lang, "text_filter"), &["txt", "log"])
+        .save_file()
+    else {
+        return;
+    };
+    match state.borrow_mut().logs.export_to(&path) {
+        Ok(()) => {
+            state
+                .borrow_mut()
+                .logs
+                .push_status(&format!("Log exported: {}", path.display()), false);
+            refresh_logs(state, window);
+        }
+        Err(error) => show_error(
+            state,
+            window,
+            format!("{}{error}", tr(lang, "export_failed")),
+        ),
+    }
+}
+
+fn show_retention(
+    state: &SharedState,
+    window: &AppWindow,
+    options: Box<AppOptions>,
+    cancelled: bool,
+    error: &str,
+) {
+    let lang = state.borrow().lang;
+    let title = if cancelled {
+        tr(lang, "cancelled").to_owned()
+    } else {
+        tr(lang, "failed").to_owned()
+    };
+    let mut message = if cancelled {
+        tr(lang, "cancelled_detail").to_owned()
+    } else {
+        phrase(
+            lang,
+            "制作失败。你主动停止或发生错误后可保留进度以便下次继续；删除进度只会删除本次任务的中间文件，不会删除音源或已输出的 ISO。",
+            "製作失敗。可保留進度以便下次繼續；刪除進度只會刪除本次任務的中間檔案，不會刪除音源或已輸出的 ISO。",
+            "Production failed. Keep the resumable progress, or delete only this task's intermediate files. Source audio and published ISO files are not deleted.",
+            "制作に失敗しました。進行状況を保持して後で続行するか、このタスクの中間ファイルだけを削除するかを選択してください。音源と出力済み ISO は削除されません。",
+            "제작에 실패했습니다. 진행 상태를 유지하여 나중에 계속하거나 이 작업의 중간 파일만 삭제할 수 있습니다. 음원과 출력된 ISO는 삭제되지 않습니다.",
+        )
+    };
+    if !error.trim().is_empty() {
+        message.push_str("\n\n");
+        message.push_str(&crate::logs::localized_detail(lang, error));
+    }
+    show_dialog(
+        state,
+        window,
+        title,
+        message,
+        phrase(
+            lang,
+            "保留进度",
+            "保留進度",
+            "Keep progress",
+            "進行状況を保持",
+            "진행 상태 유지",
+        ),
+        Some(phrase(
+            lang,
+            "删除进度",
+            "刪除進度",
+            "Delete progress",
+            "進行状況を削除",
+            "진행 상태 삭제",
+        )),
+        DialogAction::Retention(options),
+    );
+}
+
+fn show_close_confirmation(state: &SharedState, window: &AppWindow) {
+    let lang = state.borrow().lang;
+    show_dialog(
+        state,
+        window,
+        tr(lang, "dialog_warning_title").into(),
+        tr(lang, "running_confirm").into(),
+        phrase(
+            lang,
+            "停止并退出",
+            "停止並退出",
+            "Stop and exit",
+            "停止して終了",
+            "중지하고 종료",
+        ),
+        Some(phrase(
+            lang,
+            "继续等待",
+            "繼續等待",
+            "Keep waiting",
+            "待機を続ける",
+            "계속 대기",
+        )),
+        DialogAction::Close,
+    );
+}
+
+fn resolve_dialog(state: &SharedState, window: &AppWindow, primary: bool) {
+    let action = {
+        let mut state_ref = state.borrow_mut();
+        std::mem::replace(&mut state_ref.dialog_action, DialogAction::None)
+    };
+    window.set_dialog_open(false);
+    match action {
+        DialogAction::None => {}
+        DialogAction::Close => {
+            if primary {
+                state.borrow_mut().close_when_done = true;
+                cancel_task(state, window);
+            } else {
+                state.borrow_mut().close_when_done = false;
+            }
+        }
+        DialogAction::Recovery(options) => match options.recover_task(!primary) {
+            Ok(options) => launch_task(state, window, options),
+            Err(error) => show_error(state, window, error),
+        },
+        DialogAction::Retention(options) => {
+            if !primary {
+                options.discard_task();
+            }
+        }
+        DialogAction::Download(url) => {
+            if primary && let Err(error) = native::open_url(&url) {
+                show_error(state, window, error);
+            }
+        }
+    }
+    if state.borrow().close_when_done && !state.borrow().busy {
+        let _ = slint::quit_event_loop();
+    }
+}
+
+fn show_error(state: &SharedState, window: &AppWindow, message: String) {
+    let lang = state.borrow().lang;
+    state.borrow_mut().logs.push_status(&message, true);
+    refresh_logs(state, window);
+    show_dialog(
+        state,
+        window,
+        tr(lang, "dialog_error_title").into(),
+        message,
+        tr(lang, "dialog_ok").into(),
+        None,
+        DialogAction::None,
+    );
+}
+
+fn show_dialog(
+    state: &SharedState,
+    window: &AppWindow,
+    title: String,
+    message: String,
+    primary: String,
+    secondary: Option<String>,
+    action: DialogAction,
+) {
+    state.borrow_mut().dialog_action = action;
+    window.set_dialog_title(title.into());
+    window.set_dialog_message(message.into());
+    window.set_dialog_primary_label(primary.into());
+    let show_secondary = secondary.is_some();
+    window.set_dialog_secondary_label(secondary.unwrap_or_default().into());
+    window.set_dialog_show_secondary(show_secondary);
+    window.set_dialog_open(true);
+}
+
+fn notify_text(state: &SharedState, window: &AppWindow, text: String) {
+    window.set_toast_text(text.into());
+    window.set_toast_visible(true);
+    let timer = Timer::default();
+    timer.start(TimerMode::SingleShot, Duration::from_secs(2), {
+        let window = window.as_weak();
+        move || {
+            if let Some(window) = window.upgrade() {
+                window.set_toast_visible(false);
+            }
+        }
+    });
+    state.borrow_mut().toast_timer = Some(timer);
+}
+
+fn start_update_check(state: &SharedState, window: &AppWindow, manual: bool) {
+    {
+        let mut state_ref = state.borrow_mut();
+        if state_ref.update_receiver.is_some() {
+            state_ref.update_manual |= manual;
+            return;
+        }
+        state_ref.update_manual = manual;
+    }
+    window.set_checking_updates(true);
+    let (sender, receiver) = sync_channel(1);
+    let result = thread::Builder::new()
+        .name("update-check".into())
+        .spawn(move || {
+            let _ = sender.send(updates::check());
+        });
+    if let Err(error) = result {
+        window.set_checking_updates(false);
+        show_error(state, window, error.to_string());
+        return;
+    }
+    state.borrow_mut().update_receiver = Some(receiver);
+}
+
+fn poll_update(state: &SharedState, window: &AppWindow) {
+    let result = {
+        let mut state_ref = state.borrow_mut();
+        let Some(receiver) = &state_ref.update_receiver else {
+            return;
+        };
+        match receiver.try_recv() {
+            Ok(result) => {
+                state_ref.update_receiver = None;
+                Some((result, state_ref.update_manual))
+            }
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => {
+                state_ref.update_receiver = None;
+                Some((
+                    Err(UpdateCheckError::Transport(
+                        "The update worker stopped without a result".into(),
+                    )),
+                    state_ref.update_manual,
+                ))
+            }
+        }
+    };
+    let Some((result, manual)) = result else {
+        return;
+    };
+    window.set_checking_updates(false);
+    let lang = state.borrow().lang;
+    match result {
+        Ok(Some(update)) => {
+            state.borrow_mut().update_url = Some(update.download_url.clone());
+            window.set_update_version(update.version.as_str().into());
+            if manual {
+                show_dialog(
+                    state,
+                    window,
+                    tr(lang, "update_available_title").into(),
+                    tr(lang, "update_available_message").replace("{0}", &update.version),
+                    tr(lang, "update_download").into(),
+                    Some(tr(lang, "update_later").into()),
+                    DialogAction::Download(update.download_url),
+                );
+            }
+        }
+        Ok(None) if manual => {
+            show_dialog(
+                state,
+                window,
+                tr(lang, "check_updates").into(),
+                tr(lang, "update_none").into(),
+                tr(lang, "dialog_ok").into(),
+                None,
+                DialogAction::None,
+            );
+        }
+        Err(error) if manual => {
+            let key = if error.is_network() {
+                "update_network_failed"
+            } else {
+                "update_failed"
+            };
+            show_dialog(
+                state,
+                window,
+                tr(lang, "dialog_error_title").into(),
+                tr(lang, key).replace("{0}", &error.to_string()),
+                tr(lang, "dialog_ok").into(),
+                None,
+                DialogAction::None,
+            );
+        }
+        _ => {}
+    }
+}
+
+fn file_dialog_at(current: &str) -> rfd::FileDialog {
+    let mut dialog = rfd::FileDialog::new();
+    let path = Path::new(current);
+    let folder = if path.is_dir() {
+        Some(path)
+    } else {
+        path.parent().filter(|parent| parent.is_dir())
+    };
+    if let Some(folder) = folder {
+        dialog = dialog.set_directory(folder);
+    }
+    dialog
+}
+
+fn lang_from_index(index: i32) -> Lang {
+    match index {
+        1 => Lang::ZhHant,
+        2 => Lang::En,
+        3 => Lang::Ja,
+        4 => Lang::Ko,
+        _ => Lang::Zh,
+    }
+}
+
+fn language_index(lang: Lang) -> i32 {
+    match lang {
+        Lang::Zh => 0,
+        Lang::ZhHant => 1,
+        Lang::En => 2,
+        Lang::Ja => 3,
+        Lang::Ko => 4,
+    }
+}
+
+fn format_elapsed(seconds: u64) -> String {
+    format!(
+        "{:02}:{:02}:{:02}",
+        seconds / 3600,
+        seconds / 60 % 60,
+        seconds % 60
+    )
+}
+
+fn error_advice(lang: Lang, error: &str) -> String {
+    let lower = error.to_ascii_lowercase();
+    if lower.contains("access is denied")
+        || lower.contains("permission denied")
+        || lower.contains("os error 5")
+    {
+        phrase(
+            lang,
+            "请选择有写入权限的输出与工作目录，然后重试。",
+            "請選擇有寫入權限的輸出與工作目錄，然後重試。",
+            "Choose writable output and work folders, then retry.",
+            "書き込み可能な出力フォルダーと作業フォルダーを選択して再試行してください。",
+            "쓰기 권한이 있는 출력 폴드러와 작업 폴드러를 선택한 후 다시 시도하세요.",
+        )
+    } else if lower.contains("timed out") || lower.contains("timeout") {
+        phrase(
+            lang,
+            "处理超时。请检查音源状态；需要排查时可导出详细日志。",
+            "處理超時。請檢查音源狀態；需要排查時可匯出詳細日誌。",
+            "The operation timed out. Check the audio sources and export the full log if needed.",
+            "処理がタイムアウトしました。音源を確認し、必要なら詳細ログを保存してください。",
+            "작업 시간이 초과되었습니다. 음원을 확인하고 필요하면 전체 로그를 남겨 주세요.",
+        )
+    } else {
+        phrase(
+            lang,
+            "查看任务日志，调整设置后重试；需要排查时可导出详细日志。",
+            "查看任務日誌，調整設定後重試；需要排查時可匯出詳細日誌。",
+            "Review the task log and retry after adjusting settings. Export the full log for troubleshooting.",
+            "タスクログを確認して設定を調整してください。調査には詳細ログを保存できます。",
+            "작업 로그를 확인하고 설정을 조정한 후 다시 시도하세요. 문제 해결을 위해 전체 로그를 남길 수 있습니다.",
+        )
+    }
+}
+
+fn setting_help(lang: Lang, key: &str) -> String {
+    static HELP: OnceLock<HashMap<String, String>> = OnceLock::new();
+    HELP.get_or_init(|| {
+        serde_json::from_str(include_str!("../locales/help.json")).expect("embedded settings help")
+    })
+    .get(key)
+    .map_or_else(String::new, |text| {
+        dvda_core::localization::translate(lang.code(), text)
+    })
+}
+
+fn interface_text(lang: Lang, key: &str) -> &'static str {
+    match key {
+        "light_theme" => match lang {
+            Lang::Zh => "浅色",
+            Lang::ZhHant => "淺色",
+            Lang::En => "Light",
+            Lang::Ja => "ライト",
+            Lang::Ko => "라이트",
+        },
+        "dark_theme" => match lang {
+            Lang::Zh | Lang::ZhHant => "深色",
+            Lang::En => "Dark",
+            Lang::Ja => "ダーク",
+            Lang::Ko => "다크",
+        },
+        _ => tr(lang, key),
+    }
+}
+
+fn phrase(lang: Lang, zh: &str, hant: &str, en: &str, ja: &str, ko: &str) -> String {
+    match lang {
+        Lang::Zh => zh,
+        Lang::ZhHant => hant,
+        Lang::En => en,
+        Lang::Ja => ja,
+        Lang::Ko => ko,
+    }
+    .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn elapsed_format_handles_long_tasks() {
+        assert_eq!(format_elapsed(0), "00:00:00");
+        assert_eq!(format_elapsed(3661), "01:01:01");
+        assert_eq!(format_elapsed(360_000), "100:00:00");
+    }
+
+    #[test]
+    fn language_indices_round_trip() {
+        for lang in [Lang::Zh, Lang::ZhHant, Lang::En, Lang::Ja, Lang::Ko] {
+            assert_eq!(lang_from_index(language_index(lang)), lang);
+        }
+    }
+
+    #[test]
+    fn sidebar_and_menu_font_text_match_current_ui() {
+        for (lang, label) in [
+            (Lang::Zh, "高级设置"),
+            (Lang::ZhHant, "進階設定"),
+            (Lang::En, "Advanced settings"),
+            (Lang::Ja, "詳細設定"),
+            (Lang::Ko, "고급 설정"),
+        ] {
+            assert_eq!(tr(lang, "advanced"), label);
+            let help = setting_help(lang, "DVDA_MENU_FONT");
+            assert!(help.contains("Noto CJK"), "{lang:?}: {help}");
+        }
+    }
+
+    #[test]
+    fn license_paragraphs_reflow_hard_wrapping_but_preserve_paragraphs() {
+        use slint::Model;
+
+        let model = license_model(
+            "GNU GENERAL PUBLIC LICENSE\nVersion 3, 29 June 2007\n\nPreamble\n\nThe licenses\nare designed\n\n一、项目本身\nBody text",
+        );
+        assert_eq!(model.row_count(), 6);
+        assert_eq!(model.row_data(0).unwrap().kind, LicenseParagraphKind::Title);
+        assert_eq!(
+            model.row_data(0).unwrap().text.as_str(),
+            "GNU GENERAL PUBLIC LICENSE"
+        );
+        assert_eq!(
+            model.row_data(1).unwrap().kind,
+            LicenseParagraphKind::Subtitle
+        );
+        assert_eq!(
+            model.row_data(1).unwrap().text.as_str(),
+            "Version 3, 29 June 2007"
+        );
+        assert_eq!(
+            paragraph_kind(1, "Version 3, 29 June 2007"),
+            LicenseParagraphKind::Subtitle
+        );
+        assert_eq!(
+            model.row_data(2).unwrap().kind,
+            LicenseParagraphKind::Heading
+        );
+        assert_eq!(
+            model.row_data(3).unwrap().text.as_str(),
+            "The licenses are designed"
+        );
+        assert_eq!(
+            model.row_data(4).unwrap().kind,
+            LicenseParagraphKind::Heading
+        );
+        assert_eq!(model.row_data(4).unwrap().text.as_str(), "一、项目本身");
+        assert_eq!(model.row_data(5).unwrap().kind, LicenseParagraphKind::Body);
+        assert_eq!(model.row_data(5).unwrap().text.as_str(), "Body text");
+    }
+}

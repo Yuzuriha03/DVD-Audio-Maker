@@ -1,0 +1,911 @@
+import {
+    Button,
+    ComboBox,
+    LineEdit,
+    ListView,
+    Palette,
+    ProgressIndicator,
+    ScrollView,
+    Switch,
+    TextEdit,
+} from "std-widgets.slint";
+
+component Card inherits Rectangle {
+    background: root.dark ? #2b2b2b : #ffffff;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: root.dark ? #424242 : #e3e3e3;
+    in property <bool> dark: false;
+}
+
+component NavButton inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <bool> selected;
+    in property <bool> dark;
+    in property <bool> enabled: true;
+    in property <string> help: "";
+    callback activated();
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-description: root.help;
+    accessible-item-selected: root.selected;
+    accessible-action-default => {
+        if root.enabled { root.activated(); }
+    }
+    height: 40px;
+    border-radius: 6px;
+    background: selected ? (dark ? #263f55 : #e6f1fb) : (touch.has-hover && enabled ? (dark ? #333333 : #f0f0f0) : transparent);
+    animate background { duration: 120ms; easing: ease-out; }
+    animate opacity { duration: 120ms; }
+    opacity: enabled ? 1 : 0.45;
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.activated(); }
+    }
+    Rectangle {
+        x: 0px;
+        y: 11px;
+        width: selected ? 3px : 0px;
+        height: 18px;
+        border-radius: 2px;
+        background: dark ? #4cc2ff : #0067c0;
+        animate width { duration: 140ms; easing: ease-out; }
+    }
+    Image {
+        x: 16px;
+        y: (parent.height - 18px) / 2;
+        source: root.icon;
+        colorize: root.selected ? (dark ? #4cc2ff : #0067c0) : (dark ? #b9b9b9 : #616161);
+        width: 18px;
+        height: 18px;
+        image-fit: contain;
+    }
+    Text {
+        x: 44px;
+        y: 0px;
+        width: parent.width - 56px;
+        height: parent.height;
+        text: root.label;
+        color: root.selected ? (dark ? #ffffff : #0067c0) : (dark ? #e6e6e6 : #333333);
+        font-size: 13px;
+        font-weight: root.selected ? 600 : 400;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+component FieldCaption inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> help;
+    in property <bool> dark;
+    in-out property <bool> show-help: false;
+    spacing: 6px;
+    height: 20px;
+    Text {
+        text: root.label;
+        color: root.dark ? #c5c5c5 : #5f5f5f;
+        font-size: 12px;
+        vertical-alignment: center;
+        horizontal-stretch: 1;
+    }
+    if root.help != "" : TouchArea {
+        width: 16px;
+        height: 16px;
+        mouse-cursor: pointer;
+        accessible-role: button;
+        accessible-label: root.help;
+        clicked => { root.show-help = !root.show-help; }
+        accessible-action-default => { root.show-help = !root.show-help; }
+        Image {
+            source: @image-url("icons/about.svg");
+            colorize: root.show-help ? (root.dark ? #4cc2ff : #0067c0) : (root.dark ? #a0a0a0 : #737373);
+            width: 13px;
+            height: 13px;
+            image-fit: contain;
+        }
+    }
+}
+
+component Field inherits VerticalLayout {
+    in property <string> label;
+    in-out property <string> text;
+    in property <string> help: "";
+    in property <string> placeholder: "";
+    in property <bool> enabled: true;
+    in property <bool> dark;
+    callback edited(string);
+    spacing: 5px;
+    caption := FieldCaption {
+        label: root.label;
+        help: root.help;
+        dark: root.dark;
+    }
+    LineEdit {
+        enabled: root.enabled;
+        text <=> root.text;
+        placeholder-text: root.placeholder;
+        accessible-label: root.label;
+        accessible-description: root.help;
+        height: 32px;
+        edited(value) => { root.edited(value); }
+    }
+    if caption.show-help && root.help != "" : Text {
+        text: root.help;
+        color: root.dark ? #b9b9b9 : #616161;
+        font-size: 11px;
+        wrap: word-wrap;
+    }
+}
+
+component PathField inherits VerticalLayout {
+    in property <string> label;
+    in-out property <string> text;
+    in property <string> help: "";
+    in property <string> placeholder: "";
+    in property <bool> enabled: true;
+    in property <bool> dark;
+    in property <string> browse-label: "…";
+    callback browse();
+    spacing: 5px;
+    caption := FieldCaption {
+        label: root.label;
+        help: root.help;
+        dark: root.dark;
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        LineEdit {
+            enabled: root.enabled;
+            text <=> root.text;
+            placeholder-text: root.placeholder;
+            accessible-label: root.label;
+            accessible-description: root.help;
+            height: 32px;
+            horizontal-stretch: 1;
+        }
+        Button {
+            text: root.browse-label;
+            enabled: root.enabled;
+            height: 32px;
+            clicked => { root.browse(); }
+        }
+    }
+    if caption.show-help && root.help != "" : Text {
+        text: root.help;
+        color: root.dark ? #b9b9b9 : #616161;
+        font-size: 11px;
+        wrap: word-wrap;
+    }
+}
+
+component ChoiceField inherits VerticalLayout {
+    in property <string> label;
+    in property <string> help: "";
+    in property <[string]> model;
+    in-out property <int> current-index;
+    in property <bool> enabled: true;
+    in property <bool> dark;
+    callback selected(string);
+    spacing: 5px;
+    caption := FieldCaption {
+        label: root.label;
+        help: root.help;
+        dark: root.dark;
+    }
+    ComboBox {
+        enabled: root.enabled;
+        model: root.model;
+        current-index <=> root.current-index;
+        accessible-label: root.label;
+        accessible-description: root.help;
+        height: 32px;
+        selected(value) => { root.selected(value); }
+    }
+    if caption.show-help && root.help != "" : Text {
+        text: root.help;
+        color: root.dark ? #b9b9b9 : #616161;
+        font-size: 11px;
+        wrap: word-wrap;
+    }
+}
+
+component ToggleRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> detail: "";
+    in-out property <bool> checked;
+    in property <bool> enabled: true;
+    in property <bool> dark;
+    spacing: 14px;
+    alignment: space-between;
+    VerticalLayout {
+        spacing: 3px;
+        horizontal-stretch: 1;
+        Text {
+            text: root.label;
+            color: root.dark ? #ffffff : #1b1b1b;
+            font-size: 13px;
+        }
+        if root.detail != "" : Text {
+            text: root.detail;
+            color: root.dark ? #b9b9b9 : #616161;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+    }
+    Switch {
+        checked <=> root.checked;
+        enabled: root.enabled;
+        accessible-label: root.label;
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "DVD-Audio Maker";
+    icon: @image-url("../../../../assets/dvd-audio-maker.png");
+    preferred-width: 1100px;
+    preferred-height: 720px;
+    min-width: 820px;
+    min-height: 560px;
+    default-font-family: "Segoe UI Variable";
+    default-font-size: 14px;
+    background: mica-enabled ? (dark ? #202020d0 : #f3f3f3d0) : (dark ? #202020 : #f3f3f3);
+
+    pure callback lookup(string, int) -> string;
+    pure callback field-help(string, int) -> string;
+    callback browse-target(string);
+    callback open-profile();
+    callback save-profile();
+    callback save-profile-as();
+    callback start-task();
+    callback cancel-task();
+    callback open-output();
+    callback export-log();
+    callback copy-log();
+    callback refresh-logs();
+    callback open-licenses();
+    callback language-changed(int);
+    callback theme-changed(bool);
+    callback check-updates();
+    callback open-project();
+    callback download-update();
+    callback dialog-primary();
+    callback dialog-secondary();
+    callback notify(string);
+
+    in property <string> version: "v1.3.0";
+    in-out property <int> language: 0;
+    in-out property <int> active-page: 0;
+    in-out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    in-out property <bool> mica-enabled: false;
+    in-out property <bool> advanced: false;
+    in-out property <string> profile-path: "";
+    in-out property <string> source: "";
+    in-out property <string> final-dir: "";
+    in-out property <string> disc-title: "";
+    in-out property <int> capacity-index: 0;
+    in-out property <string> custom-bytes: "4700000000";
+    in-out property <string> work-dir: "";
+    in-out property <string> iso-prefix: "";
+    in-out property <string> group-limit: "99";
+    in-out property <bool> keep-files: false;
+    in-out property <int> audio-mode: 0;
+    in-out property <int> rate-index: 3;
+    in-out property <int> bits-index: 2;
+    in-out property <bool> dither: true;
+    in-out property <string> import-folder: "";
+    in-out property <bool> menu-enabled: true;
+    in-out property <bool> stills: true;
+    in-out property <string> tracks-per-page: "12";
+    in-out property <string> cover-dim: "35";
+    in-out property <int> norm-index: 0;
+    in-out property <string> font-sc: "";
+    in-out property <string> font-jp: "";
+    in-out property <string> font-kr: "";
+    in-out property <bool> busy: false;
+    in-out property <bool> cancelling: false;
+    in-out property <int> progress: 0;
+    in-out property <string> status-text: "";
+    in-out property <string> activity-text: "";
+    in-out property <string> elapsed-text: "00:00:00";
+    in-out property <int> problem-count: 0;
+    in-out property <string> log-text: "";
+    in-out property <int> log-mode: 0;
+    in-out property <bool> issues-only: false;
+    in-out property <bool> live-log: true;
+    in-out property <bool> checking-updates: false;
+    in-out property <string> update-version: "";
+    in-out property <bool> dialog-open: false;
+    in-out property <string> dialog-title: "";
+    in-out property <string> dialog-message: "";
+    in-out property <string> dialog-primary-label: "";
+    in-out property <string> dialog-secondary-label: "";
+    in-out property <bool> dialog-show-secondary: false;
+    in-out property <string> toast-text: "";
+    in-out property <bool> toast-visible: false;
+
+    changed dark => {
+        Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light;
+        root.theme-changed(dark);
+    }
+    changed audio-mode => {
+        if audio-mode == 1 && bits-index > 1 {
+            bits-index = 1;
+        }
+    }
+    changed log-text => {
+        if live-log {
+            log-output.content-y = -log-output.content-height;
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 0px;
+        Rectangle {
+            width: 224px;
+            background: mica-enabled ? (dark ? #1b1b1bd0 : #f7f7f7d0) : (dark ? #1b1b1b : #f7f7f7);
+            VerticalLayout {
+                padding-top: 22px;
+                padding-bottom: 16px;
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 4px;
+                HorizontalLayout {
+                    spacing: 10px;
+                    height: 48px;
+                    Image {
+                        source: @image-url("../../../../assets/dvd-audio-maker.png");
+                        width: 38px;
+                        height: 38px;
+                        image-fit: contain;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 1px;
+                        Text {
+                            text: "DVD-Audio";
+                            color: dark ? #ffffff : #1b1b1b;
+                            font-size: 16px;
+                            font-weight: 600;
+                        }
+                        Text {
+                            text: "MAKER";
+                            color: dark ? #4cc2ff : #0067c0;
+                            font-size: 10px;
+                            font-weight: 700;
+                        }
+                    }
+                }
+                Rectangle { height: 12px; }
+                NavButton { icon: @image-url("icons/project.svg"); label: root.lookup("start", language); selected: active-page == 0; dark: dark; enabled: !busy; activated => { active-page = 0; } }
+                NavButton { icon: @image-url("icons/audio.svg"); label: root.lookup("audio", language); selected: active-page == 1; dark: dark; enabled: !busy; activated => { active-page = 1; } }
+                NavButton { icon: @image-url("icons/menu.svg"); label: root.lookup("menu", language); selected: active-page == 2; dark: dark; enabled: !busy; activated => { active-page = 2; } }
+                NavButton { icon: @image-url("icons/task.svg"); label: root.lookup("operation_section", language); selected: active-page == 3; dark: dark; activated => { active-page = 3; } }
+                NavButton { icon: @image-url("icons/settings.svg"); label: root.lookup("advanced", language); help: root.lookup("advanced_hint", language); selected: advanced; dark: dark; enabled: !busy; activated => { advanced = !advanced; } }
+                Rectangle { vertical-stretch: 1; }
+                VerticalLayout {
+                    spacing: 8px;
+                    padding-left: 4px;
+                    padding-right: 4px;
+                    Text {
+                        text: root.lookup("language", language);
+                        color: dark ? #a0a0a0 : #737373;
+                        font-size: 11px;
+                    }
+                    ComboBox {
+                        model: ["简体中文", "繁體中文", "English", "日本語", "한국어"];
+                        current-index <=> root.language;
+                        enabled: !busy;
+                        selected(_) => { root.language-changed(root.language); }
+                    }
+                }
+                NavButton { icon: dark ? @image-url("icons/theme-light.svg") : @image-url("icons/theme-dark.svg"); label: root.lookup(dark ? "light_theme" : "dark_theme", language); selected: false; dark: dark; activated => { dark = !dark; } }
+                NavButton { icon: @image-url("icons/about.svg"); label: root.lookup("about", language); selected: active-page == 4; dark: dark; activated => { active-page = 4; } }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 0px;
+            Rectangle {
+                height: 78px;
+                VerticalLayout {
+                    padding-left: 24px;
+                    padding-right: 24px;
+                    padding-top: 20px;
+                    Text {
+                        text: active-page == 0 ? root.lookup("start", language) : active-page == 1 ? root.lookup("audio", language) : active-page == 2 ? root.lookup("menu", language) : active-page == 3 ? root.lookup("operation_section", language) : root.lookup("about", language);
+                        color: dark ? #ffffff : #1b1b1b;
+                        font-size: 26px;
+                        font-weight: 600;
+                    }
+                }
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                Rectangle {
+                    width: 100%;
+                    height: 100%;
+                    visible: active-page == 0;
+                    opacity: active-page == 0 ? 1 : 0;
+                    x: active-page == 0 ? 0px : 8px;
+                    animate opacity, x { duration: 160ms; easing: ease-out; }
+                    project-scroll := ScrollView {
+                        width: 100%;
+                        height: 100%;
+                        VerticalLayout {
+                            width: project-scroll.visible-width;
+                            padding-left: 24px;
+                            padding-right: 24px;
+                            padding-bottom: 24px;
+                            spacing: 16px;
+                            alignment: start;
+                            Card {
+                                dark: dark;
+                                VerticalLayout {
+                                    padding: 20px;
+                                    spacing: 16px;
+                                    PathField { label: root.lookup("source", language); help: root.field-help("DVDA_SRC", language); text <=> root.source; placeholder: "FLAC / M4A"; browse-label: root.lookup("browse", language); dark: dark; enabled: !busy; browse => { root.browse-target("source"); } }
+                                    PathField { label: root.lookup("final", language); help: root.field-help("DVDA_FINAL_DIR", language); text <=> root.final-dir; placeholder: "ISO"; browse-label: root.lookup("browse", language); dark: dark; enabled: !busy; browse => { root.browse-target("final"); } }
+                                    HorizontalLayout {
+                                        spacing: 14px;
+                                        Field { horizontal-stretch: 1; label: root.lookup("title", language); help: root.field-help("DVDA_TITLE", language); text <=> root.disc-title; dark: dark; enabled: !busy; }
+                                        ChoiceField { horizontal-stretch: 1; label: root.lookup("capacity", language); help: root.field-help("DVDA_DISC_BYTES", language); model: [root.lookup("dvd5", language), root.lookup("dvd9", language), root.lookup("custom", language)]; current-index <=> root.capacity-index; dark: dark; enabled: !busy; }
+                                    }
+                                    if capacity-index == 2 : Field { label: root.lookup("custom_bytes", language); help: root.field-help("DVDA_DISC_BYTES", language); text <=> root.custom-bytes; dark: dark; enabled: !busy; }
+                                }
+                            }
+                            Card {
+                                dark: dark;
+                                VerticalLayout {
+                                    padding: 20px;
+                                    spacing: 14px;
+                                    Text { text: root.lookup("profile", language); color: dark ? #ffffff : #1b1b1b; font-size: 14px; font-weight: 600; }
+                                    Field { label: "JSON"; text <=> root.profile-path; dark: dark; enabled: !busy; }
+                                    HorizontalLayout {
+                                        spacing: 9px;
+                                        Button { text: root.lookup("open", language); enabled: !busy; clicked => { root.open-profile(); } }
+                                        Button { text: root.lookup("save", language); enabled: !busy; clicked => { root.save-profile(); } }
+                                        Button { text: root.lookup("save_as", language); enabled: !busy; clicked => { root.save-profile-as(); } }
+                                    }
+                                }
+                            }
+                            if advanced : Card {
+                                dark: dark;
+                                VerticalLayout {
+                                    padding: 20px;
+                                    spacing: 16px;
+                                    PathField { label: root.lookup("work_dir", language); help: root.field-help("DVDA_BUILD_DIR", language); text <=> root.work-dir; browse-label: root.lookup("browse", language); dark: dark; enabled: !busy; browse => { root.browse-target("work"); } }
+                                    HorizontalLayout {
+                                        spacing: 14px;
+                                        Field { horizontal-stretch: 1; label: root.lookup("iso_prefix", language); help: root.field-help("DVDA_ISO_PREFIX", language); text <=> root.iso-prefix; dark: dark; enabled: !busy; }
+                                        Field { horizontal-stretch: 1; label: root.lookup("group_limit", language); help: root.field-help("DVDA_GROUP_TRACK_LIMIT", language); text <=> root.group-limit; dark: dark; enabled: !busy; }
+                                    }
+                                    ToggleRow { label: root.lookup("keep_files", language); detail: root.field-help("DVDA_KEEP_INTERMEDIATE", language); checked <=> root.keep-files; dark: dark; enabled: !busy; }
+                                }
+                            }
+                        }
+                    }
+                }
+                Rectangle {
+                    width: 100%;
+                    height: 100%;
+                    visible: active-page == 1;
+                    opacity: active-page == 1 ? 1 : 0;
+                    x: active-page == 1 ? 0px : 8px;
+                    animate opacity, x { duration: 160ms; easing: ease-out; }
+                    audio-scroll := ScrollView {
+                        width: 100%;
+                        height: 100%;
+                        VerticalLayout {
+                            width: audio-scroll.visible-width;
+                            padding-left: 24px;
+                            padding-right: 24px;
+                            padding-bottom: 24px;
+                            spacing: 16px;
+                            alignment: start;
+                            Card {
+                                dark: dark;
+                                VerticalLayout {
+                                    padding: 20px;
+                                    spacing: 17px;
+                                    ChoiceField { label: root.lookup("audio_mode", language); help: root.field-help("DVDA_MLP_SOURCE", language); model: [root.lookup("mlp", language), root.lookup("lpcm", language), root.lookup("import", language)]; current-index <=> root.audio-mode; dark: dark; enabled: !busy; }
+                                    Text {
+                                        text: audio-mode == 1 ? root.lookup("lpcm_note", language) : audio-mode == 2 ? root.lookup("import_note", language) : root.lookup("mlp_note", language);
+                                        color: dark ? #b9b9b9 : #616161;
+                                        font-size: 12px;
+                                        wrap: word-wrap;
+                                    }
+                                    if audio-mode == 2 : PathField { label: root.lookup("import_folder", language); help: root.field-help("DVDA_MLP_EXTERNAL_DIR", language); text <=> root.import-folder; browse-label: root.lookup("browse", language); dark: dark; enabled: !busy; browse => { root.browse-target("import"); } }
+                                    HorizontalLayout {
+                                        spacing: 14px;
+                                        ChoiceField { horizontal-stretch: 1; label: root.lookup("sample_rate", language); help: root.field-help("DVDA_MLP_SAMPLE_RATE", language); model: ["44.1 kHz", "48 kHz", "88.2 kHz", "96 kHz", "176.4 kHz", "192 kHz"]; current-index <=> root.rate-index; dark: dark; enabled: !busy && audio-mode != 2; }
+                                        ChoiceField { horizontal-stretch: 1; label: root.lookup("bits", language); help: root.field-help("DVDA_MLP_BITS", language); model: audio-mode == 1 ? ["16 bit", "24 bit"] : ["16 bit", "20 bit", "24 bit"]; current-index <=> root.bits-index; dark: dark; enabled: !busy && audio-mode != 2; }
+                                    }
+                                    if audio-mode != 2 && bits-index == 0 : ToggleRow { label: root.lookup("dither16", language); detail: root.field-help("DVDA_DITHER_16", language); checked <=> root.dither; dark: dark; enabled: !busy; }
+                                }
+                            }
+                        }
+                    }
+                }
+                Rectangle {
+                    width: 100%;
+                    height: 100%;
+                    visible: active-page == 2;
+                    opacity: active-page == 2 ? 1 : 0;
+                    x: active-page == 2 ? 0px : 8px;
+                    animate opacity, x { duration: 160ms; easing: ease-out; }
+                    menu-scroll := ScrollView {
+                        width: 100%;
+                        height: 100%;
+                        VerticalLayout {
+                            width: menu-scroll.visible-width;
+                            padding-left: 24px;
+                            padding-right: 24px;
+                            padding-bottom: 24px;
+                            spacing: 16px;
+                            alignment: start;
+                            Card {
+                                dark: dark;
+                                VerticalLayout {
+                                    padding: 20px;
+                                    spacing: 16px;
+                                    ToggleRow { label: root.lookup("menu_enable", language); detail: root.field-help("DVDA_MENU", language); checked <=> root.menu-enabled; dark: dark; enabled: !busy; }
+                                    if menu-enabled : ToggleRow { label: root.lookup("stills", language); detail: root.field-help("DVDA_MENU_STILLPICS", language); checked <=> root.stills; dark: dark; enabled: !busy; }
+                                    if menu-enabled : HorizontalLayout {
+                                        spacing: 14px;
+                                        Field { horizontal-stretch: 1; label: root.lookup("tracks", language); help: root.field-help("DVDA_MENU_TRACKS_PER_PAGE", language); text <=> root.tracks-per-page; dark: dark; enabled: !busy; }
+                                        Field { horizontal-stretch: 1; label: root.lookup("cover", language); help: root.field-help("DVDA_MENU_COVER_DIM", language); text <=> root.cover-dim; dark: dark; enabled: !busy; }
+                                    }
+                                    if menu-enabled : ChoiceField { label: root.lookup("norm", language); help: root.field-help("DVDA_MENU_NORM", language); model: [root.lookup("norm_pal", language), root.lookup("norm_secam", language), root.lookup("norm_ntsc", language)]; current-index <=> root.norm-index; dark: dark; enabled: !busy; }
+                                }
+                            }
+                            if menu-enabled && advanced : Card {
+                                dark: dark;
+                                VerticalLayout {
+                                    padding: 20px;
+                                    spacing: 15px;
+                                    PathField { label: root.lookup("font_sc", language); help: root.field-help("DVDA_MENU_FONT", language); text <=> root.font-sc; placeholder: "Noto CJK"; browse-label: root.lookup("browse", language); dark: dark; enabled: !busy; browse => { root.browse-target("font-sc"); } }
+                                    PathField { label: root.lookup("font_jp", language); help: root.field-help("DVDA_MENU_FONT", language); text <=> root.font-jp; placeholder: "Noto CJK"; browse-label: root.lookup("browse", language); dark: dark; enabled: !busy; browse => { root.browse-target("font-jp"); } }
+                                    PathField { label: root.lookup("font_kr", language); help: root.field-help("DVDA_MENU_FONT", language); text <=> root.font-kr; placeholder: "Noto CJK"; browse-label: root.lookup("browse", language); dark: dark; enabled: !busy; browse => { root.browse-target("font-kr"); } }
+                                }
+                            }
+                        }
+                    }
+                }
+                Rectangle {
+                    width: 100%;
+                    height: 100%;
+                    visible: active-page == 3;
+                    opacity: active-page == 3 ? 1 : 0;
+                    x: active-page == 3 ? 0px : 8px;
+                    animate opacity, x { duration: 160ms; easing: ease-out; }
+                    VerticalLayout {
+                        padding-left: 24px;
+                        padding-right: 24px;
+                        padding-bottom: 20px;
+                        spacing: 12px;
+                        HorizontalLayout {
+                            spacing: 9px;
+                            ComboBox {
+                                width: 160px;
+                                model: [root.lookup("summary", language), root.lookup("detail", language)];
+                                current-index <=> root.log-mode;
+                                selected(_) => { root.refresh-logs(); }
+                            }
+                            Switch { text: root.lookup("issues", language); checked <=> root.issues-only; enabled: log-mode == 0; toggled => { root.refresh-logs(); } }
+                            Switch { text: root.lookup("live", language); checked <=> root.live-log; toggled => { root.refresh-logs(); } }
+                            Rectangle { horizontal-stretch: 1; }
+                            Button {
+                                text: root.lookup("copy", language);
+                                clicked => { root.copy-log(); }
+                            }
+                            Button { text: root.lookup("export", language); clicked => { root.export-log(); } }
+                        }
+                        Card {
+                            dark: dark;
+                            vertical-stretch: 1;
+                            log-output := TextEdit {
+                                read-only: true;
+                                text <=> root.log-text;
+                                wrap: no-wrap;
+                                font-family: "Consolas";
+                                font-size: 12px;
+                            }
+                        }
+                    }
+                }
+                Rectangle {
+                    width: 100%;
+                    height: 100%;
+                    visible: active-page == 4;
+                    opacity: active-page == 4 ? 1 : 0;
+                    x: active-page == 4 ? 0px : 8px;
+                    animate opacity, x { duration: 160ms; easing: ease-out; }
+                    about-scroll := ScrollView {
+                        width: 100%;
+                        height: 100%;
+                        VerticalLayout {
+                            width: about-scroll.visible-width;
+                            padding-left: 24px;
+                            padding-right: 24px;
+                            padding-bottom: 24px;
+                            spacing: 15px;
+                            Card {
+                                dark: dark;
+                                VerticalLayout {
+                                    padding: 20px;
+                                    spacing: 14px;
+                                    HorizontalLayout {
+                                        spacing: 18px;
+                                        Image { source: @image-url("../../../../assets/dvd-audio-maker.png"); width: 68px; height: 68px; image-fit: contain; }
+                                        VerticalLayout {
+                                            spacing: 5px;
+                                            horizontal-stretch: 1;
+                                            Text { text: "DVD-Audio Maker  " + version; color: dark ? #ffffff : #1b1b1b; font-size: 20px; font-weight: 600; }
+                                            Text { text: root.lookup("author_name", language) + " · " + root.lookup("author_role", language); color: dark ? #b9b9b9 : #616161; font-size: 12px; wrap: word-wrap; }
+                                            Text { text: root.lookup("author_bio", language); color: dark ? #b9b9b9 : #616161; font-size: 12px; wrap: word-wrap; }
+                                        }
+                                    }
+                                    HorizontalLayout {
+                                        alignment: end;
+                                        spacing: 10px;
+                                        Button { text: root.lookup("open_project", language); height: 34px; clicked => { root.open-project(); } }
+                                        Button { text: root.lookup(checking-updates ? "checking_updates" : "check_updates", language); enabled: !checking-updates; height: 34px; clicked => { root.check-updates(); } }
+                                    }
+                                }
+                            }
+                        Card {
+                            dark: dark;
+                            HorizontalLayout {
+                                padding: 20px;
+                                spacing: 18px;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 5px;
+                                    Text { text: root.lookup("author_licenses", language); color: dark ? #ffffff : #1b1b1b; font-size: 14px; font-weight: 600; }
+                                    Text { text: root.lookup("external_tools", language); color: dark ? #b9b9b9 : #616161; font-size: 12px; wrap: word-wrap; }
+                                }
+                                Button {
+                                    text: root.lookup("author_licenses", language);
+                                    height: 34px;
+                                    clicked => { root.open-licenses(); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            }
+            Card {
+                dark: dark;
+                height: 100px;
+                border-radius: 0px;
+                border-width: 0px;
+                Rectangle { y: 0px; height: 1px; width: 100%; background: dark ? #424242 : #e3e3e3; }
+                VerticalLayout {
+                    padding-left: 24px;
+                    padding-right: 24px;
+                    padding-top: 12px;
+                    padding-bottom: 12px;
+                    spacing: 8px;
+                    HorizontalLayout {
+                        spacing: 10px;
+                        height: 36px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 2px;
+                            Text { text: status-text == "" ? root.lookup("ready", language) : status-text; color: dark ? #ffffff : #1b1b1b; font-size: 13px; font-weight: 600; overflow: elide; accessible-live-region: polite; }
+                            Text { text: activity-text == "" ? root.lookup("ready_hint", language) : activity-text; color: dark ? #b9b9b9 : #616161; font-size: 11px; overflow: elide; }
+                        }
+                        Text { text: elapsed-text + "  ·  " + problem-count; color: dark ? #a0a0a0 : #737373; font-size: 11px; vertical-alignment: center; }
+                        Button { text: root.lookup("open_output", language); enabled: !busy; height: 34px; clicked => { root.open-output(); } }
+                        if busy : Button { text: root.lookup("cancel", language); enabled: !cancelling; height: 34px; clicked => { root.cancel-task(); } }
+                        if !busy : Button { text: root.lookup("build", language); primary: true; height: 34px; clicked => { root.start-task(); } }
+                    }
+                    ProgressIndicator {
+                        progress: progress * 1%;
+                        indeterminate: busy && progress == 0;
+                        height: 3px;
+                    }
+                }
+            }
+        }
+    }
+
+    if update-version != "" : Rectangle {
+        x: parent.width - 370px;
+        y: 18px;
+        width: 344px;
+        height: 50px;
+        border-radius: 8px;
+        background: dark ? #263f55 : #e6f1fb;
+        border-color: dark ? #424242 : #c9e0f5;
+        border-width: 1px;
+        HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 8px;
+            spacing: 8px;
+            Text { text: root.lookup("update_available_title", language) + "  " + update-version; color: dark ? #ffffff : #0067c0; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+            Button { text: root.lookup("update_download", language); height: 32px; clicked => { root.download-update(); } }
+            Button { text: "×"; height: 32px; clicked => { update-version = ""; } }
+        }
+    }
+
+    Rectangle {
+        visible: dialog-open || self.opacity > 0;
+        opacity: dialog-open ? 1 : 0;
+        width: 100%;
+        height: 100%;
+        background: #00000066;
+        animate opacity { duration: 140ms; easing: ease-out; }
+        TouchArea {}
+        Rectangle {
+            x: (parent.width - 480px) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 480px;
+            height: min(330px, dialog-layout.preferred-height + 40px);
+            border-radius: 12px;
+            background: dark ? #2b2b2b : #ffffff;
+            border-width: 1px;
+            border-color: dark ? #424242 : #e3e3e3;
+            drop-shadow-blur: 24px;
+            drop-shadow-color: #00000033;
+            drop-shadow-offset-y: 6px;
+            dialog-layout := VerticalLayout {
+                padding: 24px;
+                spacing: 18px;
+                Text { text: dialog-title; color: dark ? #ffffff : #1b1b1b; font-size: 20px; font-weight: 600; wrap: word-wrap; }
+                ScrollView {
+                    vertical-stretch: 1;
+                    Text { text: dialog-message; color: dark ? #c5c5c5 : #5f5f5f; font-size: 13px; wrap: word-wrap; width: parent.visible-width; }
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 10px;
+                    if dialog-show-secondary : Button { text: dialog-secondary-label; clicked => { root.dialog-secondary(); } }
+                    Button { text: dialog-primary-label; primary: true; clicked => { root.dialog-primary(); } }
+                }
+            }
+        }
+    }
+
+    Rectangle {
+        visible: toast-visible || self.opacity > 0;
+        opacity: toast-visible ? 1 : 0;
+        x: (parent.width - toast-layout.preferred-width) / 2;
+        y: parent.height - 140px;
+        width: min(560px, toast-layout.preferred-width);
+        height: 40px;
+        border-radius: 6px;
+        background: dark ? #242424 : #323232;
+        animate opacity { duration: 140ms; }
+        toast-layout := HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            Text { text: toast-text; color: white; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; overflow: elide; }
+        }
+    }
+}
+
+
+export enum LicenseParagraphKind { title, subtitle, heading, body, small }
+
+export struct LicenseParagraph {
+    text: string,
+    kind: LicenseParagraphKind,
+}
+
+component DocumentButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected;
+    in property <bool> dark;
+    callback activated();
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-item-selected: root.selected;
+    accessible-action-default => { root.activated(); }
+    height: 32px;
+    border-radius: 6px;
+    background: root.selected ? (root.dark ? #263f55 : #e6f1fb) : (touch.has-hover ? (root.dark ? #333333 : #f0f0f0) : transparent);
+    animate background { duration: 120ms; easing: ease-out; }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.activated(); }
+    }
+    Text {
+        x: 12px;
+        width: parent.width - 24px;
+        height: parent.height;
+        text: root.label;
+        color: root.selected ? (root.dark ? #ffffff : #0067c0) : (root.dark ? #e6e6e6 : #333333);
+        font-size: 11px;
+        font-weight: root.selected ? 600 : 400;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+component ParagraphView inherits VerticalLayout {
+    in property <string> text;
+    in property <LicenseParagraphKind> kind;
+    in property <bool> dark;
+    padding-bottom: kind == LicenseParagraphKind.title ? 4px : kind == LicenseParagraphKind.subtitle ? 22px : kind == LicenseParagraphKind.heading ? 8px : 12px;
+    Text {
+        text: root.text;
+        color: kind == LicenseParagraphKind.small || kind == LicenseParagraphKind.subtitle ? (dark ? #b9b9b9 : #616161) : (dark ? #ffffff : #1b1b1b);
+        font-size: kind == LicenseParagraphKind.title ? 22px : kind == LicenseParagraphKind.subtitle ? 14px : kind == LicenseParagraphKind.heading ? 14px : kind == LicenseParagraphKind.small ? 11px : 13px;
+        font-weight: kind == LicenseParagraphKind.title || kind == LicenseParagraphKind.heading ? 600 : 400;
+        wrap: word-wrap;
+    }
+}
+
+export component LicenseWindow inherits Window {
+    title: root.lookup("author_licenses", language);
+    icon: @image-url("../../../../assets/dvd-audio-maker.png");
+    preferred-width: 900px;
+    preferred-height: 620px;
+    min-width: 640px;
+    min-height: 420px;
+    default-font-family: "Segoe UI Variable";
+    default-font-size: 14px;
+    background: acrylic-enabled ? transparent : (dark ? #202020 : #f3f3f3);
+
+    pure callback lookup(string, int) -> string;
+    callback select-license(int);
+    callback theme-changed(bool);
+    in-out property <int> language: 0;
+    in-out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    in-out property <bool> acrylic-enabled: false;
+    in property <[string]> license-names: [];
+    in property <[LicenseParagraph]> license-paragraphs: [];
+    in-out property <int> license-index: 0;
+
+    changed dark => {
+        Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light;
+        root.theme-changed(dark);
+    }
+
+    VerticalLayout {
+        padding: 24px;
+        spacing: 16px;
+        Text {
+            text: root.lookup("author_licenses", language);
+            color: dark ? #ffffff : #1b1b1b;
+            font-size: 24px;
+            font-weight: 600;
+        }
+        HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: 16px;
+            VerticalLayout {
+                width: 190px;
+                spacing: 4px;
+                alignment: start;
+                for name[index] in root.license-names : DocumentButton {
+                    label: name;
+                    selected: root.license-index == index;
+                    dark: root.dark;
+                    activated => { root.select-license(index); }
+                }
+            }
+            Card {
+                dark: dark;
+                horizontal-stretch: 1;
+                vertical-stretch: 1;
+                ListView {
+                    x: 14px;
+                    y: 14px;
+                    width: parent.width - 28px;
+                    height: parent.height - 28px;
+                    for data in root.license-paragraphs : ParagraphView {
+                        text: data.text;
+                        kind: data.kind;
+                        dark: root.dark;
+                    }
+                }
+            }
+        }
+    }
+}

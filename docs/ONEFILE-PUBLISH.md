@@ -14,6 +14,8 @@
 
 ## 构建
 
+无参数运行 `tools\win-build\build-all.cmd` 可直接完成当前版本的 Windows GUI-only 打包：脚本读取 `apps/android/pubspec.yaml` 的版本，先构建 x64 工具链，再依次生成 x64 与 ARM64 单 EXE 到 `build/gui-only-release/<架构>`。可用 `DVDA_PACKAGE_VERSION` 覆盖版本；带参数时仍按原有方式透传自定义 `package` 参数。脚本不替代下面的结构与实机验收。
+
 先构建 x64 工具链（x64 与 WoA 共用同一个 x64 构建工具）。使用项目的 MSVC 包装脚本，保证在干净 shell 中可用：
 
 ```powershell

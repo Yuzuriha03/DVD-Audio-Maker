@@ -1,8 +1,8 @@
 //! UI languages and the translation table.
 
-use super::GetUserDefaultUILanguage;
+use crate::native;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Lang {
     Zh,
     ZhHant,
@@ -21,7 +21,7 @@ impl Lang {
             "en" | "en-us" | "en-gb" | "english" => Self::En,
             "ko" | "ko-kr" | "korean" | "한국어" => Self::Ko,
             "ja" | "ja-jp" | "japanese" | "日本語" => Self::Ja,
-            _ => match GetUserDefaultUILanguage() {
+            _ => match native::default_ui_language() {
                 1028 | 3076 | 5124 => Self::ZhHant,
                 ui if ui & 0x3ff == 4 => Self::Zh,
                 ui if ui & 0x3ff == 18 => Self::Ko,
@@ -50,7 +50,7 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
         Lang::Ko => match key {
             "app_subtitle" => "음악으로 DVD-Audio 디스크 이미지 만들기",
             "advanced_hint" => {
-                "처음 디스크를 만들 때는 이 설정으로 충분합니다. 임시 폴더, 메뉴 글꼴 등을 변경하려면 위의 고급 설정을 켜세요."
+                "처음 디스크를 만들 때는 이 설정으로 충분합니다. 임시 폴더, 메뉴 글꼴 등을 변경하려면 왼쪽의 고급 설정을 켜세요."
             }
             "profile" => "설정 프로필",
             "open" => "프로필 열기",
@@ -169,7 +169,7 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
                 "MLP는 무손실 압축을, LPCM은 비압축 방식을 사용합니다. MLP 파일을 가져오려면 음원 폴더 구조와 일치하는 폴더를 선택하세요."
             }
             "mlp_note" => {
-                "MLP는 무손실 압축으로 대부분의 DVD-Audio 프로젝트에 적합합니다. 샘플 레이트와 비트 깊이는 위의 설정을 따릅니다."
+                "MLP는 무손실 압축으로 대부분의 DVD-Audio 프로젝트에 적합합니다. 샘플 레이트와 비트 깊이는 아래 설정을 따릅니다."
             }
             "lpcm_note" => {
                 "LPCM은 오디오를 압축하지 않고 저장합니다. 빠르지만 디스크 공간을 더 사용하므로 선택한 용량이 충분한지 확인하세요."
@@ -203,12 +203,12 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "author_licenses" => "포함 라이선스",
             "source_preparation_cancelled" => "소스 준비가 취소되었습니다.",
             "author_license_hint" => {
-                "라이선스 파일은 프로그램 폴더에 있습니다. 라이선스 폴더 열기에서 확인하세요."
+                "라이선스와 타사 고지가 내장되어 있으며 포함 라이선스 창에서 읽을 수 있습니다."
             }
             "open_project" => "프로젝트 홈 열기",
-            "open_licenses" => "라이선스 폴더 열기",
+            "open_licenses" => "포함 라이선스 보기",
             "open_ffmpeg_license" => "FFmpeg 라이선스 보기",
-            "licenses_missing" => "라이선스 폴더를 찾을 수 없습니다.",
+            "licenses_missing" => "내장 라이선스 콘텐츠를 찾을 수 없습니다.",
             "invalid_integer" => "{0}에서 {1} 사이의 정수를 입력하세요.",
             "invalid_nonnegative" => "0 이상의 유한한 수를 입력하세요.",
             "invalid_title_mode" => "타이틀 그룹은 album, one 또는 양의 정수여야 합니다.",
@@ -217,20 +217,20 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "select_log" => "로그 저장",
             "copy_ok" => "로그를 클립보드에 복사했습니다.",
             "external_tools" => {
-                "배포본에 필요한 구성 요소가 포함되어 있습니다. FFmpeg, ImageMagick, eac3to 또는 외부 MLP 인코더를 설치할 필요가 없습니다."
+                "필요한 미디어 구성 요소와 Noto CJK 메뉴 글꼴이 포함되어 있습니다. FFmpeg 또는 외부 MLP 인코더를 설치할 필요가 없습니다."
             }
             _ => "",
         },
         Lang::Zh => match key {
             "app_subtitle" => "把音乐制作成 DVD-Audio 光盘镜像",
             "advanced_hint" => {
-                "这些设置已经足够制作第一张光盘。需要临时工作路径、菜单字体等高级选项时，请开启上方的“显示高级设置”。"
+                "在左侧开启“高级设置”可更改临时目录、ISO 前缀和菜单字体。菜单字体默认使用内置 Noto CJK。"
             }
             "profile" => "设置方案",
             "open" => "打开方案",
             "save" => "保存方案",
             "save_as" => "另存方案",
-            "advanced" => "显示高级设置",
+            "advanced" => "高级设置",
             "font_filter" => "字体文件",
             "title_mode" => "标题分组（album / one / 每组曲数）",
             "album_limit" => "限制专辑数量（0 表示不限）",
@@ -341,7 +341,7 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
                 "MLP 无损压缩、占用较小；LPCM 不压缩。导入现有 MLP 时，选择与音源目录结构对应的路径。"
             }
             "mlp_note" => {
-                "MLP 编码会进行无损压缩，适合大多数 DVD-Audio 制作。采样率和位深按右侧设置处理。"
+                "MLP 编码会进行无损压缩，适合大多数 DVD-Audio 制作。采样率和位深按下方设置处理。"
             }
             "lpcm_note" => "LPCM 不压缩音频，速度较快但占用空间更大。请确认光盘容量足够。",
             "invalid_sample_rate" => "MLP 目标采样率无效。",
@@ -371,11 +371,11 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "project_url" => "https://github.com/Yuzuriha03/DVD-Audio-Maker",
             "author_licenses" => "随包许可",
             "source_preparation_cancelled" => "音源准备已取消。",
-            "author_license_hint" => "许可证文件位于程序目录；点击“打开许可证目录”即可查看。",
+            "author_license_hint" => "许可证与第三方声明已内置，可在“随包许可”窗口中阅读。",
             "open_project" => "打开项目主页",
-            "open_licenses" => "打开许可证目录",
+            "open_licenses" => "查看随包许可",
             "open_ffmpeg_license" => "查看 FFmpeg 许可证",
-            "licenses_missing" => "未找到许可证目录。",
+            "licenses_missing" => "未找到内置许可证内容。",
             "invalid_integer" => "请输入 {0} 至 {1} 的整数。",
             "invalid_nonnegative" => "请输入非负有限数值。",
             "invalid_title_mode" => "标题分组规则须为 album、one 或正整数。",
@@ -384,20 +384,20 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "select_log" => "保存日志",
             "copy_ok" => "日志已复制到剪贴板。",
             "external_tools" => {
-                "发布包已内置必要组件，不需要安装 FFmpeg、ImageMagick、eac3to 或外部 MLP 编码器。"
+                "随包提供所需的媒体组件和 Noto CJK 菜单字体，无需安装 FFmpeg 或外部 MLP 编码器。"
             }
             _ => "",
         },
         Lang::ZhHant => match key {
             "app_subtitle" => "把音樂製作成 DVD-Audio 光碟映像",
             "advanced_hint" => {
-                "這些設定已經足夠製作第一張光碟。需要暫存工作路徑、選單字型等高級選項時，請開啟上方的“顯示高級設定”。"
+                "在左側開啟「進階設定」可變更暫存目錄、ISO 前綴與選單字型。選單字型預設使用內建 Noto CJK。"
             }
             "profile" => "設定方案",
             "open" => "打開方案",
             "save" => "儲存方案",
             "save_as" => "另存方案",
-            "advanced" => "顯示高級設定",
+            "advanced" => "進階設定",
             "font_filter" => "字型檔案",
             "title_mode" => "標題分組（album / one / 每組曲數）",
             "album_limit" => "限制專輯數量（0 表示不限）",
@@ -508,7 +508,7 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
                 "MLP 無損壓縮、占用較小；LPCM 不壓縮。匯入現有 MLP 時，選擇與音源目錄結構對應的路徑。"
             }
             "mlp_note" => {
-                "MLP 編碼會進行無損壓縮，適合大多數 DVD-Audio 製作。取樣率和位深按右側設定處理。"
+                "MLP 編碼會進行無損壓縮，適合大多數 DVD-Audio 製作。取樣率和位深按下方設定處理。"
             }
             "lpcm_note" => "LPCM 不壓縮音訊，速度較快但占用空間更大。請確認光碟容量足夠。",
             "invalid_sample_rate" => "MLP 目標取樣率無效。",
@@ -538,11 +538,11 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "project_url" => "https://github.com/Yuzuriha03/DVD-Audio-Maker",
             "author_licenses" => "隨包授權",
             "source_preparation_cancelled" => "音源準備已取消。",
-            "author_license_hint" => "授權文件位於程式目錄；點擊「開啟授權目錄」即可查看。",
+            "author_license_hint" => "授權與第三方聲明已內建，可在「隨包授權」視窗中閱讀。",
             "open_project" => "開啟專案首頁",
-            "open_licenses" => "開啟授權目錄",
+            "open_licenses" => "查看隨包授權",
             "open_ffmpeg_license" => "查看 FFmpeg 授權",
-            "licenses_missing" => "找不到授權目錄。",
+            "licenses_missing" => "找不到內建授權內容。",
             "invalid_integer" => "請輸入 {0} 至 {1} 的整數。",
             "invalid_nonnegative" => "請輸入非負有限數值。",
             "invalid_title_mode" => "標題分組規則須為 album、one 或正整數。",
@@ -551,14 +551,14 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "select_log" => "儲存日志",
             "copy_ok" => "日志已復制到剪貼簿。",
             "external_tools" => {
-                "發布包已內置必要組件，不需要安裝 FFmpeg、ImageMagick、eac3to 或外部 MLP 編碼器。"
+                "隨包提供所需的媒體元件與 Noto CJK 選單字型，無需安裝 FFmpeg 或外部 MLP 編碼器。"
             }
             _ => "",
         },
         Lang::En => match key {
             "app_subtitle" => "Create DVD-Audio disc images from your music",
             "advanced_hint" => {
-                "These settings are enough for a first disc. Turn on Advanced settings above for the temporary folder, menu fonts and other options."
+                "Use Advanced settings in the sidebar to change the temporary folder, ISO prefix, and menu fonts. The built-in Noto CJK font is used by default."
             }
             "profile" => "Settings profile",
             "open" => "Open profile",
@@ -679,7 +679,7 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
                 "MLP uses lossless compression; LPCM is uncompressed. To import MLP files, select a folder matching your source folder structure."
             }
             "mlp_note" => {
-                "MLP uses lossless compression and is suitable for most DVD-Audio projects. The sample rate and bit depth follow the settings above."
+                "MLP uses lossless compression and is suitable for most DVD-Audio projects. The sample rate and bit depth follow the settings below."
             }
             "lpcm_note" => {
                 "LPCM stores uncompressed audio. It is quick, but uses more disc space; make sure the selected capacity is sufficient."
@@ -716,12 +716,12 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "author_licenses" => "Bundled licenses",
             "source_preparation_cancelled" => "Source preparation was cancelled.",
             "author_license_hint" => {
-                "License files ship beside the program; use Open license folder to view them."
+                "Licenses and third-party notices are embedded and can be read in Bundled licenses."
             }
             "open_project" => "Open project home",
-            "open_licenses" => "Open license folder",
+            "open_licenses" => "View bundled licenses",
             "open_ffmpeg_license" => "View FFmpeg license",
-            "licenses_missing" => "The license folder was not found.",
+            "licenses_missing" => "Bundled license content was not found.",
             "invalid_integer" => "Enter an integer from {0} to {1}.",
             "invalid_nonnegative" => "Enter a finite non-negative number.",
             "invalid_title_mode" => "Title grouping must be album, one, or a positive integer.",
@@ -730,20 +730,20 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "select_log" => "Save log",
             "copy_ok" => "Log copied to the clipboard.",
             "external_tools" => {
-                "The release includes required components; FFmpeg, ImageMagick, eac3to and external MLP encoders are not required."
+                "Required media components and the Noto CJK menu font are bundled. No FFmpeg installation or external MLP encoder is needed."
             }
             _ => "",
         },
         Lang::Ja => match key {
             "app_subtitle" => "音楽から DVD-Audio ディスクイメージを作成",
             "advanced_hint" => {
-                "最初のディスク作成にはこの設定で十分です。一時フォルダーやメニューフォントなどの詳細設定は、上の「詳細設定を表示」で変更できます。"
+                "左側の「詳細設定」から、一時フォルダー、ISO プレフィックス、メニューフォントを変更できます。メニューフォントは既定で Noto CJK を使用します。"
             }
             "profile" => "設定プロファイル",
             "open" => "プロファイルを開く",
             "save" => "プロファイルを保存",
             "save_as" => "名前を付けて保存",
-            "advanced" => "詳細設定を表示",
+            "advanced" => "詳細設定",
             "font_filter" => "フォントファイル",
             "title_mode" => "タイトルの区切り（album / one / 曲数）",
             "album_limit" => "アルバム数の上限（0 = 無制限）",
@@ -858,7 +858,7 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
                 "MLP はロスレス圧縮、LPCM は非圧縮です。MLP を読み込む場合は、音源と同じフォルダー構成の場所を選択してください。"
             }
             "mlp_note" => {
-                "MLP はロスレス圧縮で、多くの DVD-Audio 制作に適しています。サンプルレートとビット深度は上の設定を使用します。"
+                "MLP はロスレス圧縮で、多くの DVD-Audio 制作に適しています。サンプルレートとビット深度は下の設定を使用します。"
             }
             "lpcm_note" => {
                 "LPCM は非圧縮音声です。処理は速いですが容量を多く使うため、ディスク容量を確認してください。"
@@ -896,12 +896,12 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "author_licenses" => "同梱ライセンス",
             "source_preparation_cancelled" => "音源の準備を中止しました。",
             "author_license_hint" => {
-                "ライセンスファイルはプログラムと同じフォルダーにあります。「ライセンスフォルダーを開く」から確認できます。"
+                "ライセンスと第三者通知はアプリに内蔵されており、「同梱ライセンス」で確認できます。"
             }
             "open_project" => "プロジェクトページを開く",
-            "open_licenses" => "ライセンスフォルダーを開く",
+            "open_licenses" => "同梱ライセンスを表示",
             "open_ffmpeg_license" => "FFmpeg ライセンスを表示",
-            "licenses_missing" => "ライセンスフォルダーが見つかりません。",
+            "licenses_missing" => "同梱ライセンスの内容が見つかりません。",
             "invalid_integer" => "{0} から {1} までの整数を入力してください。",
             "invalid_nonnegative" => "0 以上の有限な数値を入力してください。",
             "invalid_title_mode" => "タイトルの区切りは album、one、または正の整数です。",
@@ -910,7 +910,7 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "select_log" => "ログを保存",
             "copy_ok" => "ログをクリップボードにコピーしました。",
             "external_tools" => {
-                "必要なコンポーネントは同梱されています。FFmpeg、ImageMagick、eac3to、外部 MLP エンコーダーは不要です。"
+                "必要なメディアコンポーネントと Noto CJK メニューフォントを同梱しています。FFmpeg や外部 MLP エンコーダーのインストールは不要です。"
             }
             _ => "",
         },
@@ -1085,7 +1085,7 @@ mod tests {
     #[test]
     fn korean_language_aliases_and_names() {
         for code in ["ko", "ko-KR", "korean", "한국어"] {
-            assert!(Lang::from_code(code) == Lang::Ko);
+            assert_eq!(Lang::from_code(code), Lang::Ko);
         }
         assert_eq!(Lang::Ko.code(), "ko");
         assert_eq!(tr(Lang::Ko, "language_ko"), "한국어");
@@ -1094,7 +1094,7 @@ mod tests {
     #[test]
     fn traditional_language_aliases_and_names() {
         for code in ["zh-TW", "zh-Hant", "zh-HK", "zh-MO", "繁體中文"] {
-            assert!(Lang::from_code(code) == Lang::ZhHant);
+            assert_eq!(Lang::from_code(code), Lang::ZhHant);
         }
         assert_eq!(Lang::ZhHant.code(), "zh-TW");
         assert_eq!(tr(Lang::ZhHant, "language_zh"), "简体中文");
