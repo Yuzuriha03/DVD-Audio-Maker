@@ -25,6 +25,7 @@ use crate::{
     native,
     profile::{ProfileForm, normalized_profile_path, profile_language},
     task::{self, TaskFinished, TaskStatus, WorkerEvent},
+    ui_text::ui_text,
     updates::{self, UpdateCheckError},
 };
 
@@ -41,6 +42,17 @@ const DOCUMENTS: [(&str, &str); 7] = [
 ];
 
 type SharedState = Rc<RefCell<AppState>>;
+
+/// Values of the Slint `status-kind` property.
+const STATUS_RUNNING: i32 = 1;
+
+const fn status_kind(status: TaskStatus) -> i32 {
+    match status {
+        TaskStatus::Succeeded => 2,
+        TaskStatus::Failed => 3,
+        TaskStatus::Cancelled => 4,
+    }
+}
 type UpdateResult = Result<Option<dvda_core::updates::Update>, UpdateCheckError>;
 
 enum DialogAction {
@@ -716,6 +728,7 @@ fn launch_task(state: &SharedState, window: &AppWindow, options: AppOptions) {
     }
     window.set_busy(true);
     window.set_cancelling(false);
+    window.set_status_kind(STATUS_RUNNING);
     window.set_progress(0);
     window.set_status_text(tr(state.borrow().lang, "started_build").into());
     window.set_activity_text(tr(state.borrow().lang, "started_build").into());
@@ -778,6 +791,7 @@ fn finish_task(state: &SharedState, window: &AppWindow, finished: TaskFinished) 
     }
     window.set_busy(false);
     window.set_cancelling(false);
+    window.set_status_kind(status_kind(finished.status));
     if finished.status == TaskStatus::Succeeded {
         window.set_progress(100);
     }
@@ -1314,22 +1328,7 @@ fn setting_help(lang: Lang, key: &str) -> String {
 }
 
 fn interface_text(lang: Lang, key: &str) -> &'static str {
-    match key {
-        "light_theme" => match lang {
-            Lang::Zh => "浅色",
-            Lang::ZhHant => "淺色",
-            Lang::En => "Light",
-            Lang::Ja => "ライト",
-            Lang::Ko => "라이트",
-        },
-        "dark_theme" => match lang {
-            Lang::Zh | Lang::ZhHant => "深色",
-            Lang::En => "Dark",
-            Lang::Ja => "ダーク",
-            Lang::Ko => "다크",
-        },
-        _ => tr(lang, key),
-    }
+    ui_text(lang, key).unwrap_or_else(|| tr(lang, key))
 }
 
 fn phrase(lang: Lang, zh: &str, hant: &str, en: &str, ja: &str, ko: &str) -> String {
@@ -1374,6 +1373,39 @@ mod tests {
             let help = setting_help(lang, "DVDA_MENU_FONT");
             assert!(help.contains("Noto CJK"), "{lang:?}: {help}");
         }
+    }
+
+    #[test]
+    fn every_layout_lookup_is_translated() {
+        let layout = include_str!("../ui/app.slint");
+        let mut keys = Vec::new();
+        for (marker, end) in [("lookup(\"", '"'), ("field-help(\"", '"')] {
+            let mut rest = layout;
+            while let Some(start) = rest.find(marker) {
+                rest = &rest[start + marker.len()..];
+                let key = &rest[..rest.find(end).unwrap()];
+                keys.push((marker.starts_with("lookup"), key));
+            }
+        }
+        assert!(keys.len() > 60, "found only {} lookups", keys.len());
+        for lang in [Lang::Zh, Lang::ZhHant, Lang::En, Lang::Ja, Lang::Ko] {
+            for &(is_interface, key) in &keys {
+                let text = if is_interface {
+                    interface_text(lang, key).to_owned()
+                } else {
+                    setting_help(lang, key)
+                };
+                assert!(!text.trim().is_empty(), "{lang:?}: {key}");
+            }
+        }
+    }
+
+    #[test]
+    fn status_kinds_match_layout_glyphs() {
+        assert_eq!(status_kind(TaskStatus::Succeeded), 2);
+        assert_eq!(status_kind(TaskStatus::Failed), 3);
+        assert_eq!(status_kind(TaskStatus::Cancelled), 4);
+        assert_eq!(STATUS_RUNNING, 1);
     }
 
     #[test]
