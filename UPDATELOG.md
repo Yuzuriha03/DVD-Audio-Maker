@@ -1,5 +1,76 @@
 # Update log
 
+## v1.3.0 (2026-12-02)
+
+### 中文
+
+**Windows 版：全新界面**
+
+- 界面改用 Slint 重建，由 Direct3D 渲染，采用 Windows 11 Fluent 设计。Windows 11 上主窗口使用 Mica 材质、许可证窗口使用 Acrylic 材质，强调色跟随系统；不支持时自动使用不透明界面。
+- 设置改为分组卡片，每项说明直接显示在标题下方，不再需要点开小图标。左侧导航为「基本设置 / 音频编码 / 光盘菜单 / 任务状态」，新增「偏好设置」页集中放置主题、语言和设置方案。窗口较窄时导航自动收为图标栏，较宽时内容保持适宜宽度。
+- 光盘容量、采样率、位深、视频制式与主题改用分段按钮；音频编码方式改为三张可选卡片。高级选项改为页面内可展开的分组，不再需要全局开关。
+- 任务状态页显示状态、进度、用时与提醒四项统计；底部状态栏带状态图标和进度条，日志为空时显示提示。更新提醒改为页面内横幅，对话框与提示采用新样式，许可证在独立窗口中阅读。
+- 自定义控件支持键盘操作与屏幕阅读器。菜单字体说明更新为：留空使用内置 Noto CJK，也可选择 TTF、OTF 或 TTC 字体。
+
+**Android 版：Material 3 Expressive 界面**
+
+- 全面采用 Material 3 Expressive 设计。Android 12 及以上可跟随壁纸取色（可在设置中关闭），默认使用取自应用图标的青蓝色；支持预测性返回手势和全面屏显示。
+- 新增「设置」页，取代原来的「更多设置」面板和顶栏菜单，集中放置主题、动态取色、语言、高级设置、设置方案、清理进度与「关于」。
+- 「基本设置」顶部显示是否可以开始制作，列出尚未选择的文件夹和当前输出规格。编码方式改为卡片，采样率、位深、光盘容量和视频制式改用按钮组，每页曲目数可用加减按钮调整。
+- 「任务管理」改为随状态变色的状态卡片：有进度时显示波浪形进度环，进度未知时显示变形加载动画，并显示用时与提醒数；日志可筛选，并可全屏查看。
+- 手机使用底部导航栏和悬浮的「开始制作」按钮，向下滚动时按钮自动隐藏，不再遮挡设置项；平板和横屏使用侧边导航栏。页面标题随滚动平滑缩小，切换页面和选择选项时有弹性动画；系统开启「移除动画」时自动减少动效。
+- 「关于」页显示应用图标，点按可打开项目主页或复制链接。
+
+**升级提示**
+
+- 原有设置、方案与未完成的进度均会保留。
+
+### English
+
+**Windows: new interface**
+
+- The interface was rebuilt with Slint, rendered with Direct3D, and follows the Windows 11 Fluent design. On Windows 11 the main window uses Mica and the license window uses Acrylic, with the system accent color; unsupported systems get an opaque interface.
+- Settings are grouped cards with each description shown under its title, instead of behind small info icons. The navigation pane lists Basic settings, Audio, Disc menu and Task status, and a new Preferences page holds the theme, language and settings profile. Narrow windows collapse the pane to an icon rail; wide windows keep the content at a comfortable width.
+- Disc capacity, sample rate, bit depth, video standard and theme use segmented buttons, and the audio encoding mode is a choice of three cards. Advanced options are expandable groups on each page instead of a global switch.
+- The task page shows status, progress, elapsed time and notices as tiles; the status bar has a status icon and progress bar, and an empty log shows a hint. Update notices appear as an in-page banner, dialogs and toasts have the new style, and licenses open in their own reading window.
+- Custom controls work with the keyboard and screen readers. The menu font help now explains that an empty value uses the bundled Noto CJK font and that TTF, OTF or TTC files can be chosen.
+
+**Android: Material 3 Expressive interface**
+
+- The app now uses Material 3 Expressive. On Android 12 and later it can take its colors from the wallpaper (switchable in Settings); otherwise it uses a cyan taken from the app icon. Predictive back and edge-to-edge display are supported.
+- A new Settings page replaces the "More settings" sheet and the top-bar menus, with theme, dynamic color, language, advanced settings, profiles, progress cleanup and About in one place.
+- Setup now opens with a summary of whether a build can start, listing missing folders and the current output format. The encoding mode is a choice of cards; sample rate, bit depth, disc capacity and video standard use button groups; tracks per page has −/+ buttons.
+- Task management has a status card that changes color with the task: a wavy progress ring when progress is known, a shape-morphing loading indicator when it is not, plus elapsed time and notices. The log can be filtered and opened full screen.
+- Phones use a bottom navigation bar with a floating Start build button that hides while scrolling down, so it no longer covers settings; tablets and landscape use a navigation rail. Page titles shrink smoothly while scrolling, and page changes and selections use spring motion, reduced when the system asks to remove animations.
+- About shows the app icon and can open the project page or copy its link.
+
+**Upgrade notes**
+
+- Existing settings, profiles and unfinished progress are kept.
+
+### 日本語
+
+**Windows 版：新しいインターフェイス**
+
+- インターフェイスを Slint で作り直し、Direct3D で描画し、Windows 11 の Fluent デザインに合わせました。Windows 11 ではメインウィンドウに Mica、ライセンスウィンドウに Acrylic を使い、アクセントカラーはシステムに従います。非対応の環境では不透明な表示になります。
+- 設定はグループ化されたカードになり、各項目の説明をタイトルの下に直接表示します。ナビゲーションは「基本設定 / 音声 / ディスクメニュー / タスクの状態」で、テーマ・言語・設定プロファイルをまとめた「環境設定」ページを追加しました。狭いウィンドウではナビゲーションがアイコン列に縮み、広いウィンドウでは内容の幅を適切に保ちます。
+- ディスク容量、サンプルレート、ビット深度、映像方式、テーマはセグメントボタンになり、エンコード方式は 3 枚のカードから選びます。詳細設定はグローバルスイッチではなく、各ページ内で展開できるグループになりました。
+- タスクページには状態・進行状況・経過時間・注意の 4 つの統計を表示し、ステータスバーには状態アイコンと進行バーを表示します。ログが空のときは案内を表示します。更新のお知らせはページ内バナーになり、ダイアログと通知も新しいデザインになりました。ライセンスは専用のウィンドウで読めます。
+- 独自のコントロールはキーボードとスクリーンリーダーに対応しました。メニューフォントの説明を「空欄なら同梱の Noto CJK を使用、TTF・OTF・TTC も選択可能」に更新しました。
+
+**Android 版：Material 3 Expressive インターフェイス**
+
+- Material 3 Expressive デザインになりました。Android 12 以降では壁紙の色に合わせた配色にでき（設定でオフにできます）、それ以外ではアプリアイコンのシアンを使います。予測型「戻る」ジェスチャーとエッジツーエッジ表示に対応しました。
+- 新しい「設定」ページが「その他の設定」パネルと上部バーのメニューに代わり、テーマ、ダイナミックカラー、言語、詳細設定、プロファイル、進行状況の削除、「情報」をまとめています。
+- 「基本設定」の先頭に制作を開始できるかどうかを表示し、未選択のフォルダーと現在の出力形式を示します。エンコード方式はカードから選び、サンプルレート・ビット深度・ディスク容量・映像方式はボタングループ、1 ページの曲数は −/+ ボタンで調整できます。
+- 「タスク管理」は状態に応じて色が変わるカードになり、進行状況がわかるときは波形の進行リング、わからないときは形が変化する読み込み表示と、経過時間・注意の数を表示します。ログは絞り込みと全画面表示ができます。
+- スマートフォンでは下部ナビゲーションと浮動の「制作を開始」ボタンを使い、下へスクロールするとボタンが隠れるため設定項目を覆いません。タブレットと横画面ではナビゲーションレールを使います。ページタイトルはスクロールに合わせて滑らかに縮み、ページ切り替えや選択にはばねのような動きがあります。システムで「アニメーションを削除」がオンの場合は動きを減らします。
+- 「情報」ページにアプリアイコンを表示し、プロジェクトページを開くかリンクをコピーできます。
+
+**アップグレードについて**
+
+- 既存の設定、プロファイル、未完了の進行状況はそのまま引き継がれます。
+
 ## v1.2.1 (2026-11-19)
 
 ### 中文
