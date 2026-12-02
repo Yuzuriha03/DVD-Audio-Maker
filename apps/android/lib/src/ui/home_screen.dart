@@ -47,7 +47,10 @@ class _HomeScreenState extends State<HomeScreen> {
   /// dialogs that follow keep it disabled but still.
   bool _checkingUnfinished = false;
   bool _wasRunning = false;
-  bool _fabExtended = true;
+
+  /// Phones: the floating build button hides while scrolling down so it
+  /// never covers a control, and returns on scroll up or at either end.
+  bool _fabShown = true;
   TaskPhase _lastPhase = TaskPhase.idle;
 
   AppController get _controller => widget.controller;
@@ -64,7 +67,7 @@ class _HomeScreenState extends State<HomeScreen> {
     if (running && !_wasRunning && mounted) {
       setState(() {
         _index = _taskIndex;
-        _fabExtended = true;
+        _fabShown = true;
       });
     }
     _wasRunning = running;
@@ -166,16 +169,22 @@ class _HomeScreenState extends State<HomeScreen> {
     final bottom = compact ? 104.0 : 32.0;
     final scroll = NotificationListener<UserScrollNotification>(
       onNotification: (notification) {
-        final extended = notification.direction != ScrollDirection.reverse;
-        if (notification.metrics.axis == Axis.vertical &&
-            extended != _fabExtended &&
-            notification.direction != ScrollDirection.idle) {
-          setState(() => _fabExtended = extended);
+        if (notification.depth != 0 ||
+            notification.metrics.axis != Axis.vertical ||
+            notification.direction == ScrollDirection.idle) {
+          return false;
+        }
+        final show = notification.direction == ScrollDirection.forward;
+        if (show != _fabShown) {
+          setState(() => _fabShown = show);
         }
         return false;
       },
       child: NotificationListener<ScrollEndNotification>(
-        onNotification: _snapHeader,
+        onNotification: (notification) {
+          _revealFabAtEdges(notification);
+          return _snapHeader(notification);
+        },
         child: CustomScrollView(
           key: PageStorageKey<int>(_index),
           slivers: <Widget>[
@@ -217,6 +226,21 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
       child: KeyedSubtree(key: ValueKey<int>(_index), child: scroll),
     );
+  }
+
+  /// At the top or the bottom nothing can sit under the button (the page
+  /// keeps bottom padding for it), so bring it back.
+  void _revealFabAtEdges(ScrollEndNotification notification) {
+    final metrics = notification.metrics;
+    if (notification.depth != 0 || metrics.axis != Axis.vertical || _fabShown) {
+      return;
+    }
+    final atEdge =
+        metrics.pixels <= metrics.minScrollExtent + 1 ||
+        metrics.pixels >= metrics.maxScrollExtent - 1;
+    if (atEdge) {
+      setState(() => _fabShown = true);
+    }
   }
 
   /// Lets a partly collapsed header settle fully open or fully collapsed
@@ -264,7 +288,7 @@ class _HomeScreenState extends State<HomeScreen> {
     HapticFeedback.selectionClick();
     setState(() {
       _index = index;
-      _fabExtended = true;
+      _fabShown = true;
     });
   }
 
@@ -423,8 +447,7 @@ class _HomeScreenState extends State<HomeScreen> {
       icon: icon,
       label: strings.actionBuild,
       onPressed: onPressed,
-      visible: !running,
-      extended: rail || _fabExtended,
+      visible: !running && (rail || _fabShown),
     );
   }
 
