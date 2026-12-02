@@ -62,7 +62,7 @@ mod windows {
     };
 
     static DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
-    const MAGIC: &[u8; 8] = b"DVDRUN01";
+    pub use dvda_native::compression::ARCHIVE_MAGIC;
     const MAX_FILE: usize = 128 * 1024 * 1024;
     #[derive(Serialize, Deserialize)]
     struct Entry {
@@ -130,7 +130,7 @@ mod windows {
             payload.extend(compressed);
         }
         let metadata = serde_json::to_vec(&entries).map_err(|e| e.to_string())?;
-        let mut output = MAGIC.to_vec();
+        let mut output = ARCHIVE_MAGIC.to_vec();
         // The wire header stores the low four length bytes, including for oversized input.
         output.extend_from_slice(&metadata.len().to_le_bytes()[..4]);
         output.extend(metadata);
@@ -160,7 +160,7 @@ mod windows {
     /// The header conversion requires exactly four bytes; the checked `8..12`
     /// slice enforces that invariant before conversion.
     pub fn extract(archive: &[u8], cache: &Path) -> Result<PathBuf, String> {
-        if archive.get(..8) != Some(MAGIC.as_slice()) {
+        if archive.get(..8) != Some(ARCHIVE_MAGIC.as_slice()) {
             return Err("Invalid runtime archive header".into());
         }
         let length = u32::from_le_bytes(
@@ -376,4 +376,4 @@ mod windows {
 }
 
 #[cfg(windows)]
-pub use windows::{directory, extract, initialize, pack};
+pub use windows::{ARCHIVE_MAGIC, directory, extract, initialize, pack};

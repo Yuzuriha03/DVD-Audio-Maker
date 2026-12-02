@@ -9,7 +9,7 @@ default = ["rust-mlp"]
 rust-mlp = ["dvda-core/rust-mlp"]
 
 [dependencies]
-dvda-core = { path = "../dvda-core" }
+dvda-core = { path = "../dvda-core", features = ["runtime-xz"] }
 dvda-native = { path = "../dvda-native" }
 serde_json.workspace = true
 slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-femtovg-wgpu", "accessibility", "raw-window-handle-06", "unstable-winit-030"] }

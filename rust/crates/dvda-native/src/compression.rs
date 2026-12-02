@@ -1,5 +1,8 @@
 //! Windows Compression API, using the operating system's Cabinet component.
 use std::{ffi::c_void, io, ptr};
+
+/// Runtime archive format using Cabinet XPRESS Huffman entries.
+pub const ARCHIVE_MAGIC: &[u8; 8] = b"DVDRUN01";
 #[link(name = "cabinet")]
 unsafe extern "system" {
     fn CreateCompressor(algorithm: u32, allocator: *const c_void, handle: *mut *mut c_void) -> i32;

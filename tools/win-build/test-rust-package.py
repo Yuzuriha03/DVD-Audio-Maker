@@ -3,9 +3,10 @@
 Checks that release-build.json and MANIFEST.txt describe exactly the published
 EXE, that the EXE SHA-256 and PE architecture match the recorded target, that
 every recorded input is traceable, and that every native asset embedded in its
-DVDRUN01 runtime is intact.
+DVDRUN01/DVDRUN02 runtime is intact.
 
-This developer check needs only Python and the Windows Cabinet API; it never
+This developer check needs only Python, the Windows Cabinet API (DVDRUN01)
+and the standard lzma module (DVDRUN02); it never
 starts a disc build, deletes files, or performs a formal release. Unrelated
 files are reported, never removed, so an old ZIP or a stale EXE can never be
 mistaken for the current release asset.
@@ -14,6 +15,7 @@ import argparse
 import ctypes as c
 import hashlib
 import json
+import lzma
 import struct
 from pathlib import Path
 
@@ -41,11 +43,26 @@ def release_exe_name(record, suffix):
     return f"DVD-Audio-Maker-{version}-{suffix}.exe"
 
 
+def xz_stream(data, size):
+    """Decode exactly one XZ stream: bounded memory, exact size, no trailing data."""
+    decomp = lzma.LZMADecompressor(format=lzma.FORMAT_XZ, memlimit=16 * 1024 * 1024)
+    try:
+        decoded = decomp.decompress(data, max_length=size + 1)
+    except lzma.LZMAError as error:
+        raise AssertionError(f"Invalid XZ runtime entry: {error}") from error
+    assert len(decoded) == size, "XZ runtime size mismatch"
+    assert decomp.eof, "Truncated XZ runtime entry"
+    assert not decomp.unused_data, "Trailing or concatenated XZ runtime data"
+    return decoded
+
+
 def runtime(executable):
     position = 0
     while True:
-        position = executable.find(b"DVDRUN01", position)
-        assert position >= 0, "Embedded runtime metadata is missing"
+        found = [executable.find(magic, position) for magic in (b"DVDRUN01", b"DVDRUN02")]
+        found = [candidate for candidate in found if candidate >= 0]
+        assert found, "Embedded runtime metadata is missing"
+        position = min(found)
         try:
             size = struct.unpack_from("<I", executable, position + 8)[0]
             assert size <= 1024 * 1024
@@ -55,13 +72,16 @@ def runtime(executable):
         except (AssertionError, ValueError, KeyError, struct.error):
             position += 8
     payload = position + 12 + size
-    cabinet = c.WinDLL("cabinet", use_last_error=True)
-    cabinet.CreateDecompressor.argtypes = [c.c_uint32, c.c_void_p, c.POINTER(c.c_void_p)]
-    cabinet.Decompress.argtypes = [c.c_void_p, c.c_void_p, c.c_size_t,
-                                  c.c_void_p, c.c_size_t, c.POINTER(c.c_size_t)]
-    cabinet.CloseDecompressor.argtypes = [c.c_void_p]
-    handle = c.c_void_p()
-    assert cabinet.CreateDecompressor(4, None, c.byref(handle)), c.get_last_error()
+    cabinet = None
+    handle = None
+    if executable[position:position + 8] == b"DVDRUN01":
+        cabinet = c.WinDLL("cabinet", use_last_error=True)
+        cabinet.CreateDecompressor.argtypes = [c.c_uint32, c.c_void_p, c.POINTER(c.c_void_p)]
+        cabinet.Decompress.argtypes = [c.c_void_p, c.c_void_p, c.c_size_t,
+                                      c.c_void_p, c.c_size_t, c.POINTER(c.c_size_t)]
+        cabinet.CloseDecompressor.argtypes = [c.c_void_p]
+        handle = c.c_void_p()
+        assert cabinet.CreateDecompressor(4, None, c.byref(handle)), c.get_last_error()
     hashes = {}
     try:
         for entry in entries:
@@ -69,17 +89,22 @@ def runtime(executable):
             start = payload + entry["offset"]
             data = executable[start:start + entry["length"]]
             assert len(data) == entry["length"]
-            buffer = c.create_string_buffer(entry["size"])
-            written = c.c_size_t()
-            assert cabinet.Decompress(handle, data, len(data), buffer,
-                                      entry["size"], c.byref(written)), c.get_last_error()
-            assert written.value == entry["size"]
-            digest = sha(buffer.raw)
+            if cabinet is None:
+                decoded = xz_stream(data, entry["size"])
+            else:
+                buffer = c.create_string_buffer(entry["size"])
+                written = c.c_size_t()
+                assert cabinet.Decompress(handle, data, len(data), buffer,
+                                          entry["size"], c.byref(written)), c.get_last_error()
+                assert written.value == entry["size"]
+                decoded = buffer.raw
+            digest = sha(decoded)
             assert digest == entry["sha256"].lower(), entry["path"]
             assert entry["path"] not in hashes, entry["path"]
             hashes[entry["path"]] = digest
     finally:
-        cabinet.CloseDecompressor(handle)
+        if cabinet is not None:
+            cabinet.CloseDecompressor(handle)
     assert [p for p in hashes if p.endswith((".otf", ".ttc"))] == [FONT_PATH]
     assert not any(p.endswith((".json", ".md", ".txt", ".cs")) for p in hashes)
     return hashes

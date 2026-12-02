@@ -584,7 +584,7 @@ fn synthetic_batch_worker_benchmark() {
         .windows(8)
         .enumerate()
         .find_map(|(offset, bytes)| {
-            if bytes != b"DVDRUN01" {
+            if bytes != dvda_core::runtime::ARCHIVE_MAGIC {
                 return None;
             }
             let length =
