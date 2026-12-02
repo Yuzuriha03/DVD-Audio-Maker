@@ -48,6 +48,8 @@ class SettingsStore {
     if (theme == 'system' || theme == 'light' || theme == 'dark') {
       settings.theme = theme;
     }
+    settings.dynamicColor =
+        _preferences.getBool('dynamic_color') ?? settings.dynamicColor;
 
     settings.source = _preferences.getString('source') ?? settings.source;
     settings.sourceStagingPath =
@@ -140,6 +142,7 @@ class SettingsStore {
     final futures = <Future<bool>>[
       _preferences.setString('language', settings.language),
       _preferences.setString('theme', settings.theme),
+      _preferences.setBool('dynamic_color', settings.dynamicColor),
       _preferences.setString('source', settings.source),
       _preferences.setString('source_staging_path', settings.sourceStagingPath),
       _preferences.setString('source_tree_uri', settings.sourceTreeUri),

@@ -242,6 +242,15 @@ class MainActivity : FlutterActivity() {
             "showUpdateNotification" -> showUpdateNotification(call, result)
             "clearUpdateNotification" -> clearUpdateNotification(result)
             "openUpdateUrl" -> openUpdateUrl(call, result)
+            "systemAccentColor" -> result.success(systemAccentColor())
+            "openProjectHome" -> result.success(
+                runCatching {
+                    startActivity(
+                        Intent(Intent.ACTION_VIEW, Uri.parse(PROJECT_HOME_URL))
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    )
+                }.isSuccess,
+            )
             "updateStatusNotification" -> {
                 val payload = NotificationPayload(
                     title = call.argument<String>("title").orEmpty(),
@@ -1315,6 +1324,17 @@ class MainActivity : FlutterActivity() {
         result.success(null)
     }
 
+    /**
+     * Material You seed: the wallpaper-derived accent tone 500 on Android 12+.
+     * Older systems have no dynamic palette and keep the app's brand colors.
+     */
+    private fun systemAccentColor(): Int? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            return null
+        }
+        return runCatching { getColor(android.R.color.system_accent1_500) }.getOrNull()
+    }
+
     private fun openUpdateUrl(call: MethodCall, result: MethodChannel.Result) {
         val url = call.argument<String>("url").orEmpty()
         val target = updateDownloadUri(url)
@@ -1466,6 +1486,7 @@ class MainActivity : FlutterActivity() {
 
     companion object {
         private const val CHANNEL = "dvda/platform"
+        private const val PROJECT_HOME_URL = "https://github.com/Yuzuriha03/DVD-Audio-Maker"
         private const val NOTIFICATION_CHANNEL_ID = "dvda-build-status"
         private const val NOTIFICATION_ID = 1202
         private const val UPDATE_CHANNEL_ID = "dvda-app-update"

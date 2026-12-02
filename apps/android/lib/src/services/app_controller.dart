@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ui' show Color;
 
 import 'package:flutter/foundation.dart';
 
@@ -463,6 +464,8 @@ class AppController extends ChangeNotifier {
       _initError ??= 'Cannot access the app-private working directories';
     }
     _normalizeFontPaths();
+    // Appearance only: never let the wallpaper color delay or block startup.
+    unawaited(_loadSystemAccent());
     // A failed delivery cleanup survives a process restart so the user can
     // retry the shared finish without rebuilding/exporting again.
     _deliveryCleanupPending = store.loadDeliveryCleanupPending();
@@ -504,6 +507,33 @@ class AppController extends ChangeNotifier {
       return;
     }
     settings.theme = theme;
+    _schedulePersist();
+    _notify();
+  }
+
+  /// Wallpaper accent color reported by Android 12+, or null when the device
+  /// has no dynamic palette. Appearance-only, so it may change mid-task.
+  Color? get systemAccent => _systemAccent;
+  Color? _systemAccent;
+
+  Future<void> _loadSystemAccent() async {
+    try {
+      final accent = await platform.systemAccentColor();
+      final color = accent == null ? null : Color(accent);
+      if (color != _systemAccent) {
+        _systemAccent = color;
+        _notify();
+      }
+    } catch (_) {
+      // Keep the brand colors.
+    }
+  }
+
+  void setDynamicColor(bool enabled) {
+    if (settings.dynamicColor == enabled) {
+      return;
+    }
+    settings.dynamicColor = enabled;
     _schedulePersist();
     _notify();
   }

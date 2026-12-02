@@ -871,7 +871,8 @@ void main() {
 
     await tester.tap(find.byIcon(Icons.settings_outlined));
     await tester.pumpAndSettle();
-    expect(find.text(controller.strings.moreSettings), findsOneWidget);
+    // The large app bar renders its title in both expanded and collapsed form.
+    expect(find.text(controller.strings.settings), findsWidgets);
     final tile = find.byKey(const ValueKey('discard-and-cleanup'));
     await tester.scrollUntilVisible(
       tile,
@@ -933,6 +934,9 @@ void main() {
         ),
       ),
     );
+    // The status line cross-fades; let the previous phase's text finish
+    // leaving before checking that it is gone.
+    await tester.pumpAndSettle();
     expect(find.text(cancelled.strings.statusCancelled), findsOneWidget);
     expect(find.text(cancelled.strings.cancelledHint), findsOneWidget);
     expect(find.text(cancelled.strings.statusBuildFailed), findsNothing);

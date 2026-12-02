@@ -1,0 +1,1140 @@
+import 'dart:math' as math;
+
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../theme/app_theme.dart';
+import 'common.dart';
+import 'motion.dart';
+
+/// Color of a list item inside a [SettingsGroup]. Items sit one step above
+/// the page background so groups read as stacked cards.
+Color groupItemColor(ColorScheme scheme) => scheme.brightness == Brightness.dark
+    ? scheme.surfaceContainerHigh
+    : scheme.surfaceBright;
+
+/// Material 3 Expressive segmented list: items stacked with small gaps, the
+/// outer corners large and the inner corners small, as in Android 16 settings.
+class SettingsGroup extends StatelessWidget {
+  const SettingsGroup({
+    super.key,
+    this.title,
+    required this.children,
+    this.trailing,
+  });
+
+  final String? title;
+  final List<Widget> children;
+  final Widget? trailing;
+
+  static const double outerRadius = 24;
+  static const double innerRadius = 6;
+
+  static BorderRadius radiusFor(int index, int count) {
+    const outer = Radius.circular(outerRadius);
+    const inner = Radius.circular(innerRadius);
+    final top = index == 0 ? outer : inner;
+    final bottom = index == count - 1 ? outer : inner;
+    return BorderRadius.vertical(top: top, bottom: bottom);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final heading = title;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        if (heading != null) GroupHeader(title: heading, trailing: trailing),
+        for (var index = 0; index < children.length; index++)
+          Padding(
+            padding: EdgeInsets.only(top: index == 0 ? 0 : 2),
+            child: Material(
+              color: groupItemColor(scheme),
+              shape: RoundedRectangleBorder(
+                borderRadius: radiusFor(index, children.length),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: children[index],
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// Section heading above a group of items.
+class GroupHeader extends StatelessWidget {
+  const GroupHeader({super.key, required this.title, this.trailing});
+
+  final String title;
+  final Widget? trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 8, 10),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: Semantics(
+              header: true,
+              child: Text(
+                title,
+                style: theme.textTheme.titleSmall?.copyWith(
+                  color: theme.colorScheme.primary,
+                ),
+              ),
+            ),
+          ),
+          ?trailing,
+        ],
+      ),
+    );
+  }
+}
+
+/// Leading icon drawn inside a Material shape.
+class ShapeIcon extends StatelessWidget {
+  const ShapeIcon({
+    super.key,
+    required this.icon,
+    this.size = 40,
+    this.iconSize,
+    this.shape,
+    this.background,
+    this.foreground,
+  });
+
+  final IconData icon;
+  final double size;
+  final double? iconSize;
+  final RoundedPolygon? shape;
+  final Color? background;
+  final Color? foreground;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    // Shape morphs use an effects spring: a morph past its target would
+    // distort the outline, so only the scale bounce (SpringBounce) overshoots.
+    return AnimatedContainer(
+      duration: springDuration(context, SpringCurve.defaultEffects) * 1.4,
+      curve: SpringCurve.defaultEffects,
+      width: size,
+      height: size,
+      decoration: ShapeDecoration(
+        shape: MaterialShapeBorder(shape: shape ?? MaterialShapes.circle),
+        color: background ?? scheme.secondaryContainer,
+      ),
+      child: Center(
+        child: Icon(
+          icon,
+          size: iconSize ?? size * 0.5,
+          color: foreground ?? scheme.onSecondaryContainer,
+        ),
+      ),
+    );
+  }
+}
+
+/// One row of a [SettingsGroup]: icon, title, supporting text and an optional
+/// trailing control. [below] holds wide controls such as button groups,
+/// sliders or text fields under the text.
+class SettingTile extends StatelessWidget {
+  const SettingTile({
+    super.key,
+    required this.title,
+    this.subtitle,
+    this.icon,
+    this.trailing,
+    this.below,
+    this.onTap,
+    this.enabled = true,
+    this.subtitleColor,
+    this.semanticsLabel,
+  });
+
+  final String title;
+  final String? subtitle;
+  final IconData? icon;
+  final Widget? trailing;
+  final Widget? below;
+  final VoidCallback? onTap;
+  final bool enabled;
+  final Color? subtitleColor;
+  final String? semanticsLabel;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final disabledAlpha = enabled ? 255 : 97;
+    final leading = icon;
+    final note = subtitle;
+    final content = Padding(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              if (leading != null) ...<Widget>[
+                Opacity(
+                  opacity: enabled ? 1 : 0.38,
+                  child: ShapeIcon(icon: leading),
+                ),
+                const SizedBox(width: 16),
+              ],
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      title,
+                      style: theme.textTheme.bodyLarge?.copyWith(
+                        fontWeight: FontWeight.w500,
+                        color: scheme.onSurface.withAlpha(disabledAlpha),
+                      ),
+                    ),
+                    if (note != null && note.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: Text(
+                          note,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: (subtitleColor ?? scheme.onSurfaceVariant)
+                                .withAlpha(disabledAlpha),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              if (trailing != null) ...<Widget>[
+                const SizedBox(width: 12),
+                trailing!,
+              ],
+            ],
+          ),
+          if (below != null)
+            Padding(
+              padding: EdgeInsets.only(top: 14, left: leading == null ? 0 : 56),
+              child: below,
+            ),
+        ],
+      ),
+    );
+    final tappable = onTap != null && enabled;
+    return Semantics(
+      label: semanticsLabel,
+      button: tappable,
+      enabled: enabled,
+      child: InkWell(onTap: tappable ? onTap : null, child: content),
+    );
+  }
+}
+
+/// Switch row; the whole tile toggles the value.
+class SwitchTile extends StatelessWidget {
+  const SwitchTile({
+    super.key,
+    required this.title,
+    required this.value,
+    required this.onChanged,
+    this.subtitle,
+    this.icon,
+    this.enabled = true,
+    this.switchKey,
+  });
+
+  final String title;
+  final String? subtitle;
+  final IconData? icon;
+  final bool value;
+  final ValueChanged<bool> onChanged;
+  final bool enabled;
+  final Key? switchKey;
+
+  void _toggle(bool next) {
+    HapticFeedback.selectionClick();
+    onChanged(next);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return MergeSemantics(
+      child: SettingTile(
+        title: title,
+        subtitle: subtitle,
+        icon: icon,
+        enabled: enabled,
+        onTap: enabled ? () => _toggle(!value) : null,
+        trailing: Switch(
+          key: switchKey,
+          value: value,
+          onChanged: enabled ? _toggle : null,
+        ),
+      ),
+    );
+  }
+}
+
+/// Folder or file selection row. An empty value shows a prominent "Choose"
+/// button; a chosen path is shown in full with a change action.
+class PathTile extends StatelessWidget {
+  const PathTile({
+    super.key,
+    required this.title,
+    required this.value,
+    required this.onBrowse,
+    required this.chooseLabel,
+    required this.emptyLabel,
+    required this.browseTooltip,
+    this.icon = Icons.folder_outlined,
+    this.onClear,
+    this.clearTooltip,
+    this.enabled = true,
+    this.required = false,
+  });
+
+  final String title;
+  final String value;
+  final VoidCallback onBrowse;
+  final String chooseLabel;
+  final String emptyLabel;
+  final String browseTooltip;
+  final IconData icon;
+  final VoidCallback? onClear;
+  final String? clearTooltip;
+  final bool enabled;
+
+  /// Highlights an empty value as something to fix before building.
+  final bool required;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final empty = value.trim().isEmpty;
+    final Widget trailing;
+    if (empty) {
+      trailing = FilledButton.tonal(
+        onPressed: enabled ? onBrowse : null,
+        child: Text(chooseLabel),
+      );
+    } else if (onClear != null) {
+      trailing = IconButton(
+        tooltip: clearTooltip,
+        onPressed: enabled ? onClear : null,
+        icon: const Icon(Icons.close_rounded),
+      );
+    } else {
+      trailing = IconButton(
+        tooltip: browseTooltip,
+        onPressed: enabled ? onBrowse : null,
+        icon: const Icon(Icons.edit_outlined),
+      );
+    }
+    return SettingTile(
+      title: title,
+      subtitle: empty ? emptyLabel : value,
+      subtitleColor: empty && required ? scheme.error : null,
+      icon: icon,
+      enabled: enabled,
+      onTap: onBrowse,
+      trailing: trailing,
+    );
+  }
+}
+
+/// Material 3 Expressive connected button group with single selection.
+///
+/// Motion follows the Expressive spec: the pressed button widens while its
+/// neighbors give way, and the selected button's inner corners morph to a
+/// full pill, both on fast spatial springs. Options that do not fit on one
+/// row fall back to an even grid of standalone pills.
+class ConnectedButtonGroup<T> extends StatefulWidget {
+  const ConnectedButtonGroup({
+    super.key,
+    required this.values,
+    required this.labels,
+    required this.selected,
+    required this.onSelected,
+    this.minSegmentWidth = 72,
+  }) : assert(values.length == labels.length);
+
+  final List<T> values;
+  final List<String> labels;
+  final T? selected;
+
+  /// Null disables the group.
+  final ValueChanged<T>? onSelected;
+  final double minSegmentWidth;
+
+  @override
+  State<ConnectedButtonGroup<T>> createState() =>
+      _ConnectedButtonGroupState<T>();
+}
+
+class _ConnectedButtonGroupState<T> extends State<ConnectedButtonGroup<T>> {
+  int? _pressed;
+
+  /// Share of the row the pressed button grows by.
+  static const double _pressGrowth = 0.15;
+
+  void _select(T value) {
+    final callback = widget.onSelected;
+    if (callback == null || value == widget.selected) {
+      return;
+    }
+    HapticFeedback.selectionClick();
+    callback(value);
+  }
+
+  Widget _segment(int index, _SegmentPosition position) {
+    final value = widget.values[index];
+    return _Segment(
+      label: widget.labels[index],
+      selected: value == widget.selected,
+      position: position,
+      pressed: _pressed == index,
+      onPressedChanged: widget.onSelected == null
+          ? null
+          : (pressed) => setState(
+              () => _pressed = pressed
+                  ? index
+                  : (_pressed == index ? null : _pressed),
+            ),
+      onPressed: widget.onSelected == null ? null : () => _select(value),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final count = widget.values.length;
+    final minWidth = widget.minSegmentWidth;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final fits =
+            !constraints.hasBoundedWidth ||
+            constraints.maxWidth >= count * minWidth + (count - 1) * 2;
+        if (!fits) {
+          // Even grid of standalone pills, so long option lists such as the
+          // six sample rates stay compact on phones.
+          final perRow = math.max(
+            1,
+            ((constraints.maxWidth + 8) / (minWidth + 8)).floor(),
+          );
+          return Column(
+            children: <Widget>[
+              for (var start = 0; start < count; start += perRow) ...<Widget>[
+                if (start > 0) const SizedBox(height: 8),
+                Row(
+                  children: <Widget>[
+                    for (var column = 0; column < perRow; column++) ...<Widget>[
+                      if (column > 0) const SizedBox(width: 8),
+                      Expanded(
+                        child: start + column < count
+                            ? _segment(start + column, _SegmentPosition.alone)
+                            : const SizedBox.shrink(),
+                      ),
+                    ],
+                  ],
+                ),
+              ],
+            ],
+          );
+        }
+        final width = constraints.maxWidth - (count - 1) * 2;
+        return SizedBox(
+          height: _SegmentState.height,
+          child: Row(
+            children: <Widget>[
+              for (var index = 0; index < count; index++) ...<Widget>[
+                if (index > 0) const SizedBox(width: 2),
+                // The last segment takes the remaining width, so rounding in
+                // the animated widths can never overflow the row.
+                if (index == count - 1)
+                  Expanded(
+                    child: _segment(
+                      index,
+                      count == 1
+                          ? _SegmentPosition.alone
+                          : _SegmentPosition.last,
+                    ),
+                  )
+                else
+                  SpringValue(
+                    value: _pressed == null
+                        ? 1
+                        : _pressed == index
+                        ? 1 + _pressGrowth * (count - 1)
+                        : 1 - _pressGrowth,
+                    spring: SpringCurve.fastSpatial,
+                    builder: (context, weight, child) => SizedBox(
+                      width: math.max(0, width * weight / count),
+                      child: child,
+                    ),
+                    child: _segment(
+                      index,
+                      count == 1
+                          ? _SegmentPosition.alone
+                          : index == 0
+                          ? _SegmentPosition.first
+                          : index == count - 1
+                          ? _SegmentPosition.last
+                          : _SegmentPosition.middle,
+                    ),
+                  ),
+              ],
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+enum _SegmentPosition { first, middle, last, alone }
+
+class _Segment extends StatefulWidget {
+  const _Segment({
+    required this.label,
+    required this.selected,
+    required this.position,
+    required this.pressed,
+    required this.onPressed,
+    required this.onPressedChanged,
+  });
+
+  final String label;
+  final bool selected;
+  final _SegmentPosition position;
+  final bool pressed;
+  final VoidCallback? onPressed;
+  final ValueChanged<bool>? onPressedChanged;
+
+  @override
+  State<_Segment> createState() => _SegmentState();
+}
+
+class _SegmentState extends State<_Segment> {
+  static const double height = 48;
+  static const double _full = height / 2;
+
+  /// Inner corner radius: small at rest, smaller while pressed, a full pill
+  /// once selected.
+  double get _innerTarget {
+    if (widget.selected) {
+      return _full;
+    }
+    return widget.pressed ? 4 : 8;
+  }
+
+  BorderRadius _radius(double inner) {
+    const full = Radius.circular(_full);
+    final corner = Radius.circular(inner.clamp(0.0, _full));
+    return switch (widget.position) {
+      _SegmentPosition.first => BorderRadius.horizontal(
+        left: full,
+        right: corner,
+      ),
+      _SegmentPosition.last => BorderRadius.horizontal(
+        left: corner,
+        right: full,
+      ),
+      _SegmentPosition.middle => BorderRadius.all(corner),
+      _SegmentPosition.alone => BorderRadius.all(
+        Radius.circular(widget.pressed && !widget.selected ? 14 : _full),
+      ),
+    };
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final enabled = widget.onPressed != null;
+    final selected = widget.selected;
+    var background = selected ? scheme.primary : scheme.surfaceContainerHighest;
+    var foreground = selected ? scheme.onPrimary : scheme.onSurfaceVariant;
+    if (!enabled) {
+      background = selected
+          ? scheme.onSurface.withAlpha(31)
+          : scheme.onSurface.withAlpha(15);
+      foreground = scheme.onSurface.withAlpha(97);
+    }
+    return Semantics(
+      button: true,
+      selected: selected,
+      enabled: enabled,
+      inMutuallyExclusiveGroup: true,
+      label: widget.label,
+      excludeSemantics: true,
+      child: SpringValue(
+        value: _innerTarget,
+        spring: SpringCurve.fastSpatial,
+        builder: (context, inner, child) => TweenAnimationBuilder<Color?>(
+          tween: ColorTween(end: background),
+          duration: springDuration(context, SpringCurve.defaultEffects),
+          curve: SpringCurve.defaultEffects,
+          builder: (context, color, child) => Material(
+            color: color,
+            animationDuration: Duration.zero,
+            shape: RoundedRectangleBorder(borderRadius: _radius(inner)),
+            clipBehavior: Clip.antiAlias,
+            child: child,
+          ),
+          child: child,
+        ),
+        child: InkWell(
+          onTap: widget.onPressed,
+          onHighlightChanged: widget.onPressedChanged,
+          child: SizedBox(
+            height: height,
+            child: LayoutBuilder(
+              builder: (context, constraints) => Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: <Widget>[
+                    AnimatedSize(
+                      duration: springDuration(
+                        context,
+                        SpringCurve.fastSpatial,
+                      ),
+                      curve: SpringCurve.fastSpatial,
+                      // The fill and pill shape already mark the selection;
+                      // the check is shown only where it does not crowd the
+                      // label.
+                      child: selected && constraints.maxWidth >= 112
+                          ? Padding(
+                              padding: const EdgeInsets.only(right: 6),
+                              child: Icon(
+                                Icons.check_rounded,
+                                size: 18,
+                                color: foreground,
+                              ),
+                            )
+                          : const SizedBox.shrink(),
+                    ),
+                    Flexible(
+                      child: AnimatedDefaultTextStyle(
+                        duration: springDuration(
+                          context,
+                          SpringCurve.defaultEffects,
+                        ),
+                        curve: SpringCurve.defaultEffects,
+                        style: (theme.textTheme.labelLarge ?? const TextStyle())
+                            .copyWith(
+                              color: foreground,
+                              fontWeight: selected
+                                  ? FontWeight.w700
+                                  : FontWeight.w500,
+                            ),
+                        child: Text(
+                          widget.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Large selectable option with an icon whose shape morphs when selected.
+class ChoiceCard extends StatelessWidget {
+  const ChoiceCard({
+    super.key,
+    required this.title,
+    required this.description,
+    required this.icon,
+    required this.selected,
+    required this.onSelected,
+    this.selectedShape,
+  });
+
+  final String title;
+  final String description;
+  final IconData icon;
+  final bool selected;
+  final VoidCallback? onSelected;
+  final RoundedPolygon? selectedShape;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final enabled = onSelected != null;
+    final background = selected
+        ? scheme.primaryContainer
+        : groupItemColor(scheme);
+    final foreground = selected ? scheme.onPrimaryContainer : scheme.onSurface;
+    return Semantics(
+      inMutuallyExclusiveGroup: true,
+      checked: selected,
+      enabled: enabled,
+      // Corners on a spatial spring (slight overshoot), fill on an effects
+      // spring, as in Expressive selection.
+      child: SpringValue(
+        value: selected ? 28 : 18,
+        builder: (context, radius, child) => TweenAnimationBuilder<Color?>(
+          tween: ColorTween(end: background),
+          duration: springDuration(context, SpringCurve.defaultEffects),
+          curve: SpringCurve.defaultEffects,
+          builder: (context, color, child) => Material(
+            color: color,
+            animationDuration: Duration.zero,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(math.max(0, radius)),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: child,
+          ),
+          child: child,
+        ),
+        child: InkWell(
+          onTap: enabled && !selected
+              ? () {
+                  HapticFeedback.selectionClick();
+                  onSelected!();
+                }
+              : null,
+          child: Opacity(
+            opacity: enabled ? 1 : 0.5,
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Row(
+                children: <Widget>[
+                  SpringBounce(
+                    trigger: selected,
+                    child: ShapeIcon(
+                      icon: icon,
+                      size: 48,
+                      shape: selected
+                          ? (selectedShape ?? MaterialShapes.cookie9Sided)
+                          : MaterialShapes.circle,
+                      background: selected
+                          ? scheme.primary
+                          : scheme.surfaceContainerHighest,
+                      foreground: selected
+                          ? scheme.onPrimary
+                          : scheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(width: 16),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          title,
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            color: foreground,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          description,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: selected
+                                ? scheme.onPrimaryContainer.withAlpha(204)
+                                : scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  AnimatedSwitcher(
+                    duration: springDuration(context, SpringCurve.fastSpatial),
+                    switchInCurve: SpringCurve.fastSpatial,
+                    reverseDuration: springDuration(
+                      context,
+                      SpringCurve.fastEffects,
+                    ),
+                    switchOutCurve: SpringCurve.fastEffects,
+                    transitionBuilder: (child, animation) =>
+                        ScaleTransition(scale: animation, child: child),
+                    child: Icon(
+                      selected
+                          ? Icons.check_circle_rounded
+                          : Icons.radio_button_unchecked_rounded,
+                      key: ValueKey<bool>(selected),
+                      color: selected ? scheme.primary : scheme.outline,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+enum NoteTone { info, warning, error, success }
+
+/// Tonal callout for hints and problems.
+class NoteCard extends StatelessWidget {
+  const NoteCard({
+    super.key,
+    required this.text,
+    this.icon,
+    this.tone = NoteTone.info,
+    this.action,
+  });
+
+  final String text;
+  final IconData? icon;
+  final NoteTone tone;
+  final Widget? action;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final (background, foreground, defaultIcon) = switch (tone) {
+      NoteTone.info => (
+        scheme.secondaryContainer.withAlpha(150),
+        scheme.onSecondaryContainer,
+        Icons.info_outline_rounded,
+      ),
+      NoteTone.warning => (
+        scheme.tertiaryContainer,
+        scheme.onTertiaryContainer,
+        Icons.warning_amber_rounded,
+      ),
+      NoteTone.error => (
+        scheme.errorContainer,
+        scheme.onErrorContainer,
+        Icons.error_outline_rounded,
+      ),
+      NoteTone.success => (
+        scheme.primaryContainer,
+        scheme.onPrimaryContainer,
+        Icons.check_circle_outline_rounded,
+      ),
+    };
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+      decoration: BoxDecoration(
+        color: background,
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Icon(icon ?? defaultIcon, size: 20, color: foreground),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  text,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: foreground,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (action != null)
+            Padding(
+              padding: const EdgeInsets.only(left: 32, top: 8),
+              child: action,
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Integer field with decrease/increase buttons.
+class NumberStepper extends StatelessWidget {
+  const NumberStepper({
+    super.key,
+    required this.value,
+    required this.onChanged,
+    required this.decreaseTooltip,
+    required this.increaseTooltip,
+    this.min = 0,
+    this.max = 9999,
+    this.label,
+    this.enabled = true,
+  });
+
+  final String value;
+  final ValueChanged<String> onChanged;
+  final String decreaseTooltip;
+  final String increaseTooltip;
+  final int min;
+  final int max;
+  final String? label;
+  final bool enabled;
+
+  void _step(int delta) {
+    final current = int.tryParse(value.trim()) ?? min;
+    final next = (current + delta).clamp(min, max);
+    if (next != current) {
+      HapticFeedback.selectionClick();
+    }
+    onChanged(next.toString());
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final current = int.tryParse(value.trim());
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        IconButton.filledTonal(
+          tooltip: decreaseTooltip,
+          onPressed: enabled && (current == null || current > min)
+              ? () => _step(-1)
+              : null,
+          icon: const Icon(Icons.remove_rounded),
+        ),
+        const SizedBox(width: 6),
+        SizedBox(
+          width: 72,
+          child: SettingTextField(
+            label: label,
+            value: value,
+            enabled: enabled,
+            textAlign: TextAlign.center,
+            dense: true,
+            keyboardType: TextInputType.number,
+            inputFormatters: <TextInputFormatter>[
+              FilteringTextInputFormatter.digitsOnly,
+            ],
+            onChanged: onChanged,
+          ),
+        ),
+        const SizedBox(width: 6),
+        IconButton.filledTonal(
+          tooltip: increaseTooltip,
+          onPressed: enabled && (current == null || current < max)
+              ? () => _step(1)
+              : null,
+          icon: const Icon(Icons.add_rounded),
+        ),
+      ],
+    );
+  }
+}
+
+/// Material 3 Expressive loading indicator: a shape that morphs through the
+/// standard sequence while rotating. Falls back to a still shape when the
+/// platform asks to reduce motion.
+class ExpressiveLoadingIndicator extends StatefulWidget {
+  const ExpressiveLoadingIndicator({
+    super.key,
+    this.size = 48,
+    this.color,
+    this.contained = false,
+    this.containerColor,
+    this.semanticsLabel,
+  });
+
+  final double size;
+  final Color? color;
+  final bool contained;
+  final Color? containerColor;
+  final String? semanticsLabel;
+
+  static final List<RoundedPolygon> sequence = <RoundedPolygon>[
+    MaterialShapes.softBurst,
+    MaterialShapes.cookie9Sided,
+    MaterialShapes.pentagon,
+    MaterialShapes.pill,
+    MaterialShapes.sunny,
+    MaterialShapes.cookie4Sided,
+    MaterialShapes.oval,
+  ];
+
+  @override
+  State<ExpressiveLoadingIndicator> createState() =>
+      _ExpressiveLoadingIndicatorState();
+}
+
+class _ExpressiveLoadingIndicatorState extends State<ExpressiveLoadingIndicator>
+    with SingleTickerProviderStateMixin {
+  static const Duration _morph = Duration(milliseconds: 650);
+
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: _morph * ExpressiveLoadingIndicator.sequence.length,
+  );
+  late final List<MaterialShapeBorder> _borders = <MaterialShapeBorder>[
+    for (final shape in ExpressiveLoadingIndicator.sequence)
+      MaterialShapeBorder(shape: shape),
+  ];
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final reduce = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    if (reduce) {
+      _controller.stop();
+    } else if (!_controller.isAnimating) {
+      _controller.repeat();
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final color =
+        widget.color ??
+        (widget.contained ? scheme.onPrimaryContainer : scheme.primary);
+    final indicator = AnimatedBuilder(
+      animation: _controller,
+      builder: (context, _) {
+        final count = _borders.length;
+        final position = _controller.value * count;
+        final index = position.floor() % count;
+        final raw = position - index;
+        final local = Curves.easeInOutCubic.transform(raw);
+        // Rotation settles each quarter turn with a spatial spring overshoot;
+        // the morph itself stays within its endpoints.
+        final turn = SpringCurve.fastSpatial.transform(raw);
+        final border = ShapeBorder.lerp(
+          _borders[index],
+          _borders[(index + 1) % count],
+          local,
+        )!;
+        // A constant spin plus a quarter turn per morph, as in the spec.
+        final angle =
+            (_controller.value * 2 * math.pi) + (index + turn) * math.pi / 2;
+        return Transform.rotate(
+          angle: angle,
+          child: DecoratedBox(
+            decoration: ShapeDecoration(shape: border, color: color),
+          ),
+        );
+      },
+    );
+    final inner = widget.contained ? widget.size * 0.62 : widget.size;
+    return Semantics(
+      label: widget.semanticsLabel,
+      child: SizedBox.square(
+        dimension: widget.size,
+        child: widget.contained
+            ? DecoratedBox(
+                decoration: ShapeDecoration(
+                  shape: const CircleBorder(),
+                  color: widget.containerColor ?? scheme.primaryContainer,
+                ),
+                child: Center(
+                  child: SizedBox.square(dimension: inner, child: indicator),
+                ),
+              )
+            : indicator,
+      ),
+    );
+  }
+}
+
+/// Small labeled statistic used on the task page.
+class StatBlock extends StatelessWidget {
+  const StatBlock({
+    super.key,
+    required this.icon,
+    required this.label,
+    required this.value,
+    this.highlight = false,
+  });
+
+  final IconData icon;
+  final String label;
+  final String value;
+  final bool highlight;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final tint = highlight ? scheme.onTertiary : scheme.onSurfaceVariant;
+    return Semantics(
+      label: '$label $value',
+      excludeSemantics: true,
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+        decoration: BoxDecoration(
+          color: highlight
+              ? scheme.tertiary
+              : scheme.surfaceContainerLowest.withAlpha(150),
+          borderRadius: BorderRadius.circular(20),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Icon(icon, size: 16, color: tint),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.labelMedium?.copyWith(color: tint),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              value,
+              maxLines: 1,
+              style: theme.textTheme.titleLarge?.copyWith(
+                fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+                color: highlight ? scheme.onTertiary : scheme.onSurface,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Content column used by every page: width-limited, centered, and entering
+/// with the Material 3 Expressive staggered cascade.
+class PageColumn extends StatelessWidget {
+  const PageColumn({super.key, required this.children, this.maxWidth = 760});
+
+  final List<Widget> children;
+  final double maxWidth;
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: maxWidth),
+        child: StaggeredEntrance(children: children),
+      ),
+    );
+  }
+}
+
+/// Vertical gap between groups on a page.
+const Widget groupGap = SizedBox(height: 24);

@@ -231,6 +231,49 @@ class AppStrings {
     'discardAndCleanupFailed':
         'Could not delete progress or clean the internal data',
     'progressPercent': '{percent}%',
+    'settings': 'Settings',
+    'sectionAppearance': 'Appearance',
+    'themeLabel': 'Theme',
+    'dynamicColor': 'Dynamic color',
+    'dynamicColorHint': 'Match the app colors to your wallpaper',
+    'dynamicColorUnavailable': 'Requires Android 12 or later',
+    'sectionProduction': 'Production',
+    'sectionProfile': 'Settings profile',
+    'profileHint': 'Save every option to a JSON file, or load one',
+    'sectionMaintenance': 'Storage',
+    'sectionFolders': 'Folders',
+    'sectionDisc': 'Disc',
+    'sectionFormat': 'Output format',
+    'sectionFonts': 'Menu fonts',
+    'notSelected': 'Not selected',
+    'choose': 'Choose',
+    'clear': 'Clear',
+    'readyTitle': 'Ready to build',
+    'readyBody': 'Folders are set. Review the options, then start.',
+    'notReadyTitle': 'A few steps left',
+    'notReadyBody': 'Choose the folders below to start building.',
+    'modeMlpDesc': 'Lossless compression, smaller discs',
+    'modeLpcmDesc': 'Uncompressed, faster to build',
+    'modeExternalDesc': 'Use MLP files you already have',
+    'statElapsed': 'Elapsed',
+    'statNotices': 'Notices',
+    'logAll': 'All',
+    'logFullscreen': 'Full screen',
+    'openSettings': 'Open settings',
+    'advancedHiddenHint':
+        'Grouping, image prefix and menu fonts are hidden. Turn on advanced settings to change them.',
+    'openProject': 'Open project page',
+    'copyLink': 'Copy link',
+    'linkCopied': 'Link copied',
+    'coverDimHint': 'Higher values darken the album cover behind the menu.',
+    'decrease': 'Decrease',
+    'increase': 'Increase',
+    'developer': 'Developer',
+    'running': 'Production in progress',
+    'runningLocked': 'Settings are locked while a disc is being made.',
+    'themeOptionSystem': 'System',
+    'themeOptionLight': 'Light',
+    'themeOptionDark': 'Dark',
   });
 
   static const AppStrings simplifiedChinese = AppStrings._(<String, String>{
@@ -288,7 +331,7 @@ class AppStrings {
     'updateNotificationText': '版本 {version} 已发布，点击下载。',
     'advancedSettingsHint': '控制光盘分组、镜像前缀、菜单字体等进阶选项。',
     'advancedHint': '这些设置已经足够制作第一张光盘。需要光盘分组、菜单字体等高级选项时，请在右上角齿轮中开启“显示高级设置”。',
-    'mlpNote': 'MLP 编码会进行无损压缩，适合大多数 DVD-Audio 制作。采样率和位深按右侧设置处理。',
+    'mlpNote': 'MLP 编码会进行无损压缩，适合大多数 DVD-Audio 制作。采样率和位深按所选设置处理。',
     'lpcmNote': 'LPCM 不压缩音频，速度较快但占用空间更大。请确认光盘容量足够。',
     'isoPrefix': '镜像文件名前缀',
     'groupTrackLimit': '每组最多曲目',
@@ -407,6 +450,48 @@ class AppStrings {
     'discardAndCleanupNothing': '已删除进度，没有可清理的内部数据',
     'discardAndCleanupFailed': '删除进度或清理内部数据失败',
     'progressPercent': '{percent}%',
+    'settings': '设置',
+    'sectionAppearance': '外观',
+    'themeLabel': '主题',
+    'dynamicColor': '动态取色',
+    'dynamicColorHint': '根据壁纸生成界面配色',
+    'dynamicColorUnavailable': '需要 Android 12 及以上版本',
+    'sectionProduction': '制作',
+    'sectionProfile': '设置方案',
+    'profileHint': '将全部选项保存为 JSON 文件，或从文件载入',
+    'sectionMaintenance': '存储空间',
+    'sectionFolders': '文件夹',
+    'sectionDisc': '光盘',
+    'sectionFormat': '输出规格',
+    'sectionFonts': '菜单字体',
+    'notSelected': '未选择',
+    'choose': '选择',
+    'clear': '清除',
+    'readyTitle': '可以开始制作',
+    'readyBody': '文件夹已就绪，确认选项后即可开始。',
+    'notReadyTitle': '还差几步',
+    'notReadyBody': '选择下方的文件夹后即可开始制作。',
+    'modeMlpDesc': '无损压缩，占用空间更小',
+    'modeLpcmDesc': '不压缩，制作更快',
+    'modeExternalDesc': '使用已有的 MLP 文件',
+    'statElapsed': '用时',
+    'statNotices': '提醒',
+    'logAll': '全部',
+    'logFullscreen': '全屏查看',
+    'openSettings': '打开设置',
+    'advancedHiddenHint': '光盘分组、镜像前缀和菜单字体等高级选项已隐藏，可在设置中开启。',
+    'openProject': '打开项目主页',
+    'copyLink': '复制链接',
+    'linkCopied': '链接已复制',
+    'coverDimHint': '数值越大，菜单背景中的专辑封面越暗。',
+    'decrease': '减少',
+    'increase': '增加',
+    'developer': '开发者',
+    'running': '正在制作',
+    'runningLocked': '制作期间设置已锁定。',
+    'themeOptionSystem': '跟随系统',
+    'themeOptionLight': '浅色',
+    'themeOptionDark': '深色',
   });
 
   static const AppStrings traditionalChinese = AppStrings._(<String, String>{
@@ -583,6 +668,48 @@ class AppStrings {
     'discardAndCleanupNothing': '已刪除進度，沒有可清理的內部資料',
     'discardAndCleanupFailed': '刪除進度或清理內部資料失敗',
     'progressPercent': '{percent}%',
+    'settings': '設定',
+    'sectionAppearance': '外觀',
+    'themeLabel': '主題',
+    'dynamicColor': '動態取色',
+    'dynamicColorHint': '依據桌布產生介面配色',
+    'dynamicColorUnavailable': '需要 Android 12 以上版本',
+    'sectionProduction': '製作',
+    'sectionProfile': '設定方案',
+    'profileHint': '將全部選項儲存為 JSON 檔案，或從檔案載入',
+    'sectionMaintenance': '儲存空間',
+    'sectionFolders': '資料夾',
+    'sectionDisc': '光碟',
+    'sectionFormat': '輸出規格',
+    'sectionFonts': '選單字型',
+    'notSelected': '未選擇',
+    'choose': '選擇',
+    'clear': '清除',
+    'readyTitle': '可以開始製作',
+    'readyBody': '資料夾已就緒，確認選項後即可開始。',
+    'notReadyTitle': '還差幾步',
+    'notReadyBody': '選擇下方的資料夾後即可開始製作。',
+    'modeMlpDesc': '無損壓縮，占用空間更小',
+    'modeLpcmDesc': '不壓縮，製作更快',
+    'modeExternalDesc': '使用現有的 MLP 檔案',
+    'statElapsed': '用時',
+    'statNotices': '提醒',
+    'logAll': '全部',
+    'logFullscreen': '全螢幕檢視',
+    'openSettings': '開啟設定',
+    'advancedHiddenHint': '光碟分組、映像前綴與選單字型等進階選項已隱藏，可在設定中開啟。',
+    'openProject': '開啟專案首頁',
+    'copyLink': '複製連結',
+    'linkCopied': '連結已複製',
+    'coverDimHint': '數值越大，選單背景中的專輯封面越暗。',
+    'decrease': '減少',
+    'increase': '增加',
+    'developer': '開發者',
+    'running': '正在製作',
+    'runningLocked': '製作期間設定已鎖定。',
+    'themeOptionSystem': '跟隨系統',
+    'themeOptionLight': '淺色',
+    'themeOptionDark': '深色',
   });
 
   static const AppStrings japanese = AppStrings._(<String, String>{
@@ -766,6 +893,48 @@ class AppStrings {
     'discardAndCleanupNothing': '進捗を削除しました。整理する内部データはありません',
     'discardAndCleanupFailed': '進捗の削除または内部データの整理に失敗しました',
     'progressPercent': '{percent}%',
+    'settings': '設定',
+    'sectionAppearance': '外観',
+    'themeLabel': 'テーマ',
+    'dynamicColor': 'ダイナミックカラー',
+    'dynamicColorHint': '壁紙に合わせて配色します',
+    'dynamicColorUnavailable': 'Android 12 以降が必要です',
+    'sectionProduction': '制作',
+    'sectionProfile': '設定プロファイル',
+    'profileHint': 'すべての設定を JSON に保存、または読み込みます',
+    'sectionMaintenance': 'ストレージ',
+    'sectionFolders': 'フォルダー',
+    'sectionDisc': 'ディスク',
+    'sectionFormat': '出力形式',
+    'sectionFonts': 'メニューフォント',
+    'notSelected': '未選択',
+    'choose': '選択',
+    'clear': 'クリア',
+    'readyTitle': '制作を開始できます',
+    'readyBody': 'フォルダーの準備ができました。設定を確認して開始してください。',
+    'notReadyTitle': 'あと少しです',
+    'notReadyBody': '下のフォルダーを選ぶと制作を開始できます。',
+    'modeMlpDesc': 'ロスレス圧縮でサイズを抑えます',
+    'modeLpcmDesc': '非圧縮で制作が速い',
+    'modeExternalDesc': '手持ちの MLP ファイルを使用',
+    'statElapsed': '経過時間',
+    'statNotices': '注意',
+    'logAll': 'すべて',
+    'logFullscreen': '全画面表示',
+    'openSettings': '設定を開く',
+    'advancedHiddenHint': 'グループ、イメージ名、メニューフォントなどの詳細設定は非表示です。設定から表示できます。',
+    'openProject': 'プロジェクトページを開く',
+    'copyLink': 'リンクをコピー',
+    'linkCopied': 'リンクをコピーしました',
+    'coverDimHint': '値が大きいほどメニュー背景のアルバムカバーが暗くなります。',
+    'decrease': '減らす',
+    'increase': '増やす',
+    'developer': '開発者',
+    'running': '制作中',
+    'runningLocked': '制作中は設定を変更できません。',
+    'themeOptionSystem': 'システム',
+    'themeOptionLight': 'ライト',
+    'themeOptionDark': 'ダーク',
   });
 
   static const AppStrings korean = AppStrings._(<String, String>{
@@ -949,6 +1118,49 @@ class AppStrings {
     'discardAndCleanupNothing': '진행을 삭제했습니다. 정리할 내부 데이터가 없습니다',
     'discardAndCleanupFailed': '진행 삭제 또는 내부 데이터 정리에 실패했습니다',
     'progressPercent': '{percent}%',
+    'settings': '설정',
+    'sectionAppearance': '모양',
+    'themeLabel': '테마',
+    'dynamicColor': '동적 색상',
+    'dynamicColorHint': '배경화면에 맞춰 앱 색상을 적용합니다',
+    'dynamicColorUnavailable': 'Android 12 이상이 필요합니다',
+    'sectionProduction': '제작',
+    'sectionProfile': '설정 프로필',
+    'profileHint': '모든 옵션을 JSON 파일로 저장하거나 불러옵니다',
+    'sectionMaintenance': '저장 공간',
+    'sectionFolders': '폴더',
+    'sectionDisc': '디스크',
+    'sectionFormat': '출력 형식',
+    'sectionFonts': '메뉴 글꼴',
+    'notSelected': '선택 안 됨',
+    'choose': '선택',
+    'clear': '지우기',
+    'readyTitle': '제작 준비 완료',
+    'readyBody': '폴더가 준비되었습니다. 옵션을 확인한 후 시작하세요.',
+    'notReadyTitle': '몇 단계만 남았습니다',
+    'notReadyBody': '아래 폴더를 선택하면 제작을 시작할 수 있습니다.',
+    'modeMlpDesc': '무손실 압축, 더 작은 용량',
+    'modeLpcmDesc': '비압축, 더 빠른 제작',
+    'modeExternalDesc': '이미 있는 MLP 파일 사용',
+    'statElapsed': '경과 시간',
+    'statNotices': '알림',
+    'logAll': '전체',
+    'logFullscreen': '전체 화면',
+    'openSettings': '설정 열기',
+    'advancedHiddenHint':
+        '그룹, 이미지 접두사, 메뉴 글꼴 등 고급 옵션이 숨겨져 있습니다. 설정에서 켤 수 있습니다.',
+    'openProject': '프로젝트 페이지 열기',
+    'copyLink': '링크 복사',
+    'linkCopied': '링크를 복사했습니다',
+    'coverDimHint': '값이 클수록 메뉴 배경의 앨범 표지가 어두워집니다.',
+    'decrease': '줄이기',
+    'increase': '늘리기',
+    'developer': '개발자',
+    'running': '제작 중',
+    'runningLocked': '제작 중에는 설정이 잠깁니다.',
+    'themeOptionSystem': '시스템',
+    'themeOptionLight': '라이트',
+    'themeOptionDark': '다크',
   });
 
   static AppStrings forCode(String code) {
@@ -1199,4 +1411,46 @@ class AppStrings {
   String get cancel => _text('cancel');
   String get tasksIdleHint => _text('tasksIdleHint');
   String get runningHint => _text('runningHint');
+  String get settings => _text('settings');
+  String get sectionAppearance => _text('sectionAppearance');
+  String get themeLabel => _text('themeLabel');
+  String get dynamicColor => _text('dynamicColor');
+  String get dynamicColorHint => _text('dynamicColorHint');
+  String get dynamicColorUnavailable => _text('dynamicColorUnavailable');
+  String get sectionProduction => _text('sectionProduction');
+  String get sectionProfile => _text('sectionProfile');
+  String get profileHint => _text('profileHint');
+  String get sectionMaintenance => _text('sectionMaintenance');
+  String get sectionFolders => _text('sectionFolders');
+  String get sectionDisc => _text('sectionDisc');
+  String get sectionFormat => _text('sectionFormat');
+  String get sectionFonts => _text('sectionFonts');
+  String get notSelected => _text('notSelected');
+  String get choose => _text('choose');
+  String get clear => _text('clear');
+  String get readyTitle => _text('readyTitle');
+  String get readyBody => _text('readyBody');
+  String get notReadyTitle => _text('notReadyTitle');
+  String get notReadyBody => _text('notReadyBody');
+  String get modeMlpDesc => _text('modeMlpDesc');
+  String get modeLpcmDesc => _text('modeLpcmDesc');
+  String get modeExternalDesc => _text('modeExternalDesc');
+  String get statElapsed => _text('statElapsed');
+  String get statNotices => _text('statNotices');
+  String get logAll => _text('logAll');
+  String get logFullscreen => _text('logFullscreen');
+  String get openSettings => _text('openSettings');
+  String get advancedHiddenHint => _text('advancedHiddenHint');
+  String get openProject => _text('openProject');
+  String get copyLink => _text('copyLink');
+  String get linkCopied => _text('linkCopied');
+  String get coverDimHint => _text('coverDimHint');
+  String get decrease => _text('decrease');
+  String get increase => _text('increase');
+  String get developer => _text('developer');
+  String get running => _text('running');
+  String get runningLocked => _text('runningLocked');
+  String get themeOptionSystem => _text('themeOptionSystem');
+  String get themeOptionLight => _text('themeOptionLight');
+  String get themeOptionDark => _text('themeOptionDark');
 }
