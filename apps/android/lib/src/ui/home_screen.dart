@@ -1,17 +1,32 @@
+import 'dart:math' as math;
+
+import 'package:flutter/rendering.dart' show ScrollDirection;
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../localization/app_strings.dart';
 import '../services/app_controller.dart';
 import '../services/update_service.dart';
+import '../theme/app_theme.dart';
 import 'author_credits_page.dart';
 import 'sections/audio_section.dart';
 import 'sections/basics_section.dart';
 import 'sections/menu_section.dart';
 import 'sections/task_section.dart';
+import 'settings_page.dart';
+import 'widgets/expressive.dart';
+import 'widgets/expressive_navigation.dart';
+import 'widgets/motion.dart';
+import 'widgets/page_header.dart';
 
 enum RecoveryChoice { continueBuild, restartBuild }
 
-/// Root shell: responsive navigation, profile actions and the build lifecycle.
+/// Root shell: adaptive navigation, the primary build action and the build
+/// lifecycle dialogs.
+///
+/// * Compact width: bottom navigation bar and a floating extended FAB that
+///   collapses to an icon while scrolling down.
+/// * Medium and expanded width: navigation rail with the FAB at its top.
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key, required this.controller, this.updateService});
 
@@ -23,29 +38,50 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
+  static const int _taskIndex = 3;
+
   int _index = 0;
   bool _buildFlow = false;
+
+  /// Only the unfinished-task check shows the loading shape on the button;
+  /// dialogs that follow keep it disabled but still.
+  bool _checkingUnfinished = false;
   bool _wasRunning = false;
+  bool _fabExtended = true;
+  TaskPhase _lastPhase = TaskPhase.idle;
 
   AppController get _controller => widget.controller;
 
   @override
   void initState() {
     super.initState();
-    _controller.addListener(_showTaskWhenRunning);
+    _lastPhase = _controller.phase;
+    _controller.addListener(_onControllerChanged);
   }
 
-  void _showTaskWhenRunning() {
+  void _onControllerChanged() {
     final running = _controller.isRunning;
     if (running && !_wasRunning && mounted) {
-      setState(() => _index = 3);
+      setState(() {
+        _index = _taskIndex;
+        _fabExtended = true;
+      });
     }
     _wasRunning = running;
+    final phase = _controller.phase;
+    if (phase != _lastPhase) {
+      if (phase == TaskPhase.success) {
+        HapticFeedback.heavyImpact();
+      } else if (phase == TaskPhase.failure) {
+        HapticFeedback.vibrate();
+      }
+      _lastPhase = phase;
+    }
   }
 
   @override
   void dispose() {
-    _controller.removeListener(_showTaskWhenRunning);
+    _controller.removeListener(_onControllerChanged);
     super.dispose();
   }
 
@@ -57,21 +93,19 @@ class _HomeScreenState extends State<HomeScreen> {
         final strings = _controller.strings;
         return LayoutBuilder(
           builder: (context, constraints) {
-            final wide = constraints.maxWidth >= 900;
-            final extendedRail = constraints.maxWidth >= 1240;
-            final content = SingleChildScrollView(
-              padding: EdgeInsets.fromLTRB(
-                wide ? 28.0 : 16.0,
-                wide ? 24.0 : 16.0,
-                wide ? 28.0 : 16.0,
-                28,
-              ),
-              child: Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 980),
-                  child: _buildSection(),
-                ),
-              ),
+            final useRail = constraints.maxWidth >= 600;
+            final extendedRail = constraints.maxWidth >= 1200;
+            final scheme = Theme.of(context).colorScheme;
+            // Phones: pages sit on the container tone. Large screens: the
+            // rail and window take one tone higher so the rounded content
+            // pane stands out.
+            final window = useRail
+                ? scheme.surfaceContainerHigh
+                : scheme.surfaceContainer;
+            final page = _buildPage(
+              strings,
+              compact: !useRail,
+              background: scheme.surfaceContainer,
             );
             return PopScope(
               canPop: !_controller.isRunning,
@@ -81,38 +115,24 @@ class _HomeScreenState extends State<HomeScreen> {
                 }
               },
               child: Scaffold(
-                appBar: _buildAppBar(strings, wide),
-                body: wide
-                    ? Row(
-                        children: <Widget>[
-                          NavigationRail(
-                            selectedIndex: _index,
-                            extended: extendedRail,
-                            labelType: extendedRail
-                                ? NavigationRailLabelType.none
-                                : NavigationRailLabelType.selected,
-                            onDestinationSelected: _selectTab,
-                            destinations: _railDestinations(strings),
-                            leading: const SizedBox(height: 12),
-                          ),
-                          VerticalDivider(width: 1, thickness: 1),
-                          Expanded(child: content),
-                        ],
+                backgroundColor: window,
+                body: useRail
+                    ? SafeArea(
+                        right: false,
+                        child: Row(
+                          children: <Widget>[
+                            _buildRail(
+                              strings,
+                              extended: extendedRail,
+                              background: window,
+                            ),
+                            Expanded(child: _RoundedContent(child: page)),
+                          ],
+                        ),
                       )
-                    : content,
-                bottomNavigationBar: wide
-                    ? _buildBottomBar(strings)
-                    : Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
-                          _buildBottomBar(strings),
-                          NavigationBar(
-                            selectedIndex: _index,
-                            onDestinationSelected: _selectTab,
-                            destinations: _barDestinations(strings),
-                          ),
-                        ],
-                      ),
+                    : page,
+                floatingActionButton: useRail ? null : _buildFab(strings),
+                bottomNavigationBar: useRail ? null : _buildBar(strings),
               ),
             );
           },
@@ -121,359 +141,321 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  void _selectTab(int index) {
-    if (!_controller.isRunning) {
-      setState(() => _index = index);
+  String _pageTitle(AppStrings strings) => switch (_index) {
+    1 => strings.tabAudio,
+    2 => strings.tabMenu,
+    _taskIndex => strings.tabTask,
+    _ => strings.tabSetup,
+  };
+
+  String _pageSubtitle(AppStrings strings) => switch (_index) {
+    1 => strings.audioSubtitle,
+    2 => strings.menuSubtitle,
+    _taskIndex => strings.taskSubtitle,
+    _ => strings.setupSubtitle,
+  };
+
+  Widget _buildPage(
+    AppStrings strings, {
+    required bool compact,
+    required Color background,
+  }) {
+    final horizontal = compact ? 16.0 : 24.0;
+    // Room below the content so the floating button never covers the last
+    // control on phones.
+    final bottom = compact ? 104.0 : 32.0;
+    final scroll = NotificationListener<UserScrollNotification>(
+      onNotification: (notification) {
+        final extended = notification.direction != ScrollDirection.reverse;
+        if (notification.metrics.axis == Axis.vertical &&
+            extended != _fabExtended &&
+            notification.direction != ScrollDirection.idle) {
+          setState(() => _fabExtended = extended);
+        }
+        return false;
+      },
+      child: NotificationListener<ScrollEndNotification>(
+        onNotification: _snapHeader,
+        child: CustomScrollView(
+          key: PageStorageKey<int>(_index),
+          slivers: <Widget>[
+            PageHeader(
+              background: background,
+              title: _pageTitle(strings),
+              subtitle: _pageSubtitle(strings),
+              actions: <Widget>[
+                IconButton(
+                  tooltip: strings.settings,
+                  icon: const Icon(Icons.settings_outlined),
+                  onPressed: _openSettings,
+                ),
+                const SizedBox(width: 4),
+              ],
+            ),
+            SliverPadding(
+              padding: EdgeInsets.fromLTRB(horizontal, 4, horizontal, bottom),
+              sliver: SliverToBoxAdapter(child: _buildSection()),
+            ),
+          ],
+        ),
+      ),
+    );
+    // Expressive tab change: the old page fades out quickly on an effects
+    // spring while the new page fades in and its groups cascade up on spatial
+    // springs (see StaggeredEntrance in PageColumn).
+    return AnimatedSwitcher(
+      duration: springDuration(context, SpringCurve.defaultEffects) * 1.6,
+      reverseDuration: springDuration(context, SpringCurve.fastEffects),
+      switchInCurve: SpringCurve.defaultEffects,
+      switchOutCurve: SpringCurve.fastEffects,
+      // Fade-through: opacity only rises over the last 65% of the animation,
+      // so the outgoing page (running it in reverse) is gone before the
+      // incoming one becomes visible. No ghosting of two pages.
+      transitionBuilder: (child, animation) => FadeTransition(
+        opacity: animation.drive(CurveTween(curve: const Interval(0.35, 1))),
+        child: child,
+      ),
+      child: KeyedSubtree(key: ValueKey<int>(_index), child: scroll),
+    );
+  }
+
+  /// Lets a partly collapsed header settle fully open or fully collapsed
+  /// when the user lets go, instead of stopping half-shrunk.
+  bool _snapHeader(ScrollEndNotification notification) {
+    final metrics = notification.metrics;
+    if (notification.depth != 0 || metrics.axis != Axis.vertical) {
+      return false;
     }
+    final range = PageHeader.collapseRange(context);
+    final pixels = metrics.pixels;
+    if (pixels <= 0.5 || pixels >= range - 0.5) {
+      return false;
+    }
+    final target = pixels < range / 2
+        ? 0.0
+        : math.min(range, metrics.maxScrollExtent);
+    final scrollContext = notification.context;
+    if (scrollContext == null) {
+      return false;
+    }
+    final position = Scrollable.maybeOf(scrollContext)?.position;
+    final duration = springDuration(context, SpringCurve.defaultEffects) * 2;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (position == null || !position.hasPixels) {
+        return;
+      }
+      if (duration == Duration.zero) {
+        position.jumpTo(target);
+      } else {
+        position.animateTo(
+          target,
+          duration: duration,
+          curve: SpringCurve.defaultEffects,
+        );
+      }
+    });
+    return false;
+  }
+
+  void _selectTab(int index) {
+    if (_controller.isRunning || index == _index) {
+      return;
+    }
+    HapticFeedback.selectionClick();
+    setState(() {
+      _index = index;
+      _fabExtended = true;
+    });
   }
 
   Widget _buildSection() {
-    if (_index == 3) {
+    if (_index == _taskIndex) {
       return TaskSection(controller: _controller);
     }
     final running = _controller.isRunning;
     final section = switch (_index) {
       1 => AudioSection(controller: _controller),
       2 => MenuSection(controller: _controller),
-      _ => BasicsSection(controller: _controller),
+      _ => BasicsSection(
+        controller: _controller,
+        onOpenSettings: _openSettings,
+      ),
     };
     return IgnorePointer(
       ignoring: running,
-      child: Opacity(opacity: running ? 0.6 : 1, child: section),
+      child: AnimatedOpacity(
+        duration: const Duration(milliseconds: 200),
+        opacity: running ? 0.6 : 1,
+        child: section,
+      ),
     );
   }
 
-  AppBar _buildAppBar(AppStrings strings, bool wide) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    return AppBar(
-      titleSpacing: wide ? 28.0 : 16.0,
-      title: Text(
-        strings.appTitle,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: const TextStyle(
-          fontWeight: FontWeight.w800,
-          letterSpacing: -0.4,
-        ),
-      ),
-      actions: <Widget>[
-        PopupMenuButton<String>(
-          enabled: !_controller.isRunning,
-          tooltip: strings.language,
-          icon: const Icon(Icons.translate),
-          onSelected: _controller.setLanguage,
-          itemBuilder: (context) {
-            final current = _controller.settings.language;
-            return AppLanguage.values.map((language) {
-              final selected = language.code == current;
-              return PopupMenuItem<String>(
-                value: language.code,
-                child: Row(
-                  children: <Widget>[
-                    Icon(
-                      selected ? Icons.check_circle : Icons.language,
-                      size: 18,
-                      color: selected ? scheme.primary : null,
-                    ),
-                    const SizedBox(width: 10),
-                    Text(language.label),
-                  ],
-                ),
-              );
-            }).toList();
-          },
-        ),
-        PopupMenuButton<String>(
-          tooltip: _themeTooltip(strings),
-          icon: Icon(switch (_controller.settings.theme) {
-            'light' => Icons.light_mode,
-            'dark' => Icons.dark_mode,
-            _ => Icons.brightness_auto,
-          }),
-          onSelected: _controller.setTheme,
-          itemBuilder: (context) {
-            final current = _controller.settings.theme;
-            return <String>['system', 'light', 'dark'].map((theme) {
-              final label = switch (theme) {
-                'light' => strings.themeLight,
-                'dark' => strings.themeDark,
-                _ => strings.themeSystem,
-              };
-              return PopupMenuItem<String>(
-                value: theme,
-                child: Row(
-                  children: <Widget>[
-                    Icon(
-                      theme == current
-                          ? Icons.check_circle
-                          : Icons.circle_outlined,
-                      size: 18,
-                      color: theme == current ? scheme.primary : null,
-                    ),
-                    const SizedBox(width: 10),
-                    Text(label),
-                  ],
-                ),
-              );
-            }).toList();
-          },
-        ),
-        if (wide) ...<Widget>[
-          IconButton(
-            tooltip: strings.openProfile,
-            icon: const Icon(Icons.folder_open),
-            onPressed: _controller.isRunning ? null : _openProfile,
+  List<(IconData, IconData, String)> _destinations(AppStrings strings) =>
+      <(IconData, IconData, String)>[
+        (Icons.album_outlined, Icons.album, strings.tabSetup),
+        (Icons.graphic_eq_rounded, Icons.graphic_eq_rounded, strings.tabAudio),
+        (Icons.grid_view_outlined, Icons.grid_view_rounded, strings.tabMenu),
+        (Icons.play_circle_outline_rounded, Icons.play_circle, strings.tabTask),
+      ];
+
+  Widget _taskBadge(Widget icon) {
+    final running = _controller.isRunning;
+    final problems = _controller.problemCount;
+    if (running) {
+      return Badge(smallSize: 8, child: icon);
+    }
+    if (problems > 0 && _controller.phase != TaskPhase.idle) {
+      return Badge(
+        label: Text(problems > 99 ? '99+' : problems.toString()),
+        backgroundColor: Theme.of(context).colorScheme.tertiary,
+        textColor: Theme.of(context).colorScheme.onTertiary,
+        child: icon,
+      );
+    }
+    return icon;
+  }
+
+  Widget _buildBar(AppStrings strings) {
+    final running = _controller.isRunning;
+    final items = _destinations(strings);
+    return ExpressiveNavigationBar(
+      selectedIndex: _index,
+      onSelected: _selectTab,
+      destinations: <ExpressiveDestination>[
+        for (var index = 0; index < items.length; index++)
+          ExpressiveDestination(
+            enabled: !running || index == _taskIndex,
+            icon: items[index].$1,
+            selectedIcon: items[index].$2,
+            label: items[index].$3,
+            decorate: index == _taskIndex ? _taskBadge : null,
           ),
-          IconButton(
-            tooltip: strings.saveProfile,
-            icon: const Icon(Icons.save_alt),
-            onPressed: _controller.isRunning ? null : _saveProfile,
-          ),
-        ],
-        IconButton(
-          tooltip: strings.moreSettings,
-          icon: const Icon(Icons.settings_outlined),
-          onPressed: _controller.isRunning ? null : _openSettingsSheet,
-        ),
-        SizedBox(width: wide ? 12.0 : 4.0),
       ],
     );
   }
 
-  Widget _buildBottomBar(AppStrings strings) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
+  Widget _buildRail(
+    AppStrings strings, {
+    required bool extended,
+    required Color background,
+  }) {
     final running = _controller.isRunning;
-    final busy = running || _buildFlow;
-    final progressLabel = _controller.progressText.isNotEmpty
-        ? _controller.progressText
-        : _controller.statusText;
-    final Widget trailingActions;
-    if (running) {
-      trailingActions = FilledButton.tonalIcon(
-        onPressed: _controller.cancelRequested ? null : _controller.cancel,
-        icon: const Icon(Icons.stop_circle, size: 18),
-        label: Text(strings.actionCancel),
-      );
-    } else {
-      trailingActions = Row(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          FilledButton.icon(
-            onPressed: busy ? null : _startBuild,
-            icon: const Icon(Icons.play_arrow),
-            label: Text(strings.actionBuild),
-          ),
-        ],
-      );
-    }
-    return Material(
-      elevation: 8,
-      color: scheme.surface,
-      child: SafeArea(
-        top: false,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-          child: Row(
-            children: <Widget>[
-              Expanded(
-                child: running
-                    ? Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: <Widget>[
-                          Row(
-                            children: <Widget>[
-                              Expanded(
-                                child: Text(
-                                  progressLabel,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: theme.textTheme.bodySmall,
-                                ),
-                              ),
-                              if (_controller.progressPercent != null)
-                                Text(
-                                  strings.progressPercent(
-                                    _controller.progressPercent!,
-                                  ),
-                                  style: theme.textTheme.labelSmall?.copyWith(
-                                    color: scheme.primary,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                            ],
-                          ),
-                          const SizedBox(height: 6),
-                          ClipRRect(
-                            borderRadius: BorderRadius.circular(999),
-                            child: LinearProgressIndicator(
-                              value: _controller.progressFraction,
-                              minHeight: 4,
-                            ),
-                          ),
-                        ],
-                      )
-                    : Text(
-                        _controller.statusText,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.titleSmall?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                        ),
-                      ),
-              ),
-              const SizedBox(width: 12),
-              trailingActions,
-            ],
-          ),
-        ),
+    final items = _destinations(strings);
+    return NavigationRail(
+      selectedIndex: _index,
+      extended: extended,
+      backgroundColor: background,
+      labelType: extended
+          ? NavigationRailLabelType.none
+          : NavigationRailLabelType.all,
+      onDestinationSelected: _selectTab,
+      leading: Padding(
+        padding: const EdgeInsets.only(top: 8, bottom: 20),
+        child: _buildFab(strings, rail: true, extended: extended),
       ),
+      destinations: <NavigationRailDestination>[
+        for (var index = 0; index < items.length; index++)
+          NavigationRailDestination(
+            disabled: running && index != _taskIndex,
+            icon: index == _taskIndex
+                ? _taskBadge(Icon(items[index].$1))
+                : Icon(items[index].$1),
+            selectedIcon: index == _taskIndex
+                ? _taskBadge(Icon(items[index].$2))
+                : Icon(items[index].$2),
+            label: Text(items[index].$3),
+          ),
+      ],
     );
   }
 
-  List<NavigationRailDestination> _railDestinations(AppStrings strings) {
-    return <NavigationRailDestination>[
-      NavigationRailDestination(
-        icon: const Icon(Icons.album),
-        label: Text(strings.tabSetup),
-      ),
-      NavigationRailDestination(
-        icon: const Icon(Icons.graphic_eq),
-        label: Text(strings.tabAudio),
-      ),
-      NavigationRailDestination(
-        icon: const Icon(Icons.grid_view),
-        label: Text(strings.tabMenu),
-      ),
-      NavigationRailDestination(
-        icon: const Icon(Icons.play_circle),
-        label: Text(strings.tabTask),
-      ),
-    ];
-  }
-
-  List<NavigationDestination> _barDestinations(AppStrings strings) {
-    return <NavigationDestination>[
-      NavigationDestination(
-        icon: const Icon(Icons.album),
-        label: strings.tabSetup,
-      ),
-      NavigationDestination(
-        icon: const Icon(Icons.graphic_eq),
-        label: strings.tabAudio,
-      ),
-      NavigationDestination(
-        icon: const Icon(Icons.grid_view),
-        label: strings.tabMenu,
-      ),
-      NavigationDestination(
-        icon: const Icon(Icons.play_circle),
-        label: strings.tabTask,
-      ),
-    ];
-  }
-
-  void _toggleAdvanced() {
-    _controller.update(
-      () => _controller.settings.advanced = !_controller.settings.advanced,
-    );
-  }
-
-  Future<void> _openSettingsSheet() async {
-    final strings = _controller.strings;
-    await showModalBottomSheet<void>(
-      context: context,
-      showDragHandle: true,
-      builder: (sheetContext) => AnimatedBuilder(
-        animation: _controller,
-        builder: (context, _) => SafeArea(
-          child: ListView(
-            shrinkWrap: true,
-            padding: const EdgeInsets.only(bottom: 12),
-            children: <Widget>[
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+  /// The build button. Hidden while a task runs: the task page then owns the
+  /// stop action.
+  Widget _buildFab(
+    AppStrings strings, {
+    bool rail = false,
+    bool extended = true,
+  }) {
+    final running = _controller.isRunning;
+    final busy = _buildFlow;
+    final icon = _checkingUnfinished
+        ? const SizedBox.square(
+            dimension: 24,
+            child: ExpressiveLoadingIndicator(size: 24),
+          )
+        : const Icon(Icons.play_arrow_rounded, size: 28);
+    final onPressed = busy ? null : _startBuild;
+    if (rail && !extended) {
+      // Collapsed rail: icon button with its label underneath, so the primary
+      // action stays named on tablets and landscape phones.
+      return MergeSemantics(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            ExpressiveFab(
+              icon: icon,
+              label: strings.actionBuild,
+              onPressed: onPressed,
+              visible: !running,
+              showLabel: false,
+            ),
+            const SizedBox(height: 6),
+            AnimatedOpacity(
+              opacity: running ? 0 : 1,
+              duration: springDuration(context, SpringCurve.fastEffects),
+              child: GestureDetector(
+                onTap: running ? null : onPressed,
                 child: Text(
-                  strings.moreSettings,
-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                  strings.actionBuild,
+                  textAlign: TextAlign.center,
+                  style: Theme.of(context).textTheme.labelMedium?.copyWith(
                     fontWeight: FontWeight.w700,
                   ),
                 ),
               ),
-              SwitchListTile(
-                key: const ValueKey('advanced-settings-switch'),
-                secondary: const Icon(Icons.tune),
-                title: Text(strings.showAdvanced),
-                subtitle: Text(strings.advancedSettingsHint),
-                value: _controller.settings.advanced,
-                onChanged: _controller.isRunning
-                    ? null
-                    : (_) => _toggleAdvanced(),
+            ),
+          ],
+        ),
+      );
+    }
+    return ExpressiveFab(
+      icon: icon,
+      label: strings.actionBuild,
+      onPressed: onPressed,
+      visible: !running,
+      extended: rail || _fabExtended,
+    );
+  }
+
+  void _openSettings() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (routeContext) => SettingsPage(
+          controller: _controller,
+          onOpenProfile: _openProfile,
+          onSaveProfile: _saveProfile,
+          onDiscardAndCleanup: _discardProgressAndCleanup,
+          onOpenAbout: () => Navigator.of(routeContext).push(
+            MaterialPageRoute<void>(
+              builder: (context) => AuthorCreditsPage(
+                strings: _controller.strings,
+                updateService: widget.updateService,
+                platform: _controller.platform,
               ),
-              const Divider(height: 1),
-              ListTile(
-                leading: const Icon(Icons.folder_open),
-                title: Text(strings.openProfile),
-                onTap: () {
-                  Navigator.of(sheetContext).pop();
-                  _openProfile();
-                },
-              ),
-              ListTile(
-                leading: const Icon(Icons.save_alt),
-                title: Text(strings.saveProfile),
-                onTap: () {
-                  Navigator.of(sheetContext).pop();
-                  _saveProfile();
-                },
-              ),
-              ListTile(
-                leading: const Icon(Icons.person_outline),
-                title: Text(strings.authorCredits),
-                onTap: () {
-                  Navigator.of(sheetContext).pop();
-                  Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (context) => AuthorCreditsPage(
-                        strings: strings,
-                        updateService: widget.updateService,
-                      ),
-                    ),
-                  );
-                },
-              ),
-              const Divider(height: 1),
-              ListTile(
-                key: const ValueKey('discard-and-cleanup'),
-                leading: const Icon(Icons.delete_sweep_outlined),
-                title: Text(strings.discardAndCleanup),
-                subtitle: Text(strings.discardAndCleanupBody),
-                onTap: () {
-                  Navigator.of(sheetContext).pop();
-                  _discardProgressAndCleanup();
-                },
-              ),
-            ],
+            ),
           ),
         ),
       ),
     );
   }
-
-  String _themeTooltip(AppStrings strings) =>
-      switch (_controller.settings.theme) {
-        'light' => strings.themeLight,
-        'dark' => strings.themeDark,
-        _ => strings.themeSystem,
-      };
 
   Future<void> _confirmExit() async {
     final strings = _controller.strings;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
+        icon: const Icon(Icons.stop_circle_outlined),
         title: Text(strings.appTitle),
         content: Text(strings.runningConfirm),
         actions: <Widget>[
@@ -501,12 +483,17 @@ class _HomeScreenState extends State<HomeScreen> {
     if (_buildFlow || _controller.isRunning) {
       return;
     }
-    setState(() => _buildFlow = true);
+    HapticFeedback.mediumImpact();
+    setState(() {
+      _buildFlow = true;
+      _checkingUnfinished = true;
+    });
     try {
       final unfinished = await _controller.checkUnfinished();
       if (!mounted) {
         return;
       }
+      setState(() => _checkingUnfinished = false);
       var action = 'build';
       if (unfinished) {
         final choice = await showDialog<RecoveryChoice>(
@@ -559,7 +546,10 @@ class _HomeScreenState extends State<HomeScreen> {
       }
     } finally {
       if (mounted) {
-        setState(() => _buildFlow = false);
+        setState(() {
+          _buildFlow = false;
+          _checkingUnfinished = false;
+        });
       }
     }
   }
@@ -637,6 +627,10 @@ class _HomeScreenState extends State<HomeScreen> {
             child: Text(strings.cancel),
           ),
           FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(dialogContext).colorScheme.error,
+              foregroundColor: Theme.of(dialogContext).colorScheme.onError,
+            ),
             onPressed: () => Navigator.of(dialogContext).pop(true),
             child: Text(strings.discardAndCleanupAction),
           ),
@@ -702,11 +696,44 @@ class _HomeScreenState extends State<HomeScreen> {
     messenger.hideCurrentSnackBar();
     messenger.showSnackBar(
       SnackBar(
-        content: Text(
-          text,
-          style: TextStyle(color: error ? scheme.onErrorContainer : null),
+        content: Row(
+          children: <Widget>[
+            Icon(
+              error ? Icons.error_outline_rounded : Icons.check_circle_outline,
+              color: error ? scheme.onErrorContainer : scheme.inversePrimary,
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                text,
+                style: TextStyle(color: error ? scheme.onErrorContainer : null),
+              ),
+            ),
+          ],
         ),
         backgroundColor: error ? scheme.errorContainer : null,
+      ),
+    );
+  }
+}
+
+/// Content pane next to the navigation rail: a rounded surface on the
+/// container-colored window background, as in large-screen Material 3 apps.
+class _RoundedContent extends StatelessWidget {
+  const _RoundedContent({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(0, 8, 8, 8),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(28),
+        child: ColoredBox(
+          color: Theme.of(context).colorScheme.surfaceContainer,
+          child: child,
+        ),
       ),
     );
   }
@@ -720,9 +747,10 @@ class _RecoveryDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      icon: const Icon(Icons.history),
+      icon: const Icon(Icons.history_rounded),
       title: Text(strings.unfinishedTitle),
       content: Text(strings.unfinishedBody),
+      actionsOverflowButtonSpacing: 4,
       actions: <Widget>[
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
@@ -757,16 +785,20 @@ class _RetentionDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      icon: Icon(cancelled ? Icons.stop_circle : Icons.error_outline),
+      icon: Icon(
+        cancelled ? Icons.stop_circle_outlined : Icons.error_outline_rounded,
+      ),
       title: Text(
         cancelled
             ? strings.retentionCancelledTitle
             : strings.retentionFailedTitle,
       ),
-      content: Text(
-        cancelled
-            ? strings.retentionCancelledBody
-            : strings.retentionFailedBody(error),
+      content: SingleChildScrollView(
+        child: Text(
+          cancelled
+              ? strings.retentionCancelledBody
+              : strings.retentionFailedBody(error),
+        ),
       ),
       actions: <Widget>[
         TextButton(

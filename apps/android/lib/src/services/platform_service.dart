@@ -499,6 +499,20 @@ class PlatformService {
     });
   }
 
+  /// ARGB of the Android 12+ wallpaper accent (`system_accent1_500`), or null
+  /// on older systems and in host-side tests.
+  Future<int?> systemAccentColor() async {
+    final value = await _invoke<Object?>('systemAccentColor');
+    return value is int ? value : null;
+  }
+
+  /// Opens the fixed project homepage. The native side ignores any argument
+  /// and only ever opens its own constant URL.
+  Future<bool> openProjectHome() async {
+    final result = await _invoke<Object?>('openProjectHome');
+    return result == true;
+  }
+
   /// Removes the task notification.
   Future<void> clearStatusNotification() async {
     await _invoke<Object?>('clearStatusNotification');

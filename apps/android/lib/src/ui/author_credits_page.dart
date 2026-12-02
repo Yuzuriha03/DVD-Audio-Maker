@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../localization/app_strings.dart';
 import '../services/platform_service.dart';
 import '../services/update_service.dart';
+import 'widgets/expressive.dart';
 
 /// Author, project and offline license information bundled with the app.
 ///
@@ -14,13 +15,19 @@ class AuthorCreditsPage extends StatefulWidget {
     super.key,
     required this.strings,
     this.updateService,
+    this.platform,
   });
 
   final AppStrings strings;
   final UpdateService? updateService;
 
+  /// Opens the project homepage; without it the link can still be copied.
+  final PlatformService? platform;
+
   static const String projectUrl =
       'https://github.com/Yuzuriha03/DVD-Audio-Maker';
+
+  static const String appIconAsset = 'assets/branding/app_icon.png';
 
   static const String ffmpegAsset = 'assets/licenses/FFMPEG-LICENSE.txt';
 
@@ -63,6 +70,30 @@ class _AuthorCreditsPageState extends State<AuthorCreditsPage> {
     );
   }
 
+  Future<void> _openProject() async {
+    var opened = false;
+    try {
+      opened = await widget.platform?.openProjectHome() ?? false;
+    } catch (_) {
+      opened = false;
+    }
+    if (!opened) {
+      await _copyProjectLink();
+    }
+  }
+
+  Future<void> _copyProjectLink() async {
+    await Clipboard.setData(
+      const ClipboardData(text: AuthorCreditsPage.projectUrl),
+    );
+    if (!mounted) {
+      return;
+    }
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(widget.strings.linkCopied)));
+  }
+
   Future<void> _check() async {
     final service = widget.updateService;
     if (service == null || _checking) {
@@ -87,6 +118,7 @@ class _AuthorCreditsPageState extends State<AuthorCreditsPage> {
         await showDialog<void>(
           context: context,
           builder: (dialogContext) => AlertDialog(
+            icon: const Icon(Icons.system_update_rounded),
             title: Text(strings.updateNotificationTitle),
             content: Text(strings.updateAvailable(result.version)),
             actions: <Widget>[
@@ -111,21 +143,34 @@ class _AuthorCreditsPageState extends State<AuthorCreditsPage> {
       case UpdateCheckOutcome.upToDate:
         final version =
             widget.updateService?.currentVersion ?? _versionLabel ?? '';
-        await _infoDialog(strings.updateCheck, strings.updateUpToDate(version));
+        await _infoDialog(
+          strings.updateCheck,
+          strings.updateUpToDate(version),
+          Icons.verified_rounded,
+        );
         return;
       case UpdateCheckOutcome.networkFailed:
-        await _infoDialog(strings.updateCheck, strings.updateNetworkFailed);
+        await _infoDialog(
+          strings.updateCheck,
+          strings.updateNetworkFailed,
+          Icons.wifi_off_rounded,
+        );
         return;
       case UpdateCheckOutcome.failed:
-        await _infoDialog(strings.updateCheck, strings.updateCheckFailed);
+        await _infoDialog(
+          strings.updateCheck,
+          strings.updateCheckFailed,
+          Icons.error_outline_rounded,
+        );
         return;
     }
   }
 
-  Future<void> _infoDialog(String title, String message) {
+  Future<void> _infoDialog(String title, String message, IconData icon) {
     return showDialog<void>(
       context: context,
       builder: (dialogContext) => AlertDialog(
+        icon: Icon(icon),
         title: Text(title),
         content: Text(message),
         actions: <Widget>[
@@ -155,146 +200,236 @@ class _AuthorCreditsPageState extends State<AuthorCreditsPage> {
     final service = widget.updateService;
     final versionLabel = _versionLabel;
     return Scaffold(
-      appBar: AppBar(title: Text(strings.authorCredits)),
+      backgroundColor: scheme.surfaceContainer,
+      appBar: AppBar(
+        backgroundColor: scheme.surfaceContainer,
+        title: Text(strings.authorCredits),
+      ),
       body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
+        padding: EdgeInsets.fromLTRB(
+          16,
+          8,
+          16,
+          28 + MediaQuery.paddingOf(context).bottom,
+        ),
         children: <Widget>[
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(20),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+          PageColumn(
+            children: <Widget>[
+              _Hero(
+                title: strings.appTitle,
+                tagline: strings.appTagline,
+                version: versionLabel,
+              ),
+              groupGap,
+              SettingsGroup(
+                title: strings.developer,
                 children: <Widget>[
-                  Row(
-                    children: <Widget>[
-                      CircleAvatar(
-                        radius: 28,
-                        backgroundColor: scheme.primaryContainer,
-                        foregroundColor: scheme.onPrimaryContainer,
-                        child: const Icon(Icons.person_outline, size: 30),
-                      ),
-                      const SizedBox(width: 16),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+                  Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Row(
                           children: <Widget>[
-                            Text(
-                              'Yuzuriha03',
-                              style: theme.textTheme.headlineSmall?.copyWith(
-                                fontWeight: FontWeight.w800,
-                              ),
+                            ShapeIcon(
+                              icon: Icons.person_rounded,
+                              size: 52,
+                              shape: MaterialShapes.cookie9Sided,
+                              background: scheme.tertiaryContainer,
+                              foreground: scheme.onTertiaryContainer,
                             ),
-                            const SizedBox(height: 4),
-                            Text(
-                              strings.authorRole,
-                              style: theme.textTheme.bodyMedium?.copyWith(
-                                color: scheme.onSurfaceVariant,
+                            const SizedBox(width: 16),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: <Widget>[
+                                  Text(
+                                    'Yuzuriha03',
+                                    style: theme.textTheme.titleLarge,
+                                  ),
+                                  Text(
+                                    strings.authorRole,
+                                    style: theme.textTheme.bodyMedium?.copyWith(
+                                      color: scheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
                           ],
                         ),
-                      ),
-                    ],
+                        const SizedBox(height: 12),
+                        Text(
+                          strings.authorBio,
+                          style: theme.textTheme.bodyLarge,
+                        ),
+                      ],
+                    ),
                   ),
-                  const SizedBox(height: 16),
-                  Text(strings.authorBio, style: theme.textTheme.bodyLarge),
+                  SettingTile(
+                    icon: Icons.code_rounded,
+                    title: strings.projectHome,
+                    subtitle: AuthorCreditsPage.projectUrl,
+                    onTap: _openProject,
+                    trailing: IconButton(
+                      tooltip: strings.copyLink,
+                      onPressed: _copyProjectLink,
+                      icon: const Icon(Icons.link_rounded),
+                    ),
+                  ),
                 ],
               ),
-            ),
-          ),
-          const SizedBox(height: 12),
-          Card(
-            child: ListTile(
-              leading: const Icon(Icons.code),
-              title: Text(strings.projectHome),
-              subtitle: const SelectableText(AuthorCreditsPage.projectUrl),
-            ),
-          ),
-          const SizedBox(height: 12),
-          Card(
-            child: Column(
-              children: <Widget>[
-                ListTile(
-                  leading: const Icon(Icons.info_outline),
-                  title: Text(strings.appInfo),
-                  subtitle: Text(
-                    versionLabel == null
+              groupGap,
+              SettingsGroup(
+                title: strings.appInfo,
+                children: <Widget>[
+                  SettingTile(
+                    icon: Icons.info_outline_rounded,
+                    title: strings.appInfo,
+                    subtitle: versionLabel == null
                         ? 'DVD-Audio Maker'
                         : 'DVD-Audio Maker · v$versionLabel',
                   ),
-                ),
-                const Divider(height: 1),
-                ListTile(
-                  leading: const Icon(Icons.description_outlined),
-                  title: Text(strings.flutterLicenses),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () => showLicensePage(
-                    context: context,
-                    applicationName: strings.appTitle,
-                    applicationVersion: versionLabel,
+                  if (service != null)
+                    SettingTile(
+                      icon: Icons.system_update_outlined,
+                      title: strings.updateCheck,
+                      subtitle: _checking
+                          ? strings.updateChecking
+                          : versionLabel == null
+                          ? null
+                          : strings.updateCurrentVersion(versionLabel),
+                      onTap: _checking ? null : _check,
+                      trailing: _checking
+                          ? const ExpressiveLoadingIndicator(size: 32)
+                          : IconButton.filledTonal(
+                              tooltip: strings.updateCheck,
+                              onPressed: _check,
+                              icon: const Icon(Icons.refresh_rounded),
+                            ),
+                    ),
+                ],
+              ),
+              groupGap,
+              SettingsGroup(
+                title: strings.bundledLicenses,
+                children: <Widget>[
+                  SettingTile(
+                    icon: Icons.flutter_dash,
+                    title: strings.flutterLicenses,
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () => showLicensePage(
+                      context: context,
+                      applicationName: strings.appTitle,
+                      applicationVersion: versionLabel,
+                      applicationIcon: Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(16),
+                          child: Image.asset(
+                            AuthorCreditsPage.appIconAsset,
+                            width: 64,
+                            height: 64,
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
-                ),
-                const Divider(height: 1),
-                ListTile(
-                  leading: const Icon(Icons.movie_outlined),
-                  title: Text(strings.ffmpegLicenses),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () => _openLicense(AuthorCreditsPage.ffmpegAsset),
+                  SettingTile(
+                    icon: Icons.movie_outlined,
+                    title: strings.ffmpegLicenses,
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () => _openLicense(AuthorCreditsPage.ffmpegAsset),
+                  ),
+                  for (final asset in AuthorCreditsPage.licenseAssets)
+                    SettingTile(
+                      icon: Icons.article_outlined,
+                      title: asset.split('/').last,
+                      trailing: const Icon(Icons.chevron_right_rounded),
+                      onTap: () => _openLicense(asset),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _Hero extends StatelessWidget {
+  const _Hero({required this.title, required this.tagline, this.version});
+
+  final String title;
+  final String tagline;
+  final String? version;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(20, 28, 20, 24),
+      decoration: BoxDecoration(
+        color: scheme.primaryContainer,
+        borderRadius: BorderRadius.circular(36),
+      ),
+      child: Column(
+        children: <Widget>[
+          DecoratedBox(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(28),
+              boxShadow: <BoxShadow>[
+                BoxShadow(
+                  color: scheme.shadow.withAlpha(60),
+                  blurRadius: 18,
+                  offset: const Offset(0, 8),
                 ),
               ],
             ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(28),
+              child: Image.asset(
+                AuthorCreditsPage.appIconAsset,
+                width: 104,
+                height: 104,
+                semanticLabel: title,
+              ),
+            ),
           ),
-          if (service != null) ...<Widget>[
-            const SizedBox(height: 12),
-            Card(
-              child: Column(
-                children: <Widget>[
-                  ListTile(
-                    leading: const Icon(Icons.system_update),
-                    title: Text(strings.updateCheck),
-                    subtitle: versionLabel == null
-                        ? null
-                        : Text(strings.updateCurrentVersion(versionLabel)),
-                    trailing: _checking
-                        ? const SizedBox(
-                            width: 20,
-                            height: 20,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : IconButton(
-                            tooltip: strings.updateCheck,
-                            onPressed: _check,
-                            icon: const Icon(Icons.refresh),
-                          ),
-                  ),
-                ],
+          const SizedBox(height: 18),
+          Text(
+            title,
+            textAlign: TextAlign.center,
+            style: theme.textTheme.headlineMedium?.copyWith(
+              color: scheme.onPrimaryContainer,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            tagline,
+            textAlign: TextAlign.center,
+            style: theme.textTheme.bodyLarge?.copyWith(
+              color: scheme.onPrimaryContainer.withAlpha(204),
+            ),
+          ),
+          if (version != null) ...<Widget>[
+            const SizedBox(height: 14),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+              decoration: BoxDecoration(
+                color: scheme.primary,
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Text(
+                'v$version',
+                style: theme.textTheme.labelLarge?.copyWith(
+                  color: scheme.onPrimary,
+                ),
               ),
             ),
           ],
-          const SizedBox(height: 12),
-          Card(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
-                  child: Text(
-                    strings.bundledLicenses,
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
-                for (final asset in AuthorCreditsPage.licenseAssets)
-                  ListTile(
-                    leading: const Icon(Icons.article_outlined),
-                    title: Text(asset.split('/').last),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: () => _openLicense(asset),
-                  ),
-              ],
-            ),
-          ),
         ],
       ),
     );
@@ -319,16 +454,23 @@ class LicenseTextPage extends StatelessWidget {
           }
           final text = snapshot.data;
           if (text == null) {
-            return const Center(child: CircularProgressIndicator());
+            return const Center(child: ExpressiveLoadingIndicator());
           }
           return SelectionArea(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.all(18),
-              child: Text(
-                text,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  height: 1.5,
-                  fontFamily: 'monospace',
+            child: Scrollbar(
+              child: SingleChildScrollView(
+                padding: EdgeInsets.fromLTRB(
+                  18,
+                  8,
+                  18,
+                  24 + MediaQuery.paddingOf(context).bottom,
+                ),
+                child: Text(
+                  text,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    height: 1.55,
+                    fontFamily: 'monospace',
+                  ),
                 ),
               ),
             ),

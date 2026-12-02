@@ -11,6 +11,7 @@ import 'package:dvda_maker/src/ui/sections/basics_section.dart';
 import 'package:dvda_maker/src/ui/sections/audio_section.dart';
 import 'package:dvda_maker/src/ui/sections/menu_section.dart';
 import 'package:dvda_maker/src/ui/sections/task_section.dart';
+import 'package:dvda_maker/src/ui/widgets/expressive.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -114,32 +115,34 @@ void main() {
         MaterialApp(
           home: AnimatedBuilder(
             animation: controller,
-            builder: (context, _) =>
-                Scaffold(body: AudioSection(controller: controller)),
+            builder: (context, _) => Scaffold(
+              body: SingleChildScrollView(
+                child: AudioSection(controller: controller),
+              ),
+            ),
           ),
         ),
       );
       final strings = controller.strings;
 
       expect(find.text(strings.dither16), findsNothing);
-      await tester.tap(find.byType(DropdownButton<String>).at(2));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('16 bit').last);
+      final bits = find.byKey(const ValueKey('bits-group'));
+      await tester.ensureVisible(bits);
+      await tester.tap(
+        find.descendant(of: bits, matching: find.text('16 bit')),
+      );
       await tester.pumpAndSettle();
       expect(find.text(strings.dither16), findsOneWidget);
 
-      await tester.tap(find.byType(DropdownButton<String>).at(0));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text(strings.modeExternal).last);
+      final external = find.byKey(const ValueKey('mode-external'));
+      await tester.ensureVisible(external);
+      await tester.tap(external);
       await tester.pumpAndSettle();
 
-      final dropdowns = tester
-          .widgetList<DropdownButton<String>>(
-            find.byType(DropdownButton<String>),
-          )
-          .toList();
-      expect(dropdowns[1].onChanged, isNull);
-      expect(dropdowns[2].onChanged, isNull);
+      ConnectedButtonGroup<String> group(String key) => tester
+          .widget<ConnectedButtonGroup<String>>(find.byKey(ValueKey(key)));
+      expect(group('sample-rate-group').onSelected, isNull);
+      expect(group('bits-group').onSelected, isNull);
       expect(find.text(strings.externalDir), findsOneWidget);
       expect(find.text(strings.dither16), findsNothing);
     },
@@ -156,27 +159,28 @@ void main() {
         MaterialApp(
           home: AnimatedBuilder(
             animation: controller,
-            builder: (context, _) =>
-                Scaffold(body: AudioSection(controller: controller)),
+            builder: (context, _) => Scaffold(
+              body: SingleChildScrollView(
+                child: AudioSection(controller: controller),
+              ),
+            ),
           ),
         ),
       );
-      final strings = controller.strings;
 
-      await tester.tap(find.byType(DropdownButton<String>).at(0));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text(strings.modeLpcm).last);
+      await tester.tap(find.byKey(const ValueKey('mode-lpcm')));
       await tester.pumpAndSettle();
       expect(controller.settings.audioMode, 'lpcm');
       // No silent 20 -> 24 rewrite: the shared Rust invalid_bits rule rejects
       // this combination when a task starts (core/bridge tests cover it).
       expect(controller.settings.bits, '20');
 
-      await tester.tap(find.byType(DropdownButton<String>).at(2));
-      await tester.pumpAndSettle();
-      expect(find.text('20 bit'), findsNothing);
-      expect(find.text('16 bit'), findsWidgets);
-      expect(find.text('24 bit'), findsWidgets);
+      final bits = find.byKey(const ValueKey('bits-group'));
+      Finder option(String label) =>
+          find.descendant(of: bits, matching: find.text(label));
+      expect(option('20 bit'), findsNothing);
+      expect(option('16 bit'), findsOneWidget);
+      expect(option('24 bit'), findsOneWidget);
     },
   );
   testWidgets('directory field taps open the Android system picker', (
@@ -206,14 +210,22 @@ void main() {
     });
     await tester.pumpWidget(
       MaterialApp(
-        home: Scaffold(body: BasicsSection(controller: controller)),
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: BasicsSection(controller: controller),
+          ),
+        ),
       ),
     );
 
-    final field = tester.widget<TextField>(find.byType(TextField).first);
-    expect(field.readOnly, isTrue);
-    expect(field.onTap, isNotNull);
-    await tester.tap(find.byType(TextField).first);
+    // The whole source row opens the system picker; there is no free-text
+    // path entry that could bypass SAF.
+    final source = find.byKey(const ValueKey('source-folder'));
+    expect(
+      find.descendant(of: source, matching: find.byType(TextField)),
+      findsNothing,
+    );
+    await tester.tap(source);
     await tester.pump();
     // The first selection must take effect immediately; the mirror is only
     // built when a task starts.
@@ -235,8 +247,11 @@ void main() {
       MaterialApp(
         home: AnimatedBuilder(
           animation: controller,
-          builder: (context, _) =>
-              Scaffold(body: MenuSection(controller: controller)),
+          builder: (context, _) => Scaffold(
+            body: SingleChildScrollView(
+              child: MenuSection(controller: controller),
+            ),
+          ),
         ),
       ),
     );
@@ -255,7 +270,9 @@ void main() {
     expect(find.text(strings.fontSc), findsOneWidget);
     expect(find.text(strings.fontJp), findsOneWidget);
     expect(find.text(strings.fontKr), findsOneWidget);
-    expect(find.byIcon(Icons.folder_open), findsNWidgets(3));
+    for (final key in <String>['sc', 'jp', 'kr']) {
+      expect(find.byKey(ValueKey('font-$key')), findsOneWidget);
+    }
   });
 
   testWidgets('portrait bottom bar fits and task actions stay labeled', (
@@ -293,10 +310,23 @@ void main() {
 
     await tester.tap(find.byIcon(Icons.settings_outlined));
     await tester.pumpAndSettle();
-    await tester.tap(find.text(strings.authorCredits).last);
+    final about = find.byKey(const ValueKey('about'));
+    await tester.scrollUntilVisible(
+      about,
+      200,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(about);
     await tester.pumpAndSettle();
 
     expect(find.text('Yuzuriha03'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('THIRD-PARTY.txt'),
+      200,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tester.pumpAndSettle();
     expect(find.text(strings.bundledLicenses), findsOneWidget);
     expect(find.text('LICENSE.txt'), findsOneWidget);
     expect(find.text('THIRD-PARTY.txt'), findsOneWidget);
@@ -309,7 +339,7 @@ void main() {
     expect(find.textContaining('GNU GENERAL PUBLIC LICENSE'), findsWidgets);
   });
 
-  testWidgets('advanced switch lives in the settings sheet', (tester) async {
+  testWidgets('advanced switch lives in the settings page', (tester) async {
     final controller = await _controller();
     addTearDown(controller.dispose);
     await tester.pumpWidget(
@@ -323,20 +353,35 @@ void main() {
     );
     await tester.tap(find.byIcon(Icons.settings_outlined));
     await tester.pumpAndSettle();
-    expect(
-      find.byKey(const ValueKey('advanced-settings-switch')),
-      findsOneWidget,
+    final advanced = find.byKey(const ValueKey('advanced-settings-switch'));
+    final cleanup = find.byKey(const ValueKey('discard-and-cleanup'));
+    await tester.scrollUntilVisible(
+      advanced,
+      200,
+      scrollable: find.byType(Scrollable).last,
     );
+    await tester.pumpAndSettle();
+    expect(advanced, findsOneWidget);
     expect(find.text(strings.advancedSettingsHint), findsOneWidget);
-    expect(find.byKey(const ValueKey('discard-and-cleanup')), findsOneWidget);
+    await tester.tap(advanced);
+    await tester.pumpAndSettle();
+    expect(controller.settings.advanced, isTrue);
+    await tester.scrollUntilVisible(
+      cleanup,
+      200,
+      scrollable: find.byType(Scrollable).last,
+    );
+    expect(cleanup, findsOneWidget);
     expect(find.text(strings.cleanupInternalCaches), findsNothing);
     expect(find.text(strings.discardProgress), findsNothing);
     expect(find.text(strings.isoPrefix), findsNothing);
-    await tester.tap(find.byKey(const ValueKey('advanced-settings-switch')));
+    await tester.pageBack();
     await tester.pumpAndSettle();
-    expect(controller.settings.advanced, isTrue);
-    await tester.tapAt(const Offset(10, 10));
-    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text(strings.isoPrefix),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
     expect(find.text(strings.isoPrefix), findsOneWidget);
     expect(
       find.byKey(const ValueKey('advanced-settings-switch')),
@@ -344,7 +389,7 @@ void main() {
     );
   });
 
-  testWidgets('merged discard and cleanup lives in the settings sheet', (
+  testWidgets('merged discard and cleanup lives in the settings page', (
     tester,
   ) async {
     final controller = await _controller();
@@ -392,7 +437,13 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.byType(TaskSection), findsOneWidget);
-      await tester.tap(find.text(strings.tabSetup));
+      await tester.tap(
+        find.descendant(
+          of: find.byType(NavigationRail),
+          matching: find.text(strings.tabSetup),
+        ),
+        warnIfMissed: false,
+      );
       await tester.pump();
       expect(find.byType(TaskSection), findsOneWidget);
 
@@ -422,11 +473,18 @@ void main() {
       );
       final strings = controller.strings;
 
-      await tester.tap(find.byIcon(Icons.brightness_auto));
+      await tester.tap(find.byIcon(Icons.settings_outlined));
       await tester.pumpAndSettle();
-      await tester.tap(find.text(strings.themeLight).last);
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(const ValueKey('theme-group')),
+          matching: find.text(strings.themeOptionLight),
+        ),
+      );
       await tester.pumpAndSettle();
       expect(controller.settings.theme, 'light');
+      await tester.pageBack();
+      await tester.pumpAndSettle();
 
       await tester.tap(find.text(strings.actionBuild));
       await tester.pump();

@@ -65,6 +65,9 @@ class AppSettings {
   String language = 'zh-CN';
   String theme = 'system';
 
+  /// Material You: seed the color scheme from the wallpaper on Android 12+.
+  bool dynamicColor = true;
+
   String source = '';
   String sourceStagingPath = '';
   String sourceTreeUri = '';
