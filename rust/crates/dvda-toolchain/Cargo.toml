@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-dvda-core = { path = "../dvda-core" }
+dvda-core = { path = "../dvda-core", features = ["runtime-xz"] }
 dvda-native = { path = "../dvda-native" }
 serde_json.workspace = true
 
