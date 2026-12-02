@@ -12,6 +12,7 @@ import 'package:dvda_maker/src/ui/sections/audio_section.dart';
 import 'package:dvda_maker/src/ui/sections/menu_section.dart';
 import 'package:dvda_maker/src/ui/sections/task_section.dart';
 import 'package:dvda_maker/src/ui/widgets/expressive.dart';
+import 'package:dvda_maker/src/ui/widgets/expressive_navigation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -296,6 +297,39 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text(strings.actionOpenOutput), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('phone build button hides while scrolling down', (
+    tester,
+  ) async {
+    // The floating button must never sit over a control the user is
+    // scrolling toward; it returns on scroll up.
+    tester.view.physicalSize = const Size(393, 850);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final controller = await _controller();
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      MaterialApp(home: HomeScreen(controller: controller)),
+    );
+    await tester.pumpAndSettle();
+    bool fabVisible() =>
+        tester.widget<ExpressiveFab>(find.byType(ExpressiveFab)).visible;
+
+    expect(fabVisible(), isTrue);
+    final page = find.byType(Scrollable).first;
+    final gesture = await tester.startGesture(tester.getCenter(page));
+    await gesture.moveBy(const Offset(0, -120));
+    await tester.pump();
+    await gesture.moveBy(const Offset(0, -120));
+    await tester.pump();
+    expect(fabVisible(), isFalse);
+    await gesture.moveBy(const Offset(0, 60));
+    await tester.pump();
+    expect(fabVisible(), isTrue);
+    await gesture.up();
+    await tester.pumpAndSettle();
   });
 
   testWidgets('author page exposes the bundled project license', (
