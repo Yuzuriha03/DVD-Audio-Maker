@@ -1,5 +1,7 @@
 import 'dart:io' show Platform;
+import 'dart:typed_data' show Uint8List;
 import 'package:flutter/services.dart';
+import '../../bridge.dart';
 import 'saf_documents.dart';
 
 /// Failure raised by a platform picker or file action.
@@ -351,6 +353,21 @@ class PlatformService {
     final result = await _invoke<Object?>('ensureRuntimeFonts');
     if (result is! Map) {
       return null;
+    }
+    final asset = result['asset'];
+    final filesDir = result['filesDir'];
+    final stamp = result['packageStamp'];
+    if (asset is Uint8List && filesDir is String && stamp is String) {
+      try {
+        final path = await AppBridge.installRuntimeFont(filesDir, stamp, asset);
+        return <String, Object?>{'path': path, 'installed': true};
+      } catch (error) {
+        return <String, Object?>{
+          'path': null,
+          'installed': false,
+          'error': error.toString(),
+        };
+      }
     }
     return <String, Object?>{
       for (final entry in result.entries)

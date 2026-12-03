@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter/foundation.dart';
 import 'src/rust/api.dart' as rust_api;
 import 'src/rust/frb_generated.dart';
@@ -58,6 +60,19 @@ abstract final class AppBridge {
   @visibleForTesting
   static void resetInitializationForTests() {
     _initialization = null;
+  }
+
+  static Future<String> installRuntimeFont(
+    String filesDir,
+    String stamp,
+    Uint8List asset,
+  ) async {
+    await init();
+    return rust_api.installRuntimeFont(
+      filesDir: filesDir,
+      packageStamp: stamp,
+      asset: asset,
+    );
   }
 
   static Future<String> runProfile(String profileJson, String action) {

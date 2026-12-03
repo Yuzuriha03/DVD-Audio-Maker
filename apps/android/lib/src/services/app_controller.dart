@@ -431,7 +431,7 @@ class AppController extends ChangeNotifier {
         _initError = error.toString();
       }
     }
-    // The bundled menu font is copied from the APK asset into app-private
+    // The bundled menu font is unpacked from the APK asset into app-private
     // storage before any Rust task runs. A development build without the asset
     // reports a warning instead of blocking the rest of the app.
     try {

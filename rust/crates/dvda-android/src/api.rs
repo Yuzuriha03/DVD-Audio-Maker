@@ -4,8 +4,8 @@
 //! profile JSON and the binding calls the shared `dvda_core::gui` task sequence
 //! and `dvda_core::log_view` formatting, forwarding progress and cancellation.
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Mutex;
 
 use dvda_core::app::AppOptions;
 use dvda_core::gui;
@@ -24,6 +24,42 @@ static TEXT: Mutex<String> = Mutex::new(String::new());
 const PROGRESS_TOTAL: u64 = 100;
 /// Build verification is done, but the SAF export has not delivered yet.
 const DELIVERY_PENDING_PROGRESS: u64 = 99;
+
+/// Verify and install the bundled font received from the Android asset reader.
+///
+/// # Errors
+/// Returns an error for invalid asset data or failed private file installation.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "The asynchronous FRB entry point owns its decoded inputs"
+)]
+pub fn install_runtime_font(
+    files_dir: String,
+    package_stamp: String,
+    asset: Vec<u8>,
+) -> Result<String, String> {
+    const FONT_NAME: &str = "DvdaNotoCJK-Regular.ttc";
+    const FONT_SIZE: usize = 14_251_880;
+    const FONT_SHA256: &str = "B0668861FA47B917873A1E670062F64C0EA5708B7F9DB6941C4ED79FB6525131";
+    static INSTALL: Mutex<()> = Mutex::new(());
+
+    let _guard = INSTALL.lock().map_err(|e| e.to_string())?;
+    let directory = Path::new(&files_dir).join("runtime").join("fonts");
+    let target = directory.join(FONT_NAME);
+    let marker = directory.join(format!(".{FONT_NAME}.sha256"));
+    let stamp = format!("{package_stamp}:{}", FONT_SHA256.to_ascii_lowercase());
+    if target.is_file() && std::fs::read_to_string(&marker).is_ok_and(|value| value == stamp) {
+        return Ok(target.to_string_lossy().into_owned());
+    }
+    let font =
+        dvda_native::compression_xz::decompress(&asset, FONT_SIZE).map_err(|e| e.to_string())?;
+    if dvda_core::hash::hex_digest(&font) != FONT_SHA256 {
+        return Err("Bundled menu font SHA-256 mismatch".into());
+    }
+    dvda_core::preparation::state::write_bytes(&target, &font).map_err(|e| e.message)?;
+    dvda_core::preparation::state::write_bytes(&marker, stamp.as_bytes()).map_err(|e| e.message)?;
+    Ok(target.to_string_lossy().into_owned())
+}
 
 pub struct ProgressSnapshot {
     pub done: u64,
@@ -201,7 +237,7 @@ fn map_display_paths(value: &mut serde_json::Value, actual: &Path, display: &Pat
 /// Clean-install Android font runtime: `<files>/runtime`, derived from the
 /// existing app-private `<files>/build` directory.
 ///
-/// The Android shell extracts the packaged `DvdaNotoCJK-Regular.ttc` there. The
+/// The Android bridge installs the decoded `DvdaNotoCJK-Regular.ttc` there. The
 /// shared menu runtime path (`DVDA_MENU_NATIVE_DIR`) stays the only resolver;
 /// Windows never calls this adapter and keeps its embedded runtime path.
 fn android_menu_runtime_directory(build: &Path) -> Option<PathBuf> {
@@ -585,7 +621,7 @@ pub fn select_update(
     current_version: String,
     release_json: String,
 ) -> Result<Vec<AndroidUpdate>, String> {
-    use dvda_core::updates::{Platform, select_update as select_release};
+    use dvda_core::updates::{select_update as select_release, Platform};
 
     select_release(&current_version, &release_json, Platform::AndroidArm64)
         .map(|update| {
@@ -622,11 +658,9 @@ mod tests {
         let result = &results[0];
         assert_eq!(result.version, "v1.3");
         assert_eq!(result.download_url, LINK);
-        assert!(
-            select_update("1.3.0".into(), metadata.to_string())
-                .unwrap()
-                .is_empty()
-        );
+        assert!(select_update("1.3.0".into(), metadata.to_string())
+            .unwrap()
+            .is_empty());
         assert!(select_update("1.2.0".into(), "invalid data".into()).is_err());
     }
 
@@ -1032,6 +1066,28 @@ mod tests {
     fn bridge_profile_rejects_a_missing_build_directory() {
         let error = temporary_profile_path("{\"Values\":{}}").unwrap_err();
         assert!(error.contains("DVDA_BUILD_DIR"));
+    }
+
+    #[test]
+    #[ignore = "requires the actual encoded menu font, DVDA_TEST_ANDROID_FONT_XZ"]
+    fn xz_menu_font_install_preserves_ttc_and_rejects_corruption() {
+        let root = std::env::temp_dir().join(format!("dvda-xz-font-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let files = root.to_string_lossy().into_owned();
+        let asset = std::fs::read(std::env::var_os("DVDA_TEST_ANDROID_FONT_XZ").unwrap()).unwrap();
+        let installed = install_runtime_font(files.clone(), "1".into(), asset.clone()).unwrap();
+        let original = std::fs::read(&installed).unwrap();
+        assert_eq!(original.len(), 14_251_880);
+        assert_eq!(&original[..4], b"ttcf");
+        assert_eq!(
+            install_runtime_font(files.clone(), "1".into(), Vec::new()).unwrap(),
+            installed
+        );
+        let mut bad = asset;
+        bad.pop();
+        assert!(install_runtime_font(files, "2".into(), bad).is_err());
+        assert_eq!(std::fs::read(installed).unwrap(), original);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

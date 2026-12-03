@@ -5,12 +5,11 @@ edition.workspace = true
 license.workspace = true
 
 [features]
-runtime-xz = ["dep:lzma-rust2"]
-
-[target.'cfg(windows)'.dependencies]
-lzma-rust2 = { version = "=0.26.0", default-features = false, features = ["std", "encoder", "xz"], optional = true }
+xz-decoder = ["dep:lzma-rust2"]
+runtime-xz = ["xz-decoder", "lzma-rust2/encoder"]
 
 [dependencies]
+lzma-rust2 = { version = "=0.26.0", default-features = false, features = ["std", "xz"], optional = true }
 serde = { workspace = true }
 dvda-bridges = { path = "../dvda-bridges", features = ["media", "menu"] }
 
