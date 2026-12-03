@@ -10,6 +10,20 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Forward`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `as_callbacks`, `cancelled`, `emit`, `product_delivery`, `progress`, `set_progress_range`
 
+/// Verify and install the bundled font received from the Android asset reader.
+///
+/// # Errors
+/// Returns an error for invalid asset data or failed private file installation.
+Future<String> installRuntimeFont({
+  required String filesDir,
+  required String packageStamp,
+  required List<int> asset,
+}) => RustLib.instance.api.crateApiInstallRuntimeFont(
+  filesDir: filesDir,
+  packageStamp: packageStamp,
+  asset: asset,
+);
+
 Future<String> runProfile({
   required String profileJson,
   required String action,

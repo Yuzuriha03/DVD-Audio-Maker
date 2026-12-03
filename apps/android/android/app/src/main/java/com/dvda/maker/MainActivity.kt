@@ -149,9 +149,6 @@ class MainActivity : FlutterActivity() {
         val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
         methodChannel = channel
         channel.setMethodCallHandler { call, result -> handleCall(call, result) }
-        // Install the bundled menu font as early as the Flutter engine starts;
-        // the Dart side also awaits the same idempotent call before a task.
-        safExecutor.execute { runCatching { ensureRuntimeFonts() } }
     }
 
     private fun handleCall(call: MethodCall, result: MethodChannel.Result) {
@@ -934,52 +931,19 @@ class MainActivity : FlutterActivity() {
         return digest.digest()
     }
 
-    /// Installs the bundled menu font collection into app-private storage.
-    ///
-    /// The APK asset is the only font source: this is a thin I/O copy, the shared
-    /// Rust font resolution and family/fallback rules stay unchanged. The call is
-    /// idempotent and runs at startup and before a task starts.
+    // Only the Android shell can open APK assets. Rust verifies and installs the TTC.
     private fun ensureRuntimeFonts(): Map<String, Any?> = runCatching {
-        val directory = File(File(filesDir, RUNTIME_DIRECTORY), FONT_DIRECTORY)
-        if (!directory.isDirectory && !directory.mkdirs()) {
-            error("Cannot create the runtime font directory: $directory")
-        }
+        val files = filesDir.canonicalFile
+        val directory = File(File(files, RUNTIME_DIRECTORY), FONT_DIRECTORY)
         val target = File(directory, RUNTIME_FONT_NAME)
         val marker = File(directory, "." + RUNTIME_FONT_NAME + ".sha256")
-        // The APK asset is immutable per installed package version; storing the
-        // package update stamp means an app update replaces the extracted font
-        // while ordinary starts do not re-copy 14 MB.
         val packageStamp = packageUpdateStamp()
-        val markerText = if (marker.isFile) {
-            runCatching { marker.readText() }.getOrDefault("")
-        } else {
-            ""
+        val markerStamp = runCatching { marker.readText().substringBefore(':') }.getOrDefault("")
+        if (target.isFile && target.length() > 0L && markerStamp == packageStamp) {
+            return@runCatching mapOf("path" to target.canonicalPath, "installed" to false)
         }
-        if (target.isFile && target.length() > 0L &&
-            markerText.substringBefore(':') == packageStamp
-        ) {
-            return@runCatching mapOf(
-                "path" to target.canonicalPath,
-                "installed" to false,
-            )
-        }
-        val digest = MessageDigest.getInstance("SHA-256")
-        val temporary = File(directory, "." + RUNTIME_FONT_NAME + ".part")
-        temporary.delete()
-        assets.open(FONT_ASSET).use { raw ->
-            BufferedInputStream(raw).use { input ->
-                DigestOutputStream(BufferedOutputStream(temporary.outputStream()), digest)
-                    .use { output -> input.copyTo(output, COPY_BUFFER_BYTES) }
-            }
-        }
-        if (!temporary.renameTo(target)) {
-            temporary.delete()
-            error("Cannot install the bundled menu font")
-        }
-        marker.delete()
-        val hash = digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
-        marker.writeText("$packageStamp:$hash")
-        mapOf("path" to target.canonicalPath, "installed" to true)
+        val asset = assets.open(FONT_ASSET).use { it.readBytes() }
+        mapOf("filesDir" to files.path, "packageStamp" to packageStamp, "asset" to asset)
     }.getOrElse { failure ->
         mapOf(
             "path" to null,
@@ -987,6 +951,7 @@ class MainActivity : FlutterActivity() {
             "error" to (failure.message ?: "Cannot install the bundled menu font"),
         )
     }
+
 
     /// Explicit user-confirmed recovery for caches left by older versions.
     ///
@@ -1511,7 +1476,7 @@ class MainActivity : FlutterActivity() {
         private const val MAX_SAF_ENTRIES = 4096
         private const val ENTRY_FALLBACK_NAME = "item"
         private const val RUNTIME_DIRECTORY = "runtime"
-        private const val FONT_ASSET = "fonts/DvdaNotoCJK-Regular.ttc"
+        private const val FONT_ASSET = "fonts/DvdaNotoCJK-Regular.ttc.xz"
         private const val RUNTIME_FONT_NAME = "DvdaNotoCJK-Regular.ttc"
         private const val COPY_BUFFER_BYTES = 256 * 1024
         private const val MIRROR_SPACE_MARGIN_BYTES = 64L * 1024 * 1024

@@ -1,9 +1,10 @@
 //! Native Rust DVD-Audio format inspection, alignment, PTS, and PCM comparison.
 #[cfg(all(windows, not(feature = "runtime-xz")))]
 pub mod compression;
+#[cfg(feature = "xz-decoder")]
+pub mod compression_xz;
 #[cfg(all(windows, feature = "runtime-xz"))]
-#[path = "compression_xz.rs"]
-pub mod compression;
+pub use compression_xz as compression;
 
 #[cfg(not(windows))]
 pub mod compression {

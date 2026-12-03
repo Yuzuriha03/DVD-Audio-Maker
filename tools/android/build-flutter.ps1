@@ -55,7 +55,7 @@ Write-Output "Gradle home=$gradleHome"
 try {
     . (Join-Path $root "tools/android/ndk-env.ps1")
     $crate = Join-Path $root "rust/crates/dvda-android"
-    cargo build --release --manifest-path "$crate/Cargo.toml" --target aarch64-linux-android
+    cargo build --locked --release --manifest-path "$crate/Cargo.toml" --target aarch64-linux-android
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     $app = Join-Path $root "apps/android"
@@ -79,8 +79,8 @@ try {
     if ($stageExit -ge 8) { throw "Cannot stage Flutter project in TEMP (robocopy exit $stageExit)." }
 
     # Bundle the prepared menu font collection (the only font source on every
-    # platform) into the APK assets. Android only unpacks this asset into
-    # app-private storage; the shared Rust font resolution and fallbacks are
+    # platform) into the APK assets as XZ. The existing Rust bridge installs
+    # the exact TTC into app-private storage; font resolution and fallbacks are
     # unchanged, and no second font source is introduced.
     $fontSha256 = "b0668861fa47b917873a1e670062f64c0ea5708b7f9db6941c4ed79fb6525131"
     $fontCandidates = @(
@@ -102,13 +102,10 @@ try {
     if ($null -eq $fontSource) {
         throw "Prepared menu font DvdaNotoCJK-Regular.ttc is missing. Prepare it from the project font inputs before building the APK."
     }
-    $fontTarget = Join-Path $stagedApp "android/app/src/main/assets/fonts/DvdaNotoCJK-Regular.ttc"
+    $fontTarget = Join-Path $stagedApp "android/app/src/main/assets/fonts/DvdaNotoCJK-Regular.ttc.xz"
     New-Item -ItemType Directory -Path (Split-Path -Parent $fontTarget) -Force | Out-Null
-    Copy-Item -LiteralPath $fontSource -Destination $fontTarget -Force
-    $copiedFontHash = (Get-FileHash -LiteralPath $fontTarget -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($copiedFontHash -ne $fontSha256) {
-        throw "Staged menu font hash mismatch: $copiedFontHash"
-    }
+    & python -X utf8 (Join-Path $root "tools/android/pack-menu-font.py") $fontSource $fontTarget $fontSha256
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     Write-Output "Font=$fontSource"
     Write-Output "FontSha256=$fontSha256"
 
