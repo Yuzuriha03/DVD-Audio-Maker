@@ -6,6 +6,7 @@ import 'package:dvda_maker/src/models/app_settings.dart';
 import 'package:dvda_maker/src/services/app_controller.dart';
 import 'package:dvda_maker/src/services/platform_service.dart';
 import 'package:dvda_maker/src/services/settings_store.dart';
+import 'package:dvda_maker/src/ui/author_credits_page.dart';
 import 'package:dvda_maker/src/ui/home_screen.dart';
 import 'package:dvda_maker/src/ui/sections/basics_section.dart';
 import 'package:dvda_maker/src/ui/sections/audio_section.dart';
@@ -332,6 +333,91 @@ void main() {
     await tester.pumpAndSettle();
   });
 
+  testWidgets('a small scroll keeps the build button in place', (tester) async {
+    // Leaving on the first scrolled pixel makes the button feel twitchy; it
+    // only starts to go once the page has actually moved.
+    tester.view.physicalSize = const Size(393, 850);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final controller = await _controller();
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      MaterialApp(home: HomeScreen(controller: controller)),
+    );
+    await tester.pumpAndSettle();
+    bool fabVisible() =>
+        tester.widget<ExpressiveFab>(find.byType(ExpressiveFab)).visible;
+
+    final page = find.byType(Scrollable).first;
+    final gesture = await tester.startGesture(tester.getCenter(page));
+    await gesture.moveBy(const Offset(0, -6));
+    await tester.pump();
+    expect(fabVisible(), isTrue);
+    await gesture.moveBy(const Offset(0, -40));
+    await tester.pump();
+    expect(fabVisible(), isFalse);
+    await gesture.up();
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('the build button travels out instead of blinking out', (
+    tester,
+  ) async {
+    // A fast effects spring drops most of the fade in the first frames, which
+    // reads as the button blinking away; the exit has to stay readable.
+    tester.view.physicalSize = const Size(393, 850);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final controller = await _controller();
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      MaterialApp(home: HomeScreen(controller: controller)),
+    );
+    await tester.pumpAndSettle();
+
+    double fabOpacity() => tester
+        .widget<Opacity>(
+          find.descendant(
+            of: find.byType(ExpressiveFab),
+            matching: find.byType(Opacity),
+          ),
+        )
+        .opacity;
+
+    expect(fabOpacity(), 1);
+    final page = find.byType(Scrollable).first;
+    final gesture = await tester.startGesture(tester.getCenter(page));
+    await gesture.moveBy(const Offset(0, -120));
+    await tester.pump();
+
+    final samples = <double>[fabOpacity()];
+    for (var frame = 0; frame < 30; frame++) {
+      await tester.pump(const Duration(milliseconds: 16));
+      samples.add(fabOpacity());
+    }
+    await gesture.up();
+
+    // The first frames barely move, then the fade spreads over many frames.
+    expect(samples[1], greaterThan(0.9));
+    expect(samples[6], greaterThan(0.2));
+    expect(samples[12], lessThan(0.6));
+    expect(samples.last, lessThan(0.02));
+    expect(
+      samples.where((value) => value > 0.02 && value < 0.98).length,
+      greaterThanOrEqualTo(8),
+    );
+    for (var index = 1; index < samples.length; index++) {
+      expect(
+        samples[index],
+        lessThanOrEqualTo(samples[index - 1] + 0.001),
+        reason: 'frame $index got more visible again',
+      );
+    }
+    await tester.pumpAndSettle();
+  });
+
   testWidgets('author page exposes the bundled project license', (
     tester,
   ) async {
@@ -356,20 +442,24 @@ void main() {
 
     expect(find.text('Yuzuriha03'), findsOneWidget);
     await tester.scrollUntilVisible(
-      find.text('THIRD-PARTY.txt'),
+      find.text('THIRD-PARTY'),
       200,
       scrollable: find.byType(Scrollable).last,
     );
     await tester.pumpAndSettle();
     expect(find.text(strings.bundledLicenses), findsOneWidget);
-    expect(find.text('LICENSE.txt'), findsOneWidget);
-    expect(find.text('THIRD-PARTY.txt'), findsOneWidget);
+    // Entries name the license, never the file it ships in.
+    expect(find.text('LICENSE'), findsOneWidget);
+    expect(find.text('THIRD-PARTY'), findsOneWidget);
+    expect(find.text('THIRD-PARTY.en'), findsOneWidget);
+    expect(find.textContaining('.txt'), findsNothing);
     expect(find.text(strings.ffmpegLicenses), findsOneWidget);
 
-    await tester.ensureVisible(find.text('LICENSE.txt'));
+    await tester.ensureVisible(find.text('LICENSE'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('LICENSE.txt'));
+    await tester.tap(find.text('LICENSE'));
     await tester.pumpAndSettle();
+    expect(find.text('LICENSE'), findsOneWidget);
     expect(find.textContaining('GNU GENERAL PUBLIC LICENSE'), findsWidgets);
   });
 
@@ -925,5 +1015,21 @@ void main() {
   test('statistics uses Windows elapsed time and problem count format', () {
     final strings = AppStrings.forCode('en');
     expect(strings.statistics(3661, 2), 'Elapsed 1:01:01 · Notices 2');
+  });
+
+  test('license text drops in-paragraph breaks and keeps paragraph gaps', () {
+    const source = 'first line\nsecond line\n\n  indented third\n\nlast';
+    expect(
+      reflowLicenseText(source),
+      'first line second line\n\nindented third\n\nlast',
+    );
+  });
+
+  test('only the license bodies reflow', () {
+    expect(reflowsLicenseText('assets/licenses/LICENSE.txt'), isTrue);
+    expect(reflowsLicenseText('assets/licenses/FFMPEG-LICENSE.txt'), isTrue);
+    expect(reflowsLicenseText('assets/licenses/THIRD-PARTY.txt'), isFalse);
+    expect(reflowsLicenseText('assets/licenses/NOTICE-Menu.txt'), isFalse);
+    expect(reflowsLicenseText('assets/licenses/NOTICE-Image.txt'), isFalse);
   });
 }

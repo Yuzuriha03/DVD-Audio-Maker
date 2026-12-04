@@ -6,6 +6,50 @@ import '../services/platform_service.dart';
 import '../services/update_service.dart';
 import 'widgets/expressive.dart';
 
+/// Visible name of a bundled license file: the file name without its
+/// extension, so entries read as `LICENSE` instead of `LICENSE.txt`.
+String licenseTitle(String asset) {
+  final name = asset.split('/').last;
+  final dot = name.lastIndexOf('.');
+  return dot > 0 ? name.substring(0, dot) : name;
+}
+
+/// Whether [asset] is a license body that should reflow to the window width.
+///
+/// LICENSE and FFMPEG-LICENSE are hard-wrapped upstream, so their breaks are
+/// formatting rather than content. The notice and third-party files use their
+/// breaks as structure (indented items, one fact per line) and stay as
+/// written.
+bool reflowsLicenseText(String asset) =>
+    asset.endsWith('/LICENSE.txt') ||
+    asset.endsWith('/FFMPEG-LICENSE.txt');
+
+/// Reflows bundled license text for the window it is shown in.
+///
+/// License files ship with hard line breaks inside each paragraph, which
+/// pins the text to the file's own width instead of letting it wrap to the
+/// screen. Blank lines still separate paragraphs; every other break is
+/// dropped, so the text reflows with the available width.
+String reflowLicenseText(String text) {
+  final paragraphs = <String>[];
+  final current = <String>[];
+  for (final line in text.split('\n')) {
+    final words = line.trim();
+    if (words.isEmpty) {
+      if (current.isNotEmpty) {
+        paragraphs.add(current.join(' '));
+        current.clear();
+      }
+      continue;
+    }
+    current.add(words);
+  }
+  if (current.isNotEmpty) {
+    paragraphs.add(current.join(' '));
+  }
+  return paragraphs.join('\n\n');
+}
+
 /// Author, project and offline license information bundled with the app.
 ///
 /// The manual check shows its result in a dialog, with a download action only
@@ -344,7 +388,7 @@ class _AuthorCreditsPageState extends State<AuthorCreditsPage> {
                   for (final asset in AuthorCreditsPage.licenseAssets)
                     SettingTile(
                       icon: Icons.article_outlined,
-                      title: asset.split('/').last,
+                      title: licenseTitle(asset),
                       trailing: const Icon(Icons.chevron_right_rounded),
                       onTap: () => _openLicense(asset),
                     ),
@@ -444,8 +488,9 @@ class LicenseTextPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final insets = MediaQuery.paddingOf(context);
     return Scaffold(
-      appBar: AppBar(title: Text(asset.split('/').last)),
+      appBar: AppBar(title: Text(licenseTitle(asset))),
       body: FutureBuilder<String>(
         future: rootBundle.loadString(asset),
         builder: (context, snapshot) {
@@ -456,20 +501,39 @@ class LicenseTextPage extends StatelessWidget {
           if (text == null) {
             return const Center(child: ExpressiveLoadingIndicator());
           }
+          final body = reflowsLicenseText(asset) ? reflowLicenseText(text) : text;
           return SelectionArea(
-            child: Scrollbar(
-              child: SingleChildScrollView(
-                padding: EdgeInsets.fromLTRB(
-                  18,
-                  8,
-                  18,
-                  24 + MediaQuery.paddingOf(context).bottom,
-                ),
-                child: Text(
-                  text,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    height: 1.55,
-                    fontFamily: 'monospace',
+            // The scrollbar belongs to the screen edge: Material insets the
+            // thumb by MediaQuery.padding, which on a wide screen (side
+            // navigation bar, cutout) would pull it away from that edge, so
+            // the text takes those insets instead.
+            child: MediaQuery.removePadding(
+              context: context,
+              removeLeft: true,
+              removeRight: true,
+              removeTop: true,
+              removeBottom: true,
+              child: Scrollbar(
+                child: SizedBox(
+                  // A single-child scroll view shrinks to its child's width,
+                  // and license text is only as wide as its longest line: on
+                  // a wide screen that would leave the scrollbar short of the
+                  // screen edge. Filling the width keeps it on the edge.
+                  width: double.infinity,
+                  child: SingleChildScrollView(
+                    padding: EdgeInsets.fromLTRB(
+                      18 + insets.left,
+                      8,
+                      18 + insets.right,
+                      24 + insets.bottom,
+                    ),
+                    child: Text(
+                      body,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        height: 1.55,
+                        fontFamily: 'monospace',
+                      ),
+                    ),
                   ),
                 ),
               ),

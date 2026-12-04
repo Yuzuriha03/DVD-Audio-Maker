@@ -187,7 +187,9 @@ class _NavItem extends StatelessWidget {
 /// * Press: the shape squares off and the button squishes slightly on a fast
 ///   spatial spring, then springs back.
 /// * Extend/collapse: the label stretches open or closed on a spatial spring.
-/// * Show/hide: scales in and out on a spring.
+/// * Show/hide: scales and slides in on a spatial spring; leaving takes the
+///   slow spatial spring so the button travels out over many frames instead of
+///   blinking away.
 class ExpressiveFab extends StatefulWidget {
   const ExpressiveFab({
     super.key,
@@ -214,6 +216,9 @@ class ExpressiveFab extends StatefulWidget {
 }
 
 class _ExpressiveFabState extends State<ExpressiveFab> {
+  /// How far the button travels down while it leaves or enters.
+  static const double _travel = 24;
+
   bool _pressed = false;
 
   @override
@@ -286,13 +291,24 @@ class _ExpressiveFabState extends State<ExpressiveFab> {
         ignoring: !widget.visible,
         child: SpringValue(
           value: widget.visible ? 1 : 0,
+          // A fast effects spring drops most of the fade in the first few
+          // frames, which reads as the button blinking out; the slow spatial
+          // spring spreads the exit over the frames the slide needs.
           spring: widget.visible
               ? SpringCurve.defaultSpatial
-              : SpringCurve.fastEffects,
-          builder: (context, shown, child) => Transform.scale(
-            scale: reduced ? (widget.visible ? 1 : 0) : shown.clamp(0.0, 1.2),
-            child: Opacity(opacity: shown.clamp(0.0, 1.0), child: child),
-          ),
+              : SpringCurve.slowSpatial,
+          builder: (context, shown, child) {
+            final gone = 1 - shown.clamp(0.0, 1.0);
+            return Transform.translate(
+              offset: reduced ? Offset.zero : Offset(0, _travel * gone),
+              child: Transform.scale(
+                scale: reduced
+                    ? (widget.visible ? 1 : 0)
+                    : shown.clamp(0.0, 1.2),
+                child: Opacity(opacity: shown.clamp(0.0, 1.0), child: child),
+              ),
+            );
+          },
           child: SpringValue(
             value: _pressed ? 0.94 : 1,
             spring: SpringCurve.fastSpatial,
