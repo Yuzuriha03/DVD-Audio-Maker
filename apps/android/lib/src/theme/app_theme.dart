@@ -44,9 +44,13 @@ class AppTheme {
     return base.copyWith(
       textTheme: text,
       scaffoldBackgroundColor: scheme.surface,
-      pageTransitionsTheme: const PageTransitionsTheme(
+      pageTransitionsTheme: PageTransitionsTheme(
         builders: <TargetPlatform, PageTransitionsBuilder>{
-          TargetPlatform.android: PredictiveBackPageTransitionsBuilder(),
+          TargetPlatform.android: PredictiveBackPageTransitionsBuilder(
+            // Pages sit on the container tone. Painting the same tone between
+            // them keeps the hand-off from flashing the darker surface tone.
+            fallbackColor: scheme.surfaceContainer,
+          ),
         },
       ),
       appBarTheme: AppBarTheme(
@@ -294,6 +298,12 @@ class SpringCurve extends Curve {
   /// Default effects spring (no overshoot) for color and opacity.
   static final SpringCurve defaultEffects = SpringCurve(
     Springs.expressiveDefaultEffects,
+  );
+
+  /// Slow effects spring (no overshoot) for large fades that must stay
+  /// readable, such as a surface leaving the screen.
+  static final SpringCurve slowEffects = SpringCurve(
+    Springs.expressiveSlowEffects,
   );
 
   /// Natural length of the spring: the time until it settles.

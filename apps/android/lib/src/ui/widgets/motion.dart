@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/scheduler.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../theme/app_theme.dart';
@@ -174,4 +175,308 @@ class _StaggeredEntranceState extends State<StaggeredEntrance>
       ],
     );
   }
+}
+
+/// Material 3 Expressive "fade through" switcher for top-level pages, such as
+/// the destinations of a navigation bar or rail.
+///
+/// The outgoing page fades out on a fast effects spring and the incoming page
+/// fades in on a default effects spring, so the previous page leaves as a
+/// continuous fade instead of popping out.
+///
+/// The incoming page starts while the outgoing one is almost gone. Waiting for
+/// the outgoing page to turn fully transparent leaves the screen empty for a
+/// few frames, which reads as a flicker; the short overlap keeps something on
+/// screen the whole way through.
+///
+/// Each spring drives its own half of the transition. Remapping a spring that
+/// already spans the whole timeline with an [Interval] compresses the exit
+/// into the last few frames, which reads as the previous page popping out.
+///
+/// The incoming page is mounted only when it starts to appear, so its own
+/// entrance ([StaggeredEntrance]) is played in full. With reduced motion both
+/// halves are skipped and pages swap instantly.
+class FadeThroughSwitcher extends StatefulWidget {
+  const FadeThroughSwitcher({
+    super.key,
+    required this.child,
+    this.exitSpring,
+    this.enterSpring,
+    this.enterStretch = 1.6,
+  });
+
+  final Widget child;
+
+  /// Spring that fades the outgoing page out. Defaults to the fast effects
+  /// spring, as the fade-through transition leaves quickly.
+  final SpringCurve? exitSpring;
+
+  /// Spring that fades the incoming page in. Defaults to the default effects
+  /// spring.
+  final SpringCurve? enterSpring;
+
+  /// How much longer than its natural length the entrance spring runs, so the
+  /// page settles softly while its groups cascade in.
+  final double enterStretch;
+
+  @override
+  State<FadeThroughSwitcher> createState() => _FadeThroughSwitcherState();
+}
+
+class _FadeThroughSwitcherState extends State<FadeThroughSwitcher>
+    with TickerProviderStateMixin {
+  /// Opacity below which a fading page counts as gone and the next page may
+  /// start to appear.
+  ///
+  /// The two pages overlap only while the outgoing one is below this value, so
+  /// the hand-off never shows an empty screen.
+  static const double _goneOpacity = 0.6;
+
+  _PageEntry? _current;
+  final List<_PageEntry> _outgoing = <_PageEntry>[];
+
+  /// Pages that left the tree and wait for their controllers to be disposed.
+  final List<_PageEntry> _spent = <_PageEntry>[];
+  Widget? _pending;
+  int _entryNumber = 0;
+  bool _reducedMotion = false;
+  bool _updateScheduled = false;
+
+  @override
+  void initState() {
+    super.initState();
+    // The first page is shown as is; its groups play their own entrance.
+    _current = _newEntry(widget.child, animate: false);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _reducedMotion = reduceMotion(context);
+  }
+
+  @override
+  void didUpdateWidget(covariant FadeThroughSwitcher oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final current = _current;
+    if (current != null && Widget.canUpdate(widget.child, current.child)) {
+      current.child = widget.child;
+      return;
+    }
+    final pending = _pending;
+    if (pending != null && Widget.canUpdate(widget.child, pending)) {
+      _pending = widget.child;
+      return;
+    }
+    if (current != null) {
+      // Freeze a half-finished entrance so the page fades out from where it
+      // currently is instead of jumping.
+      current.enter.stop();
+      _current = null;
+      _outgoing.add(current);
+      _startExit(current);
+    }
+    _pending = widget.child;
+    // A zero-length exit (reduced motion) completes synchronously, so settle
+    // right away instead of leaving a blank frame behind.
+    _settle();
+    _scheduleUpdate();
+  }
+
+  @override
+  void dispose() {
+    _current?.dispose();
+    for (final entry in <_PageEntry>[..._outgoing, ..._spent]) {
+      entry.dispose();
+    }
+    super.dispose();
+  }
+
+  SpringCurve get _exitSpring => widget.exitSpring ?? SpringCurve.fastEffects;
+
+  SpringCurve get _enterSpring =>
+      widget.enterSpring ?? SpringCurve.defaultEffects;
+
+  Duration _exitDuration(SpringCurve spring) =>
+      _reducedMotion ? Duration.zero : spring.duration;
+
+  Duration _enterDuration(SpringCurve spring) => _reducedMotion
+      ? Duration.zero
+      : spring.duration * widget.enterStretch;
+
+  _PageEntry _newEntry(Widget child, {required bool animate}) {
+    final exitSpring = _exitSpring;
+    final enterSpring = _enterSpring;
+    final enter = AnimationController(
+      vsync: this,
+      duration: _enterDuration(enterSpring),
+    );
+    final exit = AnimationController(
+      vsync: this,
+      duration: _exitDuration(exitSpring),
+    );
+    final entry = _PageEntry(
+      key: ValueKey<int>(_entryNumber++),
+      child: child,
+      enter: enter,
+      exit: exit,
+      enterCurve: _StretchedCurve(enterSpring, widget.enterStretch),
+      exitSpring: exitSpring,
+    );
+    exit.addListener(_onExitProgress);
+    if (animate) {
+      enter.forward();
+    } else {
+      enter.value = 1;
+    }
+    return entry;
+  }
+
+  void _startExit(_PageEntry entry) {
+    entry.exit.duration = _exitDuration(entry.exitSpring);
+    entry.exit.forward();
+  }
+
+  double _opacityOf(_PageEntry entry) {
+    final exiting = entry.exitCurve.transform(entry.exit.value);
+    return (entry.enterCurve.transform(entry.enter.value) * (1 - exiting))
+        .clamp(0.0, 1.0);
+  }
+
+  bool _isGone(_PageEntry entry) =>
+      entry.exit.isCompleted || _opacityOf(entry) <= _goneOpacity;
+
+  /// Fading pages report their progress here. A page that finishes while the
+  /// tree is being built (a zero-length animation completes synchronously)
+  /// waits for the end of the frame; anything else settles in the same frame.
+  void _onExitProgress() {
+    if (!_hasWork) {
+      return;
+    }
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      _scheduleUpdate();
+      return;
+    }
+    setState(_settle);
+  }
+
+  /// Whether a page finished fading out or the pending page can be mounted.
+  bool get _hasWork {
+    if (_outgoing.any((entry) => entry.exit.isCompleted)) {
+      return true;
+    }
+    return _pending != null && _outgoing.every(_isGone);
+  }
+
+  /// Animation callbacks can fire while the tree is being built, so the state
+  /// changes they cause wait for the end of the frame.
+  void _scheduleUpdate() {
+    if (_updateScheduled) {
+      return;
+    }
+    _updateScheduled = true;
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      _updateScheduled = false;
+      if (mounted) {
+        setState(_settle);
+      }
+    });
+  }
+
+  /// Drops the pages that finished fading out and mounts the pending page once
+  /// every fading page is visually gone.
+  void _settle() {
+    final finished = _outgoing
+        .where((entry) => entry.exit.isCompleted)
+        .toList(growable: false);
+    if (finished.isNotEmpty) {
+      _outgoing.removeWhere((entry) => entry.exit.isCompleted);
+      _spent.addAll(finished);
+      // Dispose once the rebuild has taken these pages out of the tree.
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        for (final entry in _spent) {
+          entry.dispose();
+        }
+        _spent.clear();
+      });
+    }
+    final pending = _pending;
+    if (pending != null && _outgoing.every(_isGone)) {
+      _pending = null;
+      _current = _newEntry(pending, animate: true);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final current = _current;
+    return Stack(
+      alignment: Alignment.center,
+      children: <Widget>[
+        for (final entry in _outgoing) _buildEntry(entry, ignoring: true),
+        if (current != null) _buildEntry(current),
+      ],
+    );
+  }
+
+  Widget _buildEntry(_PageEntry entry, {bool ignoring = false}) {
+    final page = AnimatedBuilder(
+      animation: entry.animation,
+      builder: (context, child) =>
+          Opacity(opacity: _opacityOf(entry), child: child),
+      child: entry.child,
+    );
+    // The wrapper keeps the same shape for a page's whole life: swapping in a
+    // different widget when it starts to leave would rebuild the page's
+    // subtree and replay its entrance, so the outgoing content would jump.
+    return KeyedSubtree(
+      key: entry.key,
+      child: IgnorePointer(ignoring: ignoring, child: page),
+    );
+  }
+}
+
+class _PageEntry {
+  _PageEntry({
+    required this.key,
+    required this.child,
+    required this.enter,
+    required this.exit,
+    required this.enterCurve,
+    required this.exitSpring,
+  }) : animation = Listenable.merge(<Listenable>[enter, exit]),
+       exitCurve = exitSpring;
+
+  final ValueKey<int> key;
+  Widget child;
+  final AnimationController enter;
+  final AnimationController exit;
+  final Curve enterCurve;
+  final SpringCurve exitSpring;
+  final Listenable animation;
+  final Curve exitCurve;
+  bool _disposed = false;
+
+  void dispose() {
+    if (_disposed) {
+      return;
+    }
+    _disposed = true;
+    enter.dispose();
+    exit.dispose();
+  }
+}
+
+/// Plays [curve] over [stretch] times its natural length, so a spring that
+/// settles early in the timeline keeps its own shape.
+class _StretchedCurve extends Curve {
+  const _StretchedCurve(this.curve, this.stretch);
+
+  final Curve curve;
+  final double stretch;
+
+  @override
+  double transformInternal(double t) =>
+      curve.transform((t * stretch).clamp(0.0, 1.0));
 }

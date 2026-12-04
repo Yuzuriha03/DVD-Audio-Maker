@@ -1,6 +1,5 @@
 import 'dart:math' as math;
 
-import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -51,6 +50,15 @@ class _HomeScreenState extends State<HomeScreen> {
   /// Phones: the floating build button hides while scrolling down so it
   /// never covers a control, and returns on scroll up or at either end.
   bool _fabShown = true;
+
+  /// Travel the page has to build up in a direction before the button
+  /// reacts: leaving takes a real scroll, coming back needs less, so a shaky
+  /// finger neither flickers the button nor keeps it away for long.
+  static const double _fabHideTravel = 24;
+  static const double _fabShowTravel = 8;
+  double _fabDownTravel = 0;
+  double _fabUpTravel = 0;
+
   TaskPhase _lastPhase = TaskPhase.idle;
 
   AppController get _controller => widget.controller;
@@ -167,19 +175,8 @@ class _HomeScreenState extends State<HomeScreen> {
     // Room below the content so the floating button never covers the last
     // control on phones.
     final bottom = compact ? 104.0 : 32.0;
-    final scroll = NotificationListener<UserScrollNotification>(
-      onNotification: (notification) {
-        if (notification.depth != 0 ||
-            notification.metrics.axis != Axis.vertical ||
-            notification.direction == ScrollDirection.idle) {
-          return false;
-        }
-        final show = notification.direction == ScrollDirection.forward;
-        if (show != _fabShown) {
-          setState(() => _fabShown = show);
-        }
-        return false;
-      },
+    final scroll = NotificationListener<ScrollUpdateNotification>(
+      onNotification: _trackFabVisibility,
       child: NotificationListener<ScrollEndNotification>(
         onNotification: (notification) {
           _revealFabAtEdges(notification);
@@ -209,21 +206,10 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
       ),
     );
-    // Expressive tab change: the old page fades out quickly on an effects
-    // spring while the new page fades in and its groups cascade up on spatial
+    // Expressive tab change: the old page fades out on a fast effects spring
+    // and the new page fades in with its groups cascading up on spatial
     // springs (see StaggeredEntrance in PageColumn).
-    return AnimatedSwitcher(
-      duration: springDuration(context, SpringCurve.defaultEffects) * 1.6,
-      reverseDuration: springDuration(context, SpringCurve.fastEffects),
-      switchInCurve: SpringCurve.defaultEffects,
-      switchOutCurve: SpringCurve.fastEffects,
-      // Fade-through: opacity only rises over the last 65% of the animation,
-      // so the outgoing page (running it in reverse) is gone before the
-      // incoming one becomes visible. No ghosting of two pages.
-      transitionBuilder: (child, animation) => FadeTransition(
-        opacity: animation.drive(CurveTween(curve: const Interval(0.35, 1))),
-        child: child,
-      ),
+    return FadeThroughSwitcher(
       child: KeyedSubtree(key: ValueKey<int>(_index), child: scroll),
     );
   }
@@ -239,8 +225,62 @@ class _HomeScreenState extends State<HomeScreen> {
         metrics.pixels <= metrics.minScrollExtent + 1 ||
         metrics.pixels >= metrics.maxScrollExtent - 1;
     if (atEdge) {
-      setState(() => _fabShown = true);
+      _fabDownTravel = 0;
+      _fabUpTravel = 0;
+      _showFab();
     }
+  }
+
+  /// Hides the floating button while the page travels down and brings it back
+  /// as soon as the page comes up again.
+  ///
+  /// Both directions need some travel before they act, so a nudge or a shaky
+  /// finger does not flicker the button, and stretching past either end of the
+  /// page reports movement without scrolling, so it is ignored.
+  bool _trackFabVisibility(ScrollUpdateNotification notification) {
+    final metrics = notification.metrics;
+    if (notification.depth != 0 || metrics.axis != Axis.vertical) {
+      return false;
+    }
+    // Positive deltas move the page down, negative ones bring it back up.
+    final delta = notification.scrollDelta;
+    if (delta == null || delta == 0) {
+      return false;
+    }
+    // Nothing can slide under the button while the page does not scroll.
+    if (metrics.maxScrollExtent - metrics.minScrollExtent <= 1) {
+      _showFab();
+      return false;
+    }
+    if (delta > 0) {
+      if (metrics.pixels >= metrics.maxScrollExtent - 0.5) {
+        return false;
+      }
+      _fabUpTravel = 0;
+      _fabDownTravel += delta;
+      if (_fabShown && _fabDownTravel >= _fabHideTravel) {
+        _fabDownTravel = 0;
+        setState(() => _fabShown = false);
+      }
+      return false;
+    }
+    if (metrics.pixels <= metrics.minScrollExtent + 0.5) {
+      return false;
+    }
+    _fabDownTravel = 0;
+    _fabUpTravel -= delta;
+    if (!_fabShown && _fabUpTravel >= _fabShowTravel) {
+      _fabUpTravel = 0;
+      _showFab();
+    }
+    return false;
+  }
+
+  void _showFab() {
+    if (_fabShown) {
+      return;
+    }
+    setState(() => _fabShown = true);
   }
 
   /// Lets a partly collapsed header settle fully open or fully collapsed
@@ -289,6 +329,8 @@ class _HomeScreenState extends State<HomeScreen> {
     setState(() {
       _index = index;
       _fabShown = true;
+      _fabDownTravel = 0;
+      _fabUpTravel = 0;
     });
   }
 
@@ -454,6 +496,10 @@ class _HomeScreenState extends State<HomeScreen> {
   void _openSettings() {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
+        // The page's own entrance cascade has to play during the transition:
+        // a snapshot would freeze it at its first frame and pop the content in
+        // when the transition ends.
+        allowSnapshotting: false,
         builder: (routeContext) => SettingsPage(
           controller: _controller,
           onOpenProfile: _openProfile,
@@ -461,6 +507,7 @@ class _HomeScreenState extends State<HomeScreen> {
           onDiscardAndCleanup: _discardProgressAndCleanup,
           onOpenAbout: () => Navigator.of(routeContext).push(
             MaterialPageRoute<void>(
+              allowSnapshotting: false,
               builder: (context) => AuthorCreditsPage(
                 strings: _controller.strings,
                 updateService: widget.updateService,
