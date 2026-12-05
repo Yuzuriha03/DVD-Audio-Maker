@@ -8,12 +8,26 @@ import '../widgets/expressive.dart';
 import '../widgets/motion.dart';
 
 /// MLP / LPCM / import mode and the output format.
-class AudioSection extends StatelessWidget {
+class AudioSection extends StatefulWidget {
   const AudioSection({super.key, required this.controller});
 
   final AppController controller;
 
+  @override
+  State<AudioSection> createState() => _AudioSectionState();
+}
+
+class _AudioSectionState extends State<AudioSection> {
+  late bool _lastFormatLpcm;
+
+  @override
+  void initState() {
+    super.initState();
+    _lastFormatLpcm = widget.controller.settings.audioMode == 'lpcm';
+  }
+
   Future<void> _pickDirectory(BuildContext context, String current) async {
+    final controller = widget.controller;
     try {
       final DirectorySelection? picked = await controller.pickDirectory(
         current,
@@ -40,10 +54,15 @@ class AudioSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final controller = widget.controller;
     final strings = controller.strings;
     final settings = controller.settings;
     final imported = settings.audioMode == 'external';
     final lpcm = settings.audioMode == 'lpcm';
+    if (!imported) {
+      _lastFormatLpcm = lpcm;
+    }
+    final useLpcmBits = imported ? _lastFormatLpcm : lpcm;
     final modes = withCurrent(settings.audioModes, settings.audioMode);
 
     (String, String, IconData, RoundedPolygon) describe(String mode) {
@@ -72,8 +91,8 @@ class AudioSection extends StatelessWidget {
       };
     }
 
-    final bitValues = lpcm ? settings.lpcmBits : settings.mlpBits;
-    final bitLabels = lpcm
+    final bitValues = useLpcmBits ? settings.lpcmBits : settings.mlpBits;
+    final bitLabels = useLpcmBits
         ? settings.lpcmBitDepthLabels
         : settings.bitDepthLabels;
     final rates = withCurrent(settings.sampleRates, settings.sampleRate);
@@ -83,6 +102,8 @@ class AudioSection extends StatelessWidget {
           ? ''
           : settings.sampleRate,
     );
+    final showDither = !imported && settings.bits == '16';
+    final scheme = Theme.of(context).colorScheme;
 
     return PageColumn(
       children: <Widget>[
@@ -136,86 +157,130 @@ class AudioSection extends StatelessWidget {
           },
         ),
         const SizedBox(height: 12),
-        AnimatedSwitcher(
-          duration: springDuration(context, SpringCurve.defaultSpatial),
-          switchInCurve: SpringCurve.defaultEffects,
-          child: imported
-              ? Column(
-                  key: const ValueKey('external'),
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            AnimatedSize(
+              duration: springDuration(context, SpringCurve.defaultEffects),
+              curve: SpringCurve.defaultEffects,
+              alignment: Alignment.topCenter,
+              child: AnimatedSwitcher(
+                duration: springDuration(context, SpringCurve.defaultEffects),
+                switchInCurve: SpringCurve.defaultEffects,
+                switchOutCurve: SpringCurve.fastEffects,
+                layoutBuilder: (currentChild, previousChildren) => Stack(
+                  alignment: Alignment.topCenter,
                   children: <Widget>[
-                    NoteCard(text: strings.externalDirHelp),
-                    const SizedBox(height: 12),
-                    SettingsGroup(
-                      children: <Widget>[
-                        PathTile(
-                          key: const ValueKey('external-folder'),
-                          title: strings.externalDir,
-                          value: settings.externalDir,
-                          icon: Icons.folder_special_outlined,
-                          chooseLabel: strings.choose,
-                          emptyLabel: strings.notSelected,
-                          browseTooltip: strings.browse,
-                          required: true,
-                          onBrowse: () =>
-                              _pickDirectory(context, settings.externalDir),
-                        ),
-                      ],
+                    ...previousChildren,
+                    ?currentChild,
+                  ],
+                ),
+                child: SizedBox(
+                  key: ValueKey<String>(
+                    imported ? 'external' : (lpcm ? 'lpcm' : 'mlp'),
+                  ),
+                  width: double.infinity,
+                  child: NoteCard(
+                    text: imported
+                        ? strings.externalDirHelp
+                        : (lpcm ? strings.lpcmNote : strings.mlpNote),
+                  ),
+                ),
+              ),
+            ),
+            AnimatedReveal(
+              visible: imported,
+              child: Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: SettingsGroup(
+                  children: <Widget>[
+                    PathTile(
+                      key: const ValueKey('external-folder'),
+                      title: strings.externalDir,
+                      value: settings.externalDir,
+                      icon: Icons.folder_special_outlined,
+                      chooseLabel: strings.choose,
+                      emptyLabel: strings.notSelected,
+                      browseTooltip: strings.browse,
+                      required: true,
+                      onBrowse: () =>
+                          _pickDirectory(context, settings.externalDir),
                     ),
                   ],
-                )
-              : NoteCard(
-                  key: ValueKey<bool>(lpcm),
-                  text: lpcm ? strings.lpcmNote : strings.mlpNote,
                 ),
+              ),
+            ),
+          ],
         ),
         groupGap,
-        SettingsGroup(
-          title: strings.sectionFormat,
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
-            SettingTile(
-              icon: Icons.speed_rounded,
-              title: strings.sampleRate,
-              enabled: !imported,
-              below: ConnectedButtonGroup<String>(
-                key: const ValueKey('sample-rate-group'),
-                values: rates,
-                labels: rateLabels,
-                selected: settings.sampleRate,
-                minSegmentWidth: 84,
-                onSelected: imported
-                    ? null
-                    : (value) =>
-                          controller.update(() => settings.sampleRate = value),
+            SettingsGroup(
+              title: strings.sectionFormat,
+              bottomConnected: showDither,
+              children: <Widget>[
+                SettingTile(
+                  icon: Icons.speed_rounded,
+                  title: strings.sampleRate,
+                  enabled: !imported,
+                  below: ConnectedButtonGroup<String>(
+                    key: const ValueKey('sample-rate-group'),
+                    values: rates,
+                    labels: rateLabels,
+                    selected: settings.sampleRate,
+                    minSegmentWidth: 84,
+                    onSelected: imported
+                        ? null
+                        : (value) =>
+                              controller.update(() => settings.sampleRate = value),
+                  ),
+                ),
+                SettingTile(
+                  icon: Icons.stacked_bar_chart_rounded,
+                  title: strings.bits,
+                  enabled: !imported,
+                  // Only the shared allowed set is offered. An out-of-set value
+                  // (e.g. 20-bit LPCM from an imported profile) stays in settings
+                  // for the Rust invalid_bits rejection instead of being silently
+                  // rewritten.
+                  below: ConnectedButtonGroup<String>(
+                    key: const ValueKey('bits-group'),
+                    values: bitValues,
+                    labels: bitLabels,
+                    selected: settings.bits,
+                    onSelected: imported
+                        ? null
+                        : (value) =>
+                              controller.update(() => settings.bits = value),
+                  ),
+                ),
+              ],
+            ),
+            AnimatedReveal(
+              visible: showDither,
+              child: Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Material(
+                  color: groupItemColor(scheme),
+                  shape: const RoundedRectangleBorder(
+                    borderRadius: BorderRadius.vertical(
+                      top: Radius.circular(SettingsGroup.innerRadius),
+                      bottom: Radius.circular(SettingsGroup.outerRadius),
+                    ),
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: SwitchTile(
+                    icon: Icons.blur_on_rounded,
+                    title: strings.dither16,
+                    subtitle: strings.ditherHint,
+                    value: settings.dither16,
+                    onChanged: (value) =>
+                        controller.update(() => settings.dither16 = value),
+                  ),
+                ),
               ),
             ),
-            SettingTile(
-              icon: Icons.stacked_bar_chart_rounded,
-              title: strings.bits,
-              enabled: !imported,
-              // Only the shared allowed set is offered. An out-of-set value
-              // (e.g. 20-bit LPCM from an imported profile) stays in settings
-              // for the Rust invalid_bits rejection instead of being silently
-              // rewritten.
-              below: ConnectedButtonGroup<String>(
-                key: const ValueKey('bits-group'),
-                values: bitValues,
-                labels: bitLabels,
-                selected: settings.bits,
-                onSelected: imported
-                    ? null
-                    : (value) => controller.update(() => settings.bits = value),
-              ),
-            ),
-            if (!imported && settings.bits == '16')
-              SwitchTile(
-                icon: Icons.blur_on_rounded,
-                title: strings.dither16,
-                subtitle: strings.ditherHint,
-                value: settings.dither16,
-                onChanged: (value) =>
-                    controller.update(() => settings.dither16 = value),
-              ),
           ],
         ),
       ],

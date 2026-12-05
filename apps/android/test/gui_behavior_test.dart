@@ -185,6 +185,168 @@ void main() {
       expect(option('24 bit'), findsOneWidget);
     },
   );
+
+  testWidgets('LPCM and MLP transitions animate bit-depth options smoothly', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(500, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final controller = await _controller();
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AnimatedBuilder(
+          animation: controller,
+          builder: (context, _) => Scaffold(
+            body: SingleChildScrollView(
+              child: AudioSection(controller: controller),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final bits = find.byKey(const ValueKey('bits-group'));
+    final seg16 = find.descendant(
+      of: bits,
+      matching: find.byKey(const ValueKey<String>('16')),
+    );
+    final seg20 = find.descendant(
+      of: bits,
+      matching: find.byKey(const ValueKey<String>('20')),
+    );
+    final seg24 = find.descendant(
+      of: bits,
+      matching: find.byKey(const ValueKey<String>('24')),
+    );
+
+    final start16 = tester.getRect(seg16).width;
+    final start20 = tester.getRect(seg20).width;
+
+    await tester.tap(find.byKey(const ValueKey('mode-lpcm')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+
+    expect(tester.takeException(), isNull);
+    final clip20Out = find
+        .ancestor(of: seg20, matching: find.byType(ClipRect))
+        .first;
+    final mid20OutWidth = tester.getRect(clip20Out).width;
+    expect(mid20OutWidth, greaterThan(0));
+    expect(mid20OutWidth, lessThan(start20));
+    expect(tester.getRect(seg16).width, greaterThan(start16));
+
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(of: bits, matching: find.text('20 bit')),
+      findsNothing,
+    );
+    final final16 = tester.getRect(seg16).width;
+    final final24 = tester.getRect(seg24).width;
+    expect(final16, greaterThan(start16));
+    expect((final16 - final24).abs(), lessThan(1.5));
+
+    await tester.tap(find.byKey(const ValueKey('mode-mlp-batch')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+
+    expect(tester.takeException(), isNull);
+    final clip20In = find
+        .ancestor(of: seg20, matching: find.byType(ClipRect))
+        .first;
+    final mid20InWidth = tester.getRect(clip20In).width;
+    expect(mid20InWidth, greaterThan(0));
+    expect(mid20InWidth, lessThan(start20));
+    expect(tester.getRect(seg16).width, lessThan(final16));
+
+    await tester.pumpAndSettle();
+    expect(seg20, findsOneWidget);
+    expect((tester.getRect(seg20).width - start20).abs(), lessThan(1.5));
+  });
+
+  testWidgets(
+    'switching between LPCM/MLP and Import MLP animates format and note smoothly',
+    (tester) async {
+      tester.view.physicalSize = const Size(500, 1000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final controller = await _controller();
+      addTearDown(controller.dispose);
+      controller.settings.audioMode = 'lpcm';
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AnimatedBuilder(
+            animation: controller,
+            builder: (context, _) => Scaffold(
+              body: SingleChildScrollView(
+                child: AudioSection(controller: controller),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final strings = controller.strings;
+      final noteCard = find.byType(NoteCard);
+      final sectionFormat = find.text(strings.sectionFormat);
+      final bits = find.byKey(const ValueKey('bits-group'));
+
+      final noteTopBefore = tester.getTopLeft(noteCard.first).dy;
+      final formatTopBefore = tester.getTopLeft(sectionFormat).dy;
+
+      await tester.tap(find.byKey(const ValueKey('mode-external')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 80));
+
+      expect(tester.takeException(), isNull);
+      expect(
+        (tester.getTopLeft(noteCard.first).dy - noteTopBefore).abs(),
+        lessThan(2.0),
+      );
+      final formatTopEnterMid = tester.getTopLeft(sectionFormat).dy;
+      expect(formatTopEnterMid, greaterThan(formatTopBefore));
+
+      await tester.pumpAndSettle();
+      final formatTopExternal = tester.getTopLeft(sectionFormat).dy;
+      expect(formatTopExternal, greaterThan(formatTopEnterMid));
+      expect(
+        find.descendant(of: bits, matching: find.text('20 bit')),
+        findsNothing,
+      );
+      expect(
+        find.descendant(of: bits, matching: find.text('16 bit')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: bits, matching: find.text('24 bit')),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byKey(const ValueKey('mode-lpcm')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 80));
+
+      expect(tester.takeException(), isNull);
+      expect(
+        (tester.getTopLeft(noteCard.first).dy - noteTopBefore).abs(),
+        lessThan(2.0),
+      );
+      final formatTopExitMid = tester.getTopLeft(sectionFormat).dy;
+      expect(formatTopExitMid, lessThan(formatTopExternal));
+      expect(formatTopExitMid, greaterThan(formatTopBefore));
+
+      await tester.pumpAndSettle();
+      expect(
+        (tester.getTopLeft(sectionFormat).dy - formatTopBefore).abs(),
+        lessThan(1.5),
+      );
+    },
+  );
   testWidgets('directory field taps open the Android system picker', (
     tester,
   ) async {
@@ -1088,5 +1250,11 @@ offer you this license, and
       'released under section 7. This requirement modifies section 4.\n\n'
       'offer you this license, and (2) keep all notices intact.',
     );
+  });
+
+  test('MLP mode label omits batch suffix in all languages', () {
+    for (final code in <String>['en', 'zh-CN', 'zh-TW', 'ja', 'ko']) {
+      expect(AppStrings.forCode(code).modeMlp, 'MLP');
+    }
   });
 }
