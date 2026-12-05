@@ -172,19 +172,13 @@ pub(crate) fn run(profile: Option<PathBuf>, language: Option<&str>) -> Result<()
     });
     start_update_check(&state, &window, false);
     window.show().map_err(|error| error.to_string())?;
-    Timer::single_shot(Duration::from_millis(200), {
-        let window = window.as_weak();
-        move || {
-            if let Some(window) = window.upgrade() {
-                let dark = window.get_dark();
-                let enabled = native::apply_system_backdrop(
-                    window.window(),
-                    dark,
-                    native::SystemBackdrop::Mica,
-                );
-                window.set_mica_enabled(enabled);
-            }
-        }
+    schedule_native_window_setup(window.as_weak(), 0, |window| {
+        let enabled = native::apply_system_backdrop(
+            window.window(),
+            window.get_dark(),
+            native::SystemBackdrop::Mica,
+        );
+        window.set_mica_enabled(enabled);
     });
     slint::run_event_loop().map_err(|error| error.to_string())?;
     drop(timer);
@@ -546,18 +540,41 @@ fn open_license_window(state: &SharedState, main: &AppWindow) {
         return;
     }
     state.borrow_mut().license_window = Some(window.as_weak());
-    Timer::single_shot(Duration::from_millis(200), {
-        let window = window.as_weak();
-        move || {
-            if let Some(window) = window.upgrade() {
-                let enabled = native::apply_system_backdrop(
-                    window.window(),
-                    window.get_dark(),
-                    native::SystemBackdrop::Acrylic,
-                );
-                window.set_acrylic_enabled(enabled);
+    schedule_native_window_setup(window.as_weak(), 0, |window| {
+        let enabled = native::apply_system_backdrop(
+            window.window(),
+            window.get_dark(),
+            native::SystemBackdrop::Acrylic,
+        );
+        window.set_acrylic_enabled(enabled);
+    });
+}
+
+fn schedule_native_window_setup<T: ComponentHandle + 'static>(
+    window: Weak<T>,
+    attempt: u8,
+    apply_backdrop: impl Fn(&T) + 'static,
+) {
+    Timer::single_shot(Duration::from_millis(16), move || {
+        let Some(strong) = window.upgrade() else {
+            return;
+        };
+        if !native::has_window_hwnd(strong.window()) {
+            if attempt < 30 {
+                schedule_native_window_setup(window, attempt + 1, apply_backdrop);
             }
+            return;
         }
+        apply_backdrop(&strong);
+        let weak = strong.as_weak();
+        let _ = native::install_smooth_resize(
+            strong.window(),
+            Box::new(move || {
+                slint::platform::update_timers_and_animations();
+                weak.upgrade()
+                    .is_some_and(|handle| handle.window().has_active_animations())
+            }),
+        );
     });
 }
 
