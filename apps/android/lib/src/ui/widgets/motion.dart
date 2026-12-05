@@ -29,7 +29,7 @@ class SpringBounce extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (reduceMotion(context)) {
+    if (reduceMotion(context) || from == 1.0) {
       return child;
     }
     return TweenAnimationBuilder<double>(
@@ -437,6 +437,215 @@ class _FadeThroughSwitcherState extends State<FadeThroughSwitcher>
   }
 }
 
+/// Clamped effects opacity paired with spatial scale-in / effects scale-out
+/// for compact indicator icons inside list tiles and cards.
+class FadeScaleSwitch extends StatelessWidget {
+  const FadeScaleSwitch({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedSwitcher(
+      duration: springDuration(context, SpringCurve.fastSpatial),
+      switchInCurve: Curves.linear,
+      reverseDuration: springDuration(context, SpringCurve.fastEffects),
+      switchOutCurve: Curves.linear,
+      transitionBuilder: (child, animation) {
+        final scaleCurve = animation.status == AnimationStatus.reverse
+            ? SpringCurve.fastEffects
+            : SpringCurve.fastSpatial;
+        return FadeTransition(
+          opacity: animation.drive(CurveTween(curve: SpringCurve.fastEffects)),
+          child: ScaleTransition(
+            scale: animation.drive(
+              Tween<double>(
+                begin: 0.72,
+                end: 1.0,
+              ).chain(CurveTween(curve: scaleCurve)),
+            ),
+            child: child,
+          ),
+        );
+      },
+      child: child,
+    );
+  }
+}
+
+/// Sequential Material 3 Expressive fade-through swap for changing content
+/// inside an already-mounted card or header.
+///
+/// The outgoing child fades out cleanly with `fastEffects` first; only after
+/// it exits does the incoming child enter with `defaultEffects` opacity and a
+/// subtle `fastSpatial` offset/scale motion, avoiding cross-fade text ghosting.
+class FadeThroughSwap extends StatefulWidget {
+  const FadeThroughSwap({
+    super.key,
+    required this.child,
+    this.animateSize = false,
+    this.alignment = Alignment.topLeft,
+    this.enterOffset = const Offset(0, 6),
+    this.enterScale = 1.0,
+    this.exitScale = 1.0,
+  });
+
+  final Widget child;
+  final bool animateSize;
+  final AlignmentGeometry alignment;
+  final Offset enterOffset;
+  final double enterScale;
+  final double exitScale;
+
+  @override
+  State<FadeThroughSwap> createState() => _FadeThroughSwapState();
+}
+
+class _FadeThroughSwapState extends State<FadeThroughSwap>
+    with SingleTickerProviderStateMixin {
+  static const Duration _exitDuration = Duration(milliseconds: 90);
+  static const Duration _enterDuration = Duration(milliseconds: 220);
+  static const Duration _totalDuration = Duration(milliseconds: 310);
+
+  static final double _split =
+      _exitDuration.inMicroseconds / _totalDuration.inMicroseconds;
+
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: _exitDuration + _enterDuration,
+    value: 1.0,
+  );
+  late Widget _outgoingChild;
+  late Widget _incomingChild;
+  bool _swapping = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _outgoingChild = widget.child;
+    _incomingChild = widget.child;
+    _controller.addStatusListener(_handleStatus);
+  }
+
+  void _handleStatus(AnimationStatus status) {
+    if (status == AnimationStatus.completed && mounted) {
+      setState(() {
+        _swapping = false;
+        _outgoingChild = _incomingChild;
+      });
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant FadeThroughSwap oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (Widget.canUpdate(oldWidget.child, widget.child)) {
+      _incomingChild = widget.child;
+      if (!_swapping) {
+        _outgoingChild = widget.child;
+      }
+      return;
+    }
+    if (reduceMotion(context)) {
+      _controller.stop();
+      _controller.value = 1.0;
+      _swapping = false;
+      _outgoingChild = widget.child;
+      _incomingChild = widget.child;
+      return;
+    }
+    if (_swapping && _controller.value < _split) {
+      _incomingChild = widget.child;
+      return;
+    }
+    _outgoingChild = _incomingChild;
+    _incomingChild = widget.child;
+    _swapping = true;
+    _controller.forward(from: 0);
+  }
+
+  @override
+  void dispose() {
+    _controller.removeStatusListener(_handleStatus);
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final content = AnimatedBuilder(
+      animation: _controller,
+      builder: (context, _) {
+        if (!_swapping || _controller.value >= 1.0) {
+          return _incomingChild;
+        }
+        final t = _controller.value;
+        if (t < _split) {
+          final u = (t / _split).clamp(0.0, 1.0);
+          final exit = SpringCurve.fastEffects.transform(u).clamp(0.0, 1.0);
+          final opacity = (1.0 - exit).clamp(0.0, 1.0);
+          Widget outgoing = IgnorePointer(
+            child: Opacity(opacity: opacity, child: _outgoingChild),
+          );
+          if (widget.exitScale != 1.0) {
+            final scale = math.max(
+              0.0,
+              1.0 + (widget.exitScale - 1.0) * exit,
+            );
+            outgoing = Transform.scale(scale: scale, child: outgoing);
+          }
+          if (!widget.animateSize) {
+            return outgoing;
+          }
+          // Keep the incoming child invisible during exit so AnimatedSize
+          // starts tracking the target height immediately without text ghosting.
+          return Stack(
+            clipBehavior: Clip.hardEdge,
+            alignment: widget.alignment,
+            children: <Widget>[
+              IgnorePointer(
+                child: Opacity(opacity: 0.0, child: _incomingChild),
+              ),
+              Positioned(top: 0, left: 0, right: 0, child: outgoing),
+            ],
+          );
+        }
+        final u = ((t - _split) / (1.0 - _split)).clamp(0.0, 1.0);
+        final fade = SpringCurve.defaultEffects.transform(u).clamp(0.0, 1.0);
+        final spatial = SpringCurve.fastSpatial.transform(u);
+        Widget child = Opacity(opacity: fade, child: _incomingChild);
+        if (widget.enterOffset != Offset.zero) {
+          child = Transform.translate(
+            offset: Offset(
+              widget.enterOffset.dx * (1.0 - spatial),
+              widget.enterOffset.dy * (1.0 - spatial),
+            ),
+            child: child,
+          );
+        }
+        if (widget.enterScale != 1.0) {
+          final scale = math.max(
+            0.0,
+            widget.enterScale + (1.0 - widget.enterScale) * spatial,
+          );
+          child = Transform.scale(scale: scale, child: child);
+        }
+        return child;
+      },
+    );
+    if (!widget.animateSize) {
+      return content;
+    }
+    return AnimatedSize(
+      duration: springDuration(context, SpringCurve.defaultSpatial),
+      curve: SpringCurve.defaultSpatial,
+      alignment: widget.alignment,
+      clipBehavior: Clip.hardEdge,
+      child: content,
+    );
+  }
+}
+
 class _PageEntry {
   _PageEntry({
     required this.key,
@@ -595,6 +804,117 @@ class _AnimatedRevealState extends State<AnimatedReveal>
           ),
         );
       },
+    );
+  }
+}
+
+/// Plays a non-blocking tonal wash pulse on [child] whenever [pulse] increments.
+///
+/// Supports an optional [delay] inside the same [AnimationController] so a
+/// cross-page navigation can wait for the page transition to settle without
+/// allocating standalone timers.
+class HighlightPulse extends StatefulWidget {
+  const HighlightPulse({
+    super.key,
+    required this.pulse,
+    required this.color,
+    required this.child,
+    this.delay = Duration.zero,
+  });
+
+  final int pulse;
+  final Color color;
+  final Widget child;
+  final Duration delay;
+
+  @override
+  State<HighlightPulse> createState() => _HighlightPulseState();
+}
+
+class _HighlightPulseState extends State<HighlightPulse>
+    with SingleTickerProviderStateMixin {
+  static const Duration _activeDuration = Duration(milliseconds: 950);
+
+  late final AnimationController _controller = AnimationController(vsync: this);
+  int _lastStartedPulse = 0;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (widget.pulse > 0 && widget.pulse != _lastStartedPulse) {
+      _lastStartedPulse = widget.pulse;
+      _startPulse(reduce: reduceMotion(context));
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant HighlightPulse oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.pulse != oldWidget.pulse && widget.pulse > 0) {
+      _lastStartedPulse = widget.pulse;
+      _startPulse(reduce: reduceMotion(context));
+    }
+  }
+
+  void _startPulse({required bool reduce}) {
+    if (reduce) {
+      _controller.stop();
+      _controller.value = 0;
+      return;
+    }
+    _controller.duration = widget.delay + _activeDuration;
+    _controller.forward(from: 0);
+  }
+
+  double _intensity() {
+    if (widget.pulse <= 0 || !_controller.isAnimating) {
+      return 0;
+    }
+    final totalMicros =
+        (_controller.duration ?? _activeDuration).inMicroseconds;
+    if (totalMicros <= 0) {
+      return 0;
+    }
+    final delayRatio =
+        (widget.delay.inMicroseconds / totalMicros).clamp(0.0, 0.9);
+    final activeSpan = 1.0 - delayRatio;
+    final t = _controller.value;
+    if (t <= delayRatio || activeSpan <= 0) {
+      return 0;
+    }
+    final u = ((t - delayRatio) / activeSpan).clamp(0.0, 1.0);
+    if (u < 0.22) {
+      return SpringCurve.fastEffects.transform(u / 0.22).clamp(0.0, 1.0);
+    }
+    if (u < 0.42) {
+      return 1.0;
+    }
+    return (1.0 - Curves.easeOutCubic.transform((u - 0.42) / 0.58))
+        .clamp(0.0, 1.0);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, child) {
+        final alpha = (46 * _intensity()).round();
+        return DecoratedBox(
+          decoration: BoxDecoration(
+            color: alpha > 0
+                ? widget.color.withAlpha(alpha)
+                : Colors.transparent,
+          ),
+          child: child,
+        );
+      },
+      child: widget.child,
     );
   }
 }

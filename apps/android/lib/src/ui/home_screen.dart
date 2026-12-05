@@ -40,6 +40,10 @@ class _HomeScreenState extends State<HomeScreen> {
   static const int _taskIndex = 3;
 
   int _index = 0;
+  AudioFocusTarget? _audioFocusTarget;
+  int _audioFocusToken = 0;
+  bool _menuFocusActive = false;
+  int _menuFocusToken = 0;
   bool _buildFlow = false;
 
   /// Only the unfinished-task check shows the loading shape on the button;
@@ -75,6 +79,8 @@ class _HomeScreenState extends State<HomeScreen> {
     if (running && !_wasRunning && mounted) {
       setState(() {
         _index = _taskIndex;
+        _audioFocusTarget = null;
+        _menuFocusActive = false;
         _fabShown = true;
       });
     }
@@ -328,6 +334,38 @@ class _HomeScreenState extends State<HomeScreen> {
     HapticFeedback.selectionClick();
     setState(() {
       _index = index;
+      _audioFocusTarget = null;
+      _menuFocusActive = false;
+      _fabShown = true;
+      _fabDownTravel = 0;
+      _fabUpTravel = 0;
+    });
+  }
+
+  void _openAudioTarget(AudioFocusTarget target) {
+    if (_controller.isRunning) {
+      return;
+    }
+    setState(() {
+      _index = 1;
+      _audioFocusTarget = target;
+      _audioFocusToken++;
+      _menuFocusActive = false;
+      _fabShown = true;
+      _fabDownTravel = 0;
+      _fabUpTravel = 0;
+    });
+  }
+
+  void _openMenuOption() {
+    if (_controller.isRunning) {
+      return;
+    }
+    setState(() {
+      _index = 2;
+      _audioFocusTarget = null;
+      _menuFocusActive = true;
+      _menuFocusToken++;
       _fabShown = true;
       _fabDownTravel = 0;
       _fabUpTravel = 0;
@@ -340,17 +378,27 @@ class _HomeScreenState extends State<HomeScreen> {
     }
     final running = _controller.isRunning;
     final section = switch (_index) {
-      1 => AudioSection(controller: _controller),
-      2 => MenuSection(controller: _controller),
+      1 => AudioSection(
+        controller: _controller,
+        focusTarget: _audioFocusTarget,
+        focusToken: _audioFocusTarget == null ? 0 : _audioFocusToken,
+      ),
+      2 => MenuSection(
+        controller: _controller,
+        focusMenuToken: _menuFocusActive ? _menuFocusToken : 0,
+      ),
       _ => BasicsSection(
         controller: _controller,
         onOpenSettings: _openSettings,
+        onOpenAudioTarget: _openAudioTarget,
+        onOpenMenuTarget: _openMenuOption,
       ),
     };
     return IgnorePointer(
       ignoring: running,
       child: AnimatedOpacity(
-        duration: const Duration(milliseconds: 200),
+        duration: springDuration(context, SpringCurve.defaultEffects),
+        curve: SpringCurve.defaultEffects,
         opacity: running ? 0.6 : 1,
         child: section,
       ),

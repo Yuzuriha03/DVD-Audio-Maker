@@ -8,19 +8,108 @@ import '../formatting.dart';
 import '../widgets/common.dart';
 import '../widgets/expressive.dart';
 import '../widgets/motion.dart';
+import 'audio_section.dart';
+
+enum ReadinessTarget {
+  sourceDir,
+  finalDir,
+  externalDir,
+  audioMode,
+  sampleRate,
+  bits,
+  discCapacity,
+  menu,
+}
 
 /// Folders, disc options and the advanced profile settings.
-class BasicsSection extends StatelessWidget {
+class BasicsSection extends StatefulWidget {
   const BasicsSection({
     super.key,
     required this.controller,
     this.onOpenSettings,
+    this.onOpenAudioTarget,
+    this.onOpenMenuTarget,
   });
 
   final AppController controller;
 
   /// Opens the settings page, where advanced options are switched on.
   final VoidCallback? onOpenSettings;
+
+  /// Opens the audio encoding page and focuses a specific audio setting.
+  final ValueChanged<AudioFocusTarget>? onOpenAudioTarget;
+
+  /// Opens the menu page and focuses the menu switch.
+  final VoidCallback? onOpenMenuTarget;
+
+  @override
+  State<BasicsSection> createState() => _BasicsSectionState();
+}
+
+class _BasicsSectionState extends State<BasicsSection> {
+  final GlobalKey _sourceFolderKey = GlobalKey();
+  final GlobalKey _finalFolderKey = GlobalKey();
+  final GlobalKey _capacityKey = GlobalKey();
+  int _sourcePulse = 0;
+  int _finalPulse = 0;
+  int _capacityPulse = 0;
+
+  AppController get controller => widget.controller;
+
+  void _jumpToTarget(ReadinessTarget target) {
+    switch (target) {
+      case ReadinessTarget.externalDir:
+        widget.onOpenAudioTarget?.call(AudioFocusTarget.externalDir);
+        return;
+      case ReadinessTarget.audioMode:
+        widget.onOpenAudioTarget?.call(AudioFocusTarget.audioMode);
+        return;
+      case ReadinessTarget.sampleRate:
+        widget.onOpenAudioTarget?.call(AudioFocusTarget.sampleRate);
+        return;
+      case ReadinessTarget.bits:
+        widget.onOpenAudioTarget?.call(AudioFocusTarget.bits);
+        return;
+      case ReadinessTarget.menu:
+        widget.onOpenMenuTarget?.call();
+        return;
+      case ReadinessTarget.sourceDir:
+      case ReadinessTarget.finalDir:
+      case ReadinessTarget.discCapacity:
+        break;
+    }
+    setState(() {
+      switch (target) {
+        case ReadinessTarget.sourceDir:
+          _sourcePulse++;
+        case ReadinessTarget.finalDir:
+          _finalPulse++;
+        case ReadinessTarget.discCapacity:
+          _capacityPulse++;
+        case ReadinessTarget.externalDir:
+        case ReadinessTarget.audioMode:
+        case ReadinessTarget.sampleRate:
+        case ReadinessTarget.bits:
+        case ReadinessTarget.menu:
+          break;
+      }
+    });
+    final key = switch (target) {
+      ReadinessTarget.sourceDir => _sourceFolderKey,
+      ReadinessTarget.finalDir => _finalFolderKey,
+      ReadinessTarget.discCapacity => _capacityKey,
+      _ => _sourceFolderKey,
+    };
+    final ctx = key.currentContext;
+    if (ctx != null) {
+      Scrollable.ensureVisible(
+        ctx,
+        duration: springDuration(context, SpringCurve.defaultEffects) * 2,
+        curve: SpringCurve.defaultEffects,
+        alignment: 0.35,
+      );
+    }
+  }
 
   Future<void> _pickDirectory(
     BuildContext context,
@@ -82,32 +171,40 @@ class BasicsSection extends StatelessWidget {
     final settings = controller.settings;
     return PageColumn(
       children: <Widget>[
-        ReadinessCard(controller: controller),
+        ReadinessCard(controller: controller, onSelectTarget: _jumpToTarget),
         groupGap,
         SettingsGroup(
           title: strings.sectionFolders,
           children: <Widget>[
-            PathTile(
-              key: const ValueKey('source-folder'),
-              title: strings.sourceDir,
-              value: settings.source,
-              icon: Icons.library_music_outlined,
-              chooseLabel: strings.choose,
-              emptyLabel: strings.notSelected,
-              browseTooltip: strings.browse,
-              required: true,
-              onBrowse: () => _pickSource(context),
+            KeyedSubtree(
+              key: _sourceFolderKey,
+              child: PathTile(
+                key: const ValueKey('source-folder'),
+                title: strings.sourceDir,
+                value: settings.source,
+                icon: Icons.library_music_outlined,
+                chooseLabel: strings.choose,
+                emptyLabel: strings.notSelected,
+                browseTooltip: strings.browse,
+                required: true,
+                highlightPulse: _sourcePulse,
+                onBrowse: () => _pickSource(context),
+              ),
             ),
-            PathTile(
-              key: const ValueKey('final-folder'),
-              title: strings.finalDir,
-              value: settings.finalDir,
-              icon: Icons.save_outlined,
-              chooseLabel: strings.choose,
-              emptyLabel: strings.notSelected,
-              browseTooltip: strings.browse,
-              required: true,
-              onBrowse: () => _pickFinal(context),
+            KeyedSubtree(
+              key: _finalFolderKey,
+              child: PathTile(
+                key: const ValueKey('final-folder'),
+                title: strings.finalDir,
+                value: settings.finalDir,
+                icon: Icons.save_outlined,
+                chooseLabel: strings.choose,
+                emptyLabel: strings.notSelected,
+                browseTooltip: strings.browse,
+                required: true,
+                highlightPulse: _finalPulse,
+                onBrowse: () => _pickFinal(context),
+              ),
             ),
           ],
         ),
@@ -125,53 +222,51 @@ class BasicsSection extends StatelessWidget {
                     controller.update(() => settings.title = value),
               ),
             ),
-            SettingTile(
-              icon: Icons.album_outlined,
-              title: strings.discCapacity,
-              subtitle: strings.capacitySummary(
-                formatGigabytes(settings.discBytes),
-              ),
-              below: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  ConnectedButtonGroup<String>(
-                    key: const ValueKey('capacity-group'),
-                    values: const <String>['dvd5', 'dvd9', 'custom'],
-                    labels: <String>['DVD5', 'DVD9', strings.capacityCustom],
-                    selected: settings.capacityOption,
-                    onSelected: (value) => controller.update(() {
-                      settings.capacity = switch (value) {
-                        'dvd9' => 1,
-                        'custom' => 2,
-                        _ => 0,
-                      };
-                    }),
-                  ),
-                  AnimatedSize(
-                    duration: springDuration(
-                      context,
-                      SpringCurve.defaultSpatial,
+            KeyedSubtree(
+              key: _capacityKey,
+              child: SettingTile(
+                key: const ValueKey<String>('capacity-tile'),
+                icon: Icons.album_outlined,
+                title: strings.discCapacity,
+                subtitle: strings.capacitySummary(
+                  formatGigabytes(settings.discBytes),
+                ),
+                highlightPulse: _capacityPulse,
+                below: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    ConnectedButtonGroup<String>(
+                      key: const ValueKey('capacity-group'),
+                      values: const <String>['dvd5', 'dvd9', 'custom'],
+                      labels: <String>['DVD5', 'DVD9', strings.capacityCustom],
+                      selected: settings.capacityOption,
+                      onSelected: (value) => controller.update(() {
+                        settings.capacity = switch (value) {
+                          'dvd9' => 1,
+                          'custom' => 2,
+                          _ => 0,
+                        };
+                      }),
                     ),
-                    curve: SpringCurve.defaultSpatial,
-                    alignment: Alignment.topCenter,
-                    child: settings.capacity == 2
-                        ? Padding(
-                            padding: const EdgeInsets.only(top: 12),
-                            child: SettingTextField(
-                              label: strings.customBytes,
-                              value: settings.customBytes,
-                              keyboardType: TextInputType.number,
-                              inputFormatters: <TextInputFormatter>[
-                                FilteringTextInputFormatter.digitsOnly,
-                              ],
-                              onChanged: (value) => controller.update(
-                                () => settings.customBytes = value,
-                              ),
-                            ),
-                          )
-                        : const SizedBox(width: double.infinity),
-                  ),
-                ],
+                    AnimatedReveal(
+                      visible: settings.capacity == 2,
+                      child: Padding(
+                        padding: const EdgeInsets.only(top: 12),
+                        child: SettingTextField(
+                          label: strings.customBytes,
+                          value: settings.customBytes,
+                          keyboardType: TextInputType.number,
+                          inputFormatters: <TextInputFormatter>[
+                            FilteringTextInputFormatter.digitsOnly,
+                          ],
+                          onChanged: (value) => controller.update(
+                            () => settings.customBytes = value,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ],
@@ -217,10 +312,10 @@ class BasicsSection extends StatelessWidget {
           NoteCard(
             text: strings.advancedHiddenHint,
             icon: Icons.tune_rounded,
-            action: onOpenSettings == null
+            action: widget.onOpenSettings == null
                 ? null
                 : TextButton(
-                    onPressed: onOpenSettings,
+                    onPressed: widget.onOpenSettings,
                     child: Text(strings.openSettings),
                   ),
           ),
@@ -232,9 +327,14 @@ class BasicsSection extends StatelessWidget {
 /// Summary at the top of the setup page: what is still missing before a
 /// build can start, and the chosen output format at a glance.
 class ReadinessCard extends StatelessWidget {
-  const ReadinessCard({super.key, required this.controller});
+  const ReadinessCard({
+    super.key,
+    required this.controller,
+    this.onSelectTarget,
+  });
 
   final AppController controller;
+  final ValueChanged<ReadinessTarget>? onSelectTarget;
 
   @override
   Widget build(BuildContext context) {
@@ -243,24 +343,39 @@ class ReadinessCard extends StatelessWidget {
     final strings = controller.strings;
     final settings = controller.settings;
     final external = settings.audioMode == 'external';
-    final checks = <(String, bool)>[
-      (strings.sourceDir, settings.source.trim().isNotEmpty),
-      (strings.finalDir, settings.finalDir.trim().isNotEmpty),
+    final checks = <(ReadinessTarget, String, bool)>[
+      (
+        ReadinessTarget.sourceDir,
+        strings.sourceDir,
+        settings.source.trim().isNotEmpty,
+      ),
+      (
+        ReadinessTarget.finalDir,
+        strings.finalDir,
+        settings.finalDir.trim().isNotEmpty,
+      ),
       if (external)
-        (strings.externalDir, settings.externalDir.trim().isNotEmpty),
+        (
+          ReadinessTarget.externalDir,
+          strings.externalDir,
+          settings.externalDir.trim().isNotEmpty,
+        ),
     ];
-    final ready = checks.every((check) => check.$2);
+    final ready = checks.every((check) => check.$3);
     final background = ready
         ? scheme.primaryContainer
         : scheme.surfaceContainerHigh;
     final foreground = ready ? scheme.onPrimaryContainer : scheme.onSurface;
-    final chips = <String>[
-      _modeLabel(settings.audioMode),
-      if (!external) ..._formatLabels(),
-      settings.capacityOption == 'custom'
-          ? formatGigabytes(settings.discBytes)
-          : settings.capacityOption.toUpperCase(),
-      if (settings.menu) strings.tabMenu,
+    final chips = <(ReadinessTarget, String)>[
+      (ReadinessTarget.audioMode, _modeLabel(settings.audioMode)),
+      if (!external) ..._formatChips(),
+      (
+        ReadinessTarget.discCapacity,
+        settings.capacityOption == 'custom'
+            ? formatGigabytes(settings.discBytes)
+            : settings.capacityOption.toUpperCase(),
+      ),
+      if (settings.menu) (ReadinessTarget.menu, strings.tabMenu),
     ];
     return AnimatedContainer(
       duration: springDuration(context, SpringCurve.defaultEffects) * 2,
@@ -294,42 +409,63 @@ class ReadinessCard extends StatelessWidget {
               ),
               const SizedBox(width: 16),
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Text(
-                      ready ? strings.readyTitle : strings.notReadyTitle,
-                      style: theme.textTheme.titleLarge?.copyWith(
-                        color: foreground,
+                child: FadeThroughSwap(
+                  animateSize: true,
+                  alignment: Alignment.topLeft,
+                  enterOffset: const Offset(0, 4),
+                  child: Column(
+                    key: ValueKey<bool>(ready),
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        ready ? strings.readyTitle : strings.notReadyTitle,
+                        style: theme.textTheme.titleLarge?.copyWith(
+                          color: foreground,
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      ready ? strings.readyBody : strings.notReadyBody,
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: foreground.withAlpha(204),
+                      const SizedBox(height: 2),
+                      Text(
+                        ready ? strings.readyBody : strings.notReadyBody,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: foreground.withAlpha(204),
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ],
           ),
-          // The checklist collapses on a spatial spring once every folder
-          // is chosen.
-          AnimatedSize(
-            duration: springDuration(context, SpringCurve.defaultSpatial),
-            curve: SpringCurve.defaultSpatial,
-            alignment: Alignment.topCenter,
-            child: ready
-                ? const SizedBox(width: double.infinity)
-                : Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: <Widget>[
-                      const SizedBox(height: 14),
-                      for (final (label, done) in checks)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 4),
+          // The checklist collapses smoothly once every folder is chosen.
+          AnimatedReveal(
+            visible: !ready,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                const SizedBox(height: 14),
+                for (final (target, label, done) in checks)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: Material(
+                      type: MaterialType.transparency,
+                      child: InkWell(
+                        key: ValueKey<String>(
+                          'readiness-step-${target.name}',
+                        ),
+                        borderRadius: BorderRadius.circular(14),
+                        splashColor: scheme.primary.withAlpha(28),
+                        highlightColor: scheme.primary.withAlpha(18),
+                        onTap: onSelectTarget == null
+                            ? null
+                            : () {
+                                HapticFeedback.selectionClick();
+                                onSelectTarget!(target);
+                              },
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 7,
+                          ),
                           child: Row(
                             children: <Widget>[
                               Icon(
@@ -352,35 +488,63 @@ class ReadinessCard extends StatelessWidget {
                                   ),
                                 ),
                               ),
+                              if (onSelectTarget != null) ...<Widget>[
+                                const SizedBox(width: 8),
+                                Icon(
+                                  Icons.chevron_right_rounded,
+                                  size: 18,
+                                  color: done
+                                      ? scheme.outline
+                                      : scheme.primary,
+                                ),
+                              ],
                             ],
                           ),
                         ),
-                    ],
+                      ),
+                    ),
                   ),
+              ],
+            ),
           ),
           const SizedBox(height: 16),
           Wrap(
             spacing: 6,
             runSpacing: 6,
             children: <Widget>[
-              for (final chip in chips)
-                if (chip.isNotEmpty)
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 6,
-                    ),
-                    decoration: BoxDecoration(
-                      color: ready
-                          ? scheme.primary.withAlpha(36)
-                          : scheme.surfaceContainerHighest,
+              for (final (target, label) in chips)
+                if (label.isNotEmpty)
+                  Material(
+                    color: ready
+                        ? scheme.primary.withAlpha(36)
+                        : scheme.surfaceContainerHighest,
+                    animationDuration:
+                        springDuration(context, SpringCurve.defaultEffects) * 2,
+                    borderRadius: BorderRadius.circular(999),
+                    clipBehavior: Clip.antiAlias,
+                    child: InkWell(
+                      key: ValueKey<String>('readiness-chip-${target.name}'),
                       borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: Text(
-                      chip,
-                      style: theme.textTheme.labelMedium?.copyWith(
-                        color: foreground,
-                        fontWeight: FontWeight.w600,
+                      splashColor: scheme.primary.withAlpha(32),
+                      highlightColor: scheme.primary.withAlpha(20),
+                      onTap: onSelectTarget == null
+                          ? null
+                          : () {
+                              HapticFeedback.selectionClick();
+                              onSelectTarget!(target);
+                            },
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 6,
+                        ),
+                        child: Text(
+                          label,
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            color: foreground,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
                       ),
                     ),
                   ),
@@ -402,12 +566,14 @@ class ReadinessCard extends StatelessWidget {
     };
   }
 
-  List<String> _formatLabels() {
+  List<(ReadinessTarget, String)> _formatChips() {
     final settings = controller.settings;
     final rateIndex = settings.sampleRates.indexOf(settings.sampleRate);
-    return <String>[
-      if (rateIndex >= 0) settings.sampleRateLabels[rateIndex],
-      if (settings.bits.isNotEmpty) '${settings.bits} bit',
+    return <(ReadinessTarget, String)>[
+      if (rateIndex >= 0)
+        (ReadinessTarget.sampleRate, settings.sampleRateLabels[rateIndex]),
+      if (settings.bits.isNotEmpty)
+        (ReadinessTarget.bits, '${settings.bits} bit'),
     ];
   }
 }

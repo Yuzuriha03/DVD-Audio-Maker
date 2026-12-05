@@ -2,7 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../localization/app_strings.dart';
 import '../services/update_service.dart';
-import '../theme/app_theme.dart';
+import 'widgets/motion.dart';
 
 /// Shows the clickable in-app update notice when a system notification could
 /// not be posted (notification permission/channel unavailable). It never
@@ -43,11 +43,10 @@ class UpdateHost extends StatelessWidget {
           color: scheme.surfaceContainer,
           child: Column(
             children: <Widget>[
-              AnimatedSize(
-                duration: const Duration(milliseconds: 360),
-                curve: SpringCurve.defaultSpatial,
-                child: !visible
-                    ? const SizedBox(width: double.infinity)
+              AnimatedReveal(
+                visible: visible,
+                child: version == null
+                    ? const SizedBox.shrink()
                     : SafeArea(
                         bottom: false,
                         child: Padding(

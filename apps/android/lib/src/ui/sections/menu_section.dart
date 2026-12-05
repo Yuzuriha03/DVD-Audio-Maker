@@ -7,17 +7,63 @@ import '../widgets/expressive.dart';
 import '../widgets/motion.dart';
 
 /// Disc menu, cover and video standard settings.
-class MenuSection extends StatelessWidget {
-  const MenuSection({super.key, required this.controller});
+class MenuSection extends StatefulWidget {
+  const MenuSection({
+    super.key,
+    required this.controller,
+    this.focusMenuToken = 0,
+  });
 
   final AppController controller;
+  final int focusMenuToken;
+
+  @override
+  State<MenuSection> createState() => _MenuSectionState();
+}
+
+class _MenuSectionState extends State<MenuSection> {
+  final GlobalKey _menuSwitchKey = GlobalKey();
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.focusMenuToken > 0) {
+      _focusMenuSwitch();
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant MenuSection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.focusMenuToken != oldWidget.focusMenuToken &&
+        widget.focusMenuToken > 0) {
+      _focusMenuSwitch();
+    }
+  }
+
+  void _focusMenuSwitch() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) {
+        return;
+      }
+      final ctx = _menuSwitchKey.currentContext;
+      if (ctx != null) {
+        Scrollable.ensureVisible(
+          ctx,
+          duration: springDuration(context, SpringCurve.defaultEffects) * 2,
+          curve: SpringCurve.defaultEffects,
+          alignment: 0.35,
+        );
+      }
+    });
+  }
 
   Future<void> _pickFont(
     BuildContext context,
     ValueChanged<String> apply,
   ) async {
     try {
-      final picked = await controller.pickFont();
+      final picked = await widget.controller.pickFont();
       if (picked != null) {
         apply(picked);
       }
@@ -37,7 +83,7 @@ class MenuSection extends StatelessWidget {
     String value,
     ValueChanged<String> apply,
   ) {
-    final strings = controller.strings;
+    final strings = widget.controller.strings;
     return PathTile(
       key: ValueKey('font-$keyName'),
       title: label,
@@ -54,6 +100,7 @@ class MenuSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final controller = widget.controller;
     final strings = controller.strings;
     final settings = controller.settings;
     final theme = Theme.of(context);
@@ -69,128 +116,131 @@ class MenuSection extends StatelessWidget {
     ];
     return PageColumn(
       children: <Widget>[
-        SettingsGroup(
-          title: strings.sectionDiscMenu,
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
-            SwitchTile(
-              key: const ValueKey('menu-switch'),
-              icon: Icons.grid_view_rounded,
-              title: strings.makeMenu,
-              subtitle: strings.menuHint,
-              value: settings.menu,
-              onChanged: (value) =>
-                  controller.update(() => settings.menu = value),
+            SettingsGroup(
+              title: strings.sectionDiscMenu,
+              bottomConnected: settings.menu,
+              children: <Widget>[
+                KeyedSubtree(
+                  key: _menuSwitchKey,
+                  child: SwitchTile(
+                    key: const ValueKey('menu-switch'),
+                    icon: Icons.grid_view_rounded,
+                    title: strings.makeMenu,
+                    subtitle: strings.menuHint,
+                    value: settings.menu,
+                    highlightPulse: widget.focusMenuToken,
+                    highlightDelay: const Duration(milliseconds: 220),
+                    onChanged: (value) =>
+                        controller.update(() => settings.menu = value),
+                  ),
+                ),
+              ],
             ),
-            if (settings.menu) ...<Widget>[
-              SwitchTile(
-                icon: Icons.image_outlined,
-                title: strings.menuStills,
-                subtitle: strings.stillsHint,
-                value: settings.stills,
-                onChanged: (value) =>
-                    controller.update(() => settings.stills = value),
-              ),
-              SettingTile(
-                icon: Icons.format_list_numbered_rounded,
-                title: strings.tracksPerPage,
-                trailing: NumberStepper(
-                  value: settings.tracksPerPage,
-                  min: 1,
-                  max: 32,
-                  decreaseTooltip: strings.decrease,
-                  increaseTooltip: strings.increase,
-                  onChanged: (value) =>
-                      controller.update(() => settings.tracksPerPage = value),
-                ),
-              ),
-              SettingTile(
-                icon: Icons.tv_rounded,
-                title: strings.norm,
-                below: ConnectedButtonGroup<String>(
-                  key: const ValueKey('norm-group'),
-                  values: norms,
-                  labels: normLabels,
-                  selected: settings.norm,
-                  onSelected: (value) =>
-                      controller.update(() => settings.norm = value),
-                ),
-              ),
-              SettingTile(
-                icon: Icons.contrast_rounded,
-                title: strings.coverDim,
-                subtitle: strings.coverDimHint,
-                trailing: AnimatedSwitcher(
-                  duration: springDuration(context, SpringCurve.fastSpatial),
-                  switchInCurve: SpringCurve.fastSpatial,
-                  reverseDuration: springDuration(
-                    context,
-                    SpringCurve.fastEffects,
-                  ),
-                  transitionBuilder: (child, animation) =>
-                      ScaleTransition(scale: animation, child: child),
-                  child: Text(
-                    '${settings.coverDimValue}%',
-                    key: ValueKey<int>(settings.coverDimValue),
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      color: theme.colorScheme.primary,
-                      fontFeatures: const <FontFeature>[
-                        FontFeature.tabularFigures(),
-                      ],
+            AnimatedReveal(
+              visible: settings.menu,
+              child: Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: SettingsGroup(
+                  topConnected: true,
+                  children: <Widget>[
+                    SwitchTile(
+                      icon: Icons.image_outlined,
+                      title: strings.menuStills,
+                      subtitle: strings.stillsHint,
+                      value: settings.stills,
+                      onChanged: (value) =>
+                          controller.update(() => settings.stills = value),
                     ),
-                  ),
-                ),
-                below: Slider(
-                  value: settings.coverDimValue.toDouble(),
-                  min: 0,
-                  max: 100,
-                  label: '${settings.coverDimValue}%',
-                  semanticFormatterCallback: (value) => '${value.round()}%',
-                  onChanged: (value) => controller.update(
-                    () => settings.coverDim = value.round().toString(),
-                  ),
+                    SettingTile(
+                      icon: Icons.format_list_numbered_rounded,
+                      title: strings.tracksPerPage,
+                      trailing: NumberStepper(
+                        value: settings.tracksPerPage,
+                        min: 1,
+                        max: 32,
+                        decreaseTooltip: strings.decrease,
+                        increaseTooltip: strings.increase,
+                        onChanged: (value) => controller.update(
+                          () => settings.tracksPerPage = value,
+                        ),
+                      ),
+                    ),
+                    SettingTile(
+                      icon: Icons.tv_rounded,
+                      title: strings.norm,
+                      below: ConnectedButtonGroup<String>(
+                        key: const ValueKey('norm-group'),
+                        values: norms,
+                        labels: normLabels,
+                        selected: settings.norm,
+                        onSelected: (value) =>
+                            controller.update(() => settings.norm = value),
+                      ),
+                    ),
+                    SettingTile(
+                      icon: Icons.contrast_rounded,
+                      title: strings.coverDim,
+                      subtitle: strings.coverDimHint,
+                      trailing: Text(
+                        '${settings.coverDimValue}%',
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          color: theme.colorScheme.primary,
+                          fontFeatures: const <FontFeature>[
+                            FontFeature.tabularFigures(),
+                          ],
+                        ),
+                      ),
+                      below: Slider(
+                        value: settings.coverDimValue.toDouble(),
+                        min: 0,
+                        max: 100,
+                        label: '${settings.coverDimValue}%',
+                        semanticFormatterCallback: (value) => '${value.round()}%',
+                        onChanged: (value) => controller.update(
+                          () => settings.coverDim = value.round().toString(),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
-            ],
+            ),
           ],
         ),
-        AnimatedSize(
-          duration: springDuration(context, SpringCurve.defaultSpatial),
-          curve: SpringCurve.defaultSpatial,
-          alignment: Alignment.topCenter,
-          child: settings.menu && settings.advanced
-              ? Padding(
-                  padding: const EdgeInsets.only(top: 24),
-                  child: SettingsGroup(
-                    title: strings.sectionFonts,
-                    children: <Widget>[
-                      _fontTile(
-                        context,
-                        'sc',
-                        strings.fontSc,
-                        settings.fontSc,
-                        (value) =>
-                            controller.update(() => settings.fontSc = value),
-                      ),
-                      _fontTile(
-                        context,
-                        'jp',
-                        strings.fontJp,
-                        settings.fontJp,
-                        (value) =>
-                            controller.update(() => settings.fontJp = value),
-                      ),
-                      _fontTile(
-                        context,
-                        'kr',
-                        strings.fontKr,
-                        settings.fontKr,
-                        (value) =>
-                            controller.update(() => settings.fontKr = value),
-                      ),
-                    ],
-                  ),
-                )
-              : const SizedBox(width: double.infinity),
+        AnimatedReveal(
+          visible: settings.menu && settings.advanced,
+          child: Padding(
+            padding: const EdgeInsets.only(top: 24),
+            child: SettingsGroup(
+              title: strings.sectionFonts,
+              children: <Widget>[
+                _fontTile(
+                  context,
+                  'sc',
+                  strings.fontSc,
+                  settings.fontSc,
+                  (value) => controller.update(() => settings.fontSc = value),
+                ),
+                _fontTile(
+                  context,
+                  'jp',
+                  strings.fontJp,
+                  settings.fontJp,
+                  (value) => controller.update(() => settings.fontJp = value),
+                ),
+                _fontTile(
+                  context,
+                  'kr',
+                  strings.fontKr,
+                  settings.fontKr,
+                  (value) => controller.update(() => settings.fontKr = value),
+                ),
+              ],
+            ),
+          ),
         ),
       ],
     );
