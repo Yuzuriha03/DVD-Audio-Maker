@@ -198,4 +198,80 @@ void main() {
     expect(find.text('page 2'), findsNothing);
     expect(_pageOpacity(tester, 'page 3'), 1.0);
   });
+
+  group('FadeThroughSwap', () {
+    Widget swapHost({bool disableAnimations = false}) => MediaQuery(
+      data: MediaQueryData(disableAnimations: disableAnimations),
+      child: Directionality(
+        textDirection: TextDirection.ltr,
+        child: StatefulBuilder(
+          builder: (context, setState) {
+            switchPage = setState;
+            return FadeThroughSwap(
+              animateSize: true,
+              child: Text('item $index', key: ValueKey<int>(index)),
+            );
+          },
+        ),
+      ),
+    );
+
+    testWidgets('outgoing exits completely before incoming enters', (
+      tester,
+    ) async {
+      await tester.pumpWidget(swapHost());
+      expect(find.text('item 0'), findsOneWidget);
+
+      switchPage(() => index = 1);
+      var sawZeroExit = false;
+      var sawOneEnter = false;
+      for (var frame = 0; frame < 30; frame++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        final op0 = _pageOpacity(tester, 'item 0') ?? 0.0;
+        final op1 = _pageOpacity(tester, 'item 1') ?? 0.0;
+        expect(
+          op0 > 0.0 && op1 > 0.0,
+          isFalse,
+          reason:
+              'frame $frame overlapped outgoing ($op0) and incoming ($op1)',
+        );
+        if (op0 > 0.0) sawZeroExit = true;
+        if (op1 > 0.0) sawOneEnter = true;
+      }
+      expect(sawZeroExit, isTrue);
+      expect(sawOneEnter, isTrue);
+      await tester.pumpAndSettle();
+      expect(find.text('item 1'), findsOneWidget);
+      expect(find.text('item 0'), findsNothing);
+    });
+
+    testWidgets('rapid mid-exit swap lands cleanly on final child', (
+      tester,
+    ) async {
+      await tester.pumpWidget(swapHost());
+
+      switchPage(() => index = 1);
+      await tester.pump(const Duration(milliseconds: 24));
+      switchPage(() => index = 2);
+      await tester.pump(const Duration(milliseconds: 24));
+      switchPage(() => index = 3);
+      await tester.pumpAndSettle();
+
+      expect(find.text('item 0'), findsNothing);
+      expect(find.text('item 1'), findsNothing);
+      expect(find.text('item 2'), findsNothing);
+      expect(find.text('item 3'), findsOneWidget);
+    });
+
+    testWidgets('reduced motion swaps immediately', (tester) async {
+      await tester.pumpWidget(swapHost(disableAnimations: true));
+      expect(find.text('item 0'), findsOneWidget);
+
+      switchPage(() => index = 1);
+      await tester.pump();
+
+      expect(find.text('item 0'), findsNothing);
+      expect(find.text('item 1'), findsOneWidget);
+    });
+  });
 }

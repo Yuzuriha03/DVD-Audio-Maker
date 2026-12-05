@@ -1257,4 +1257,349 @@ offer you this license, and
       expect(AppStrings.forCode(code).modeMlp, 'MLP');
     }
   });
+
+  testWidgets('audio mode note keeps single steady NoteCard across transitions', (
+    tester,
+  ) async {
+    final controller = await _controller();
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AnimatedBuilder(
+          animation: controller,
+          builder: (context, _) => Scaffold(
+            body: SingleChildScrollView(
+              child: AudioSection(controller: controller),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byType(NoteCard), findsOneWidget);
+    expect(find.text(controller.strings.mlpNote), findsOneWidget);
+
+    double noteOpacity(String label) {
+      final text = find.text(label);
+      if (text.evaluate().isEmpty) {
+        return 0.0;
+      }
+      final opFinder = find.ancestor(of: text, matching: find.byType(Opacity));
+      if (opFinder.evaluate().isEmpty) {
+        return 1.0;
+      }
+      return tester.widget<Opacity>(opFinder.first).opacity;
+    }
+
+    await tester.tap(find.byKey(const ValueKey<String>('mode-lpcm')));
+    for (var frame = 0; frame < 24; frame++) {
+      await tester.pump(const Duration(milliseconds: 16));
+      final opMlp = noteOpacity(controller.strings.mlpNote);
+      final opLpcm = noteOpacity(controller.strings.lpcmNote);
+      expect(opMlp > 0.0 && opLpcm > 0.0, isFalse);
+      expect(find.byType(NoteCard), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    }
+    await tester.pumpAndSettle();
+    expect(find.text(controller.strings.lpcmNote), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey<String>('mode-external')));
+    for (var frame = 0; frame < 24; frame++) {
+      await tester.pump(const Duration(milliseconds: 16));
+      final opLpcm = noteOpacity(controller.strings.lpcmNote);
+      final opExt = noteOpacity(controller.strings.externalDirHelp);
+      expect(opLpcm > 0.0 && opExt > 0.0, isFalse);
+      expect(find.byType(NoteCard), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    }
+    await tester.pumpAndSettle();
+    expect(find.text(controller.strings.externalDirHelp), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey<String>('mode-mlp-batch')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 60));
+    expect(find.byType(NoteCard), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpAndSettle();
+    expect(find.text(controller.strings.mlpNote), findsOneWidget);
+  });
+
+  testWidgets('readiness checklist items jump to corresponding folder options', (
+    tester,
+  ) async {
+    final controller = await _controller();
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      MaterialApp(home: HomeScreen(controller: controller)),
+    );
+    await tester.pumpAndSettle();
+
+    final sourceStep = find.byKey(
+      const ValueKey<String>('readiness-step-sourceDir'),
+    );
+    final finalStep = find.byKey(
+      const ValueKey<String>('readiness-step-finalDir'),
+    );
+    expect(sourceStep, findsOneWidget);
+    expect(finalStep, findsOneWidget);
+
+    await tester.tap(sourceStep);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(tester.takeException(), isNull);
+    var sourceTile = tester.widget<SettingTile>(
+      find.descendant(
+        of: find.byKey(const ValueKey<String>('source-folder')),
+        matching: find.byType(SettingTile),
+      ),
+    );
+    expect(sourceTile.highlightPulse, 1);
+
+    // Tapping the same step again replays the pulse cleanly after returning
+    // to the readiness card at the top of the scroll view.
+    await tester.pumpAndSettle();
+    Scrollable.of(tester.element(find.byType(ReadinessCard))).position.jumpTo(0);
+    await tester.pumpAndSettle();
+    await tester.tap(sourceStep);
+    await tester.pump();
+    sourceTile = tester.widget<SettingTile>(
+      find.descendant(
+        of: find.byKey(const ValueKey<String>('source-folder')),
+        matching: find.byType(SettingTile),
+      ),
+    );
+    expect(sourceTile.highlightPulse, 2);
+
+    await tester.pumpAndSettle();
+    Scrollable.of(tester.element(find.byType(ReadinessCard))).position.jumpTo(0);
+    await tester.pumpAndSettle();
+    await tester.tap(finalStep);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(tester.takeException(), isNull);
+    final finalTile = tester.widget<SettingTile>(
+      find.descendant(
+        of: find.byKey(const ValueKey<String>('final-folder')),
+        matching: find.byType(SettingTile),
+      ),
+    );
+    expect(finalTile.highlightPulse, 1);
+
+    await tester.pumpAndSettle();
+    Scrollable.of(tester.element(find.byType(ReadinessCard))).position.jumpTo(0);
+    await tester.pumpAndSettle();
+
+    controller.update(() => controller.settings.audioMode = 'external');
+    await tester.pumpAndSettle();
+    final externalStep = find.byKey(
+      const ValueKey<String>('readiness-step-externalDir'),
+    );
+    expect(externalStep, findsOneWidget);
+
+    await tester.tap(externalStep);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    final externalTileFinder = find.byKey(
+      const ValueKey<String>('external-folder'),
+    );
+    expect(externalTileFinder, findsOneWidget);
+    final externalTile = tester.widget<SettingTile>(
+      find.descendant(
+        of: externalTileFinder,
+        matching: find.byType(SettingTile),
+      ),
+    );
+    expect(externalTile.highlightPulse, greaterThan(0));
+  });
+
+  testWidgets('readiness summary chips jump to matching settings sections', (
+    tester,
+  ) async {
+    final controller = await _controller();
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      MaterialApp(home: HomeScreen(controller: controller)),
+    );
+    await tester.pumpAndSettle();
+    final strings = controller.strings;
+
+    Future<void> openNavTab(String label) async {
+      final railTab = find.descendant(
+        of: find.byType(NavigationRail),
+        matching: find.text(label),
+      );
+      if (railTab.evaluate().isNotEmpty) {
+        await tester.tap(railTab);
+      } else {
+        await tester.tap(
+          find.descendant(
+            of: find.byType(NavigationBar),
+            matching: find.text(label),
+          ),
+        );
+      }
+      await tester.pumpAndSettle();
+    }
+
+    // 1. Disc capacity chip stays on BasicsSection and pulses capacity-tile,
+    // replaying cleanly on a repeated tap.
+    final capacityChip = find.byKey(
+      const ValueKey<String>('readiness-chip-discCapacity'),
+    );
+    expect(capacityChip, findsOneWidget);
+    await tester.tap(capacityChip);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    var capacityTile = tester.widget<SettingTile>(
+      find.byKey(const ValueKey<String>('capacity-tile')),
+    );
+    expect(capacityTile.highlightPulse, 1);
+
+    Scrollable.of(tester.element(find.byType(ReadinessCard))).position.jumpTo(0);
+    await tester.pumpAndSettle();
+    await tester.tap(capacityChip);
+    await tester.pumpAndSettle();
+    capacityTile = tester.widget<SettingTile>(
+      find.byKey(const ValueKey<String>('capacity-tile')),
+    );
+    expect(capacityTile.highlightPulse, 2);
+
+    Scrollable.of(tester.element(find.byType(ReadinessCard))).position.jumpTo(0);
+    await tester.pumpAndSettle();
+
+    // 2. Audio mode chip switches to AudioSection and pulses only the active
+    // ChoiceCard; manually switching to another mode does not pulse it.
+    await tester.tap(
+      find.byKey(const ValueKey<String>('readiness-chip-audioMode')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(AudioSection), findsOneWidget);
+    var mlpCard = tester.widget<ChoiceCard>(
+      find.byKey(const ValueKey<String>('mode-mlp-batch')),
+    );
+    var lpcmCard = tester.widget<ChoiceCard>(
+      find.byKey(const ValueKey<String>('mode-lpcm')),
+    );
+    expect(mlpCard.highlightPulse, greaterThan(0));
+    expect(lpcmCard.highlightPulse, 0);
+
+    await tester.tap(find.byKey(const ValueKey<String>('mode-lpcm')));
+    await tester.pumpAndSettle();
+    lpcmCard = tester.widget<ChoiceCard>(
+      find.byKey(const ValueKey<String>('mode-lpcm')),
+    );
+    expect(lpcmCard.highlightPulse, 0);
+
+    // 3. Sample rate chip switches to AudioSection and pulses sample-rate-tile.
+    await openNavTab(strings.tabSetup);
+    await tester.tap(
+      find.byKey(const ValueKey<String>('readiness-chip-sampleRate')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(AudioSection), findsOneWidget);
+    var rateTile = tester.widget<SettingTile>(
+      find.byKey(const ValueKey<String>('sample-rate-tile')),
+    );
+    var bitsTile = tester.widget<SettingTile>(
+      find.byKey(const ValueKey<String>('bits-tile')),
+    );
+    expect(rateTile.highlightPulse, greaterThan(0));
+    expect(bitsTile.highlightPulse, 0);
+
+    // 4. Bit depth chip switches to AudioSection and pulses bits-tile.
+    await openNavTab(strings.tabSetup);
+    await tester.tap(find.byKey(const ValueKey<String>('readiness-chip-bits')));
+    await tester.pumpAndSettle();
+    expect(find.byType(AudioSection), findsOneWidget);
+    rateTile = tester.widget<SettingTile>(
+      find.byKey(const ValueKey<String>('sample-rate-tile')),
+    );
+    bitsTile = tester.widget<SettingTile>(
+      find.byKey(const ValueKey<String>('bits-tile')),
+    );
+    expect(bitsTile.highlightPulse, greaterThan(0));
+    expect(rateTile.highlightPulse, 0);
+
+    // 5. Menu chip appears when menu is enabled, switches to MenuSection and
+    // pulses menu-switch.
+    controller.update(() => controller.settings.menu = true);
+    await openNavTab(strings.tabSetup);
+    final menuChip = find.byKey(const ValueKey<String>('readiness-chip-menu'));
+    expect(menuChip, findsOneWidget);
+    await tester.tap(menuChip);
+    await tester.pumpAndSettle();
+    expect(find.byType(MenuSection), findsOneWidget);
+    var menuSwitch = tester.widget<SwitchTile>(
+      find.byKey(const ValueKey<String>('menu-switch')),
+    );
+    expect(menuSwitch.highlightPulse, greaterThan(0));
+
+    // 6. Manual tab navigation never replays previous jump highlights.
+    await openNavTab(strings.tabSetup);
+    await openNavTab(strings.tabAudio);
+    mlpCard = tester.widget<ChoiceCard>(
+      find.byKey(const ValueKey<String>('mode-mlp-batch')),
+    );
+    lpcmCard = tester.widget<ChoiceCard>(
+      find.byKey(const ValueKey<String>('mode-lpcm')),
+    );
+    rateTile = tester.widget<SettingTile>(
+      find.byKey(const ValueKey<String>('sample-rate-tile')),
+    );
+    bitsTile = tester.widget<SettingTile>(
+      find.byKey(const ValueKey<String>('bits-tile')),
+    );
+    expect(mlpCard.highlightPulse, 0);
+    expect(lpcmCard.highlightPulse, 0);
+    expect(rateTile.highlightPulse, 0);
+    expect(bitsTile.highlightPulse, 0);
+
+    await openNavTab(strings.tabMenu);
+    menuSwitch = tester.widget<SwitchTile>(
+      find.byKey(const ValueKey<String>('menu-switch')),
+    );
+    expect(menuSwitch.highlightPulse, 0);
+  });
+
+  testWidgets(
+    'menu options animate reveal smoothly and coverDim readout has no scale switcher',
+    (tester) async {
+      final controller = await _controller();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AnimatedBuilder(
+            animation: controller,
+            builder: (context, _) => Scaffold(
+              body: SingleChildScrollView(
+                child: MenuSection(controller: controller),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(controller.settings.menu, isFalse);
+      expect(find.byType(Slider), findsNothing);
+
+      await tester.tap(find.byKey(const ValueKey<String>('menu-switch')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(tester.takeException(), isNull);
+      await tester.pumpAndSettle();
+      expect(find.byType(Slider), findsOneWidget);
+
+      final dimReadout = find.text('${controller.settings.coverDimValue}%');
+      expect(dimReadout, findsOneWidget);
+      expect(
+        find.ancestor(
+          of: dimReadout,
+          matching: find.byType(AnimatedSwitcher),
+        ),
+        findsNothing,
+      );
+    },
+  );
 }

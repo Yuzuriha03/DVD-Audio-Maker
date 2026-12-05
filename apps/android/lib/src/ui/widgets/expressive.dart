@@ -22,12 +22,14 @@ class SettingsGroup extends StatelessWidget {
     this.title,
     required this.children,
     this.trailing,
+    this.topConnected = false,
     this.bottomConnected = false,
   });
 
   final String? title;
   final List<Widget> children;
   final Widget? trailing;
+  final bool topConnected;
   final bool bottomConnected;
 
   static const double outerRadius = 24;
@@ -36,11 +38,12 @@ class SettingsGroup extends StatelessWidget {
   static BorderRadius radiusFor(
     int index,
     int count, {
+    bool topConnected = false,
     bool bottomConnected = false,
   }) {
     const outer = Radius.circular(outerRadius);
     const inner = Radius.circular(innerRadius);
-    final top = index == 0 ? outer : inner;
+    final top = index == 0 && !topConnected ? outer : inner;
     final bottom = index == count - 1 && !bottomConnected ? outer : inner;
     return BorderRadius.vertical(top: top, bottom: bottom);
   }
@@ -49,6 +52,7 @@ class SettingsGroup extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final heading = title;
+    final lastIndex = children.length - 1;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
@@ -56,18 +60,43 @@ class SettingsGroup extends StatelessWidget {
         for (var index = 0; index < children.length; index++)
           Padding(
             padding: EdgeInsets.only(top: index == 0 ? 0 : 2),
-            child: Material(
-              color: groupItemColor(scheme),
-              shape: RoundedRectangleBorder(
-                borderRadius: radiusFor(
-                  index,
-                  children.length,
-                  bottomConnected: bottomConnected,
-                ),
-              ),
-              clipBehavior: Clip.antiAlias,
-              child: children[index],
-            ),
+            child: index == lastIndex
+                ? SpringValue(
+                    value: bottomConnected ? innerRadius : outerRadius,
+                    spring: SpringCurve.fastSpatial,
+                    builder: (context, bottomRadius, child) {
+                      final topRadius = index == 0 && !topConnected
+                          ? outerRadius
+                          : innerRadius;
+                      return Material(
+                        color: groupItemColor(scheme),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.vertical(
+                            top: Radius.circular(topRadius),
+                            bottom: Radius.circular(
+                              math.max(0.0, bottomRadius),
+                            ),
+                          ),
+                        ),
+                        clipBehavior: Clip.antiAlias,
+                        child: child,
+                      );
+                    },
+                    child: children[index],
+                  )
+                : Material(
+                    color: groupItemColor(scheme),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: radiusFor(
+                        index,
+                        children.length,
+                        topConnected: topConnected,
+                        bottomConnected: bottomConnected,
+                      ),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: children[index],
+                  ),
           ),
       ],
     );
@@ -163,6 +192,8 @@ class SettingTile extends StatelessWidget {
     this.below,
     this.onTap,
     this.enabled = true,
+    this.highlightPulse = 0,
+    this.highlightDelay = Duration.zero,
     this.subtitleColor,
     this.semanticsLabel,
   });
@@ -174,6 +205,8 @@ class SettingTile extends StatelessWidget {
   final Widget? below;
   final VoidCallback? onTap;
   final bool enabled;
+  final int highlightPulse;
+  final Duration highlightDelay;
   final Color? subtitleColor;
   final String? semanticsLabel;
 
@@ -196,7 +229,11 @@ class SettingTile extends StatelessWidget {
                   duration: springDuration(context, SpringCurve.defaultEffects),
                   curve: SpringCurve.defaultEffects,
                   opacity: enabled ? 1 : 0.38,
-                  child: ShapeIcon(icon: leading),
+                  child: SpringBounce(
+                    trigger: highlightPulse,
+                    from: highlightPulse > 0 ? 0.82 : 1.0,
+                    child: ShapeIcon(icon: leading),
+                  ),
                 ),
                 const SizedBox(width: 16),
               ],
@@ -259,7 +296,15 @@ class SettingTile extends StatelessWidget {
       label: semanticsLabel,
       button: tappable,
       enabled: enabled,
-      child: InkWell(onTap: tappable ? onTap : null, child: content),
+      child: InkWell(
+        onTap: tappable ? onTap : null,
+        child: HighlightPulse(
+          pulse: highlightPulse,
+          delay: highlightDelay,
+          color: scheme.primary,
+          child: content,
+        ),
+      ),
     );
   }
 }
@@ -275,6 +320,8 @@ class SwitchTile extends StatelessWidget {
     this.icon,
     this.enabled = true,
     this.switchKey,
+    this.highlightPulse = 0,
+    this.highlightDelay = Duration.zero,
   });
 
   final String title;
@@ -284,6 +331,8 @@ class SwitchTile extends StatelessWidget {
   final ValueChanged<bool> onChanged;
   final bool enabled;
   final Key? switchKey;
+  final int highlightPulse;
+  final Duration highlightDelay;
 
   void _toggle(bool next) {
     HapticFeedback.selectionClick();
@@ -298,6 +347,8 @@ class SwitchTile extends StatelessWidget {
         subtitle: subtitle,
         icon: icon,
         enabled: enabled,
+        highlightPulse: highlightPulse,
+        highlightDelay: highlightDelay,
         onTap: enabled ? () => _toggle(!value) : null,
         trailing: Switch(
           key: switchKey,
@@ -325,6 +376,8 @@ class PathTile extends StatelessWidget {
     this.clearTooltip,
     this.enabled = true,
     this.required = false,
+    this.highlightPulse = 0,
+    this.highlightDelay = Duration.zero,
   });
 
   final String title;
@@ -340,6 +393,8 @@ class PathTile extends StatelessWidget {
 
   /// Highlights an empty value as something to fix before building.
   final bool required;
+  final int highlightPulse;
+  final Duration highlightDelay;
 
   @override
   Widget build(BuildContext context) {
@@ -370,6 +425,8 @@ class PathTile extends StatelessWidget {
       subtitleColor: empty && required ? scheme.error : null,
       icon: icon,
       enabled: enabled,
+      highlightPulse: highlightPulse,
+      highlightDelay: highlightDelay,
       onTap: onBrowse,
       trailing: trailing,
     );
@@ -1024,6 +1081,8 @@ class ChoiceCard extends StatelessWidget {
     required this.selected,
     required this.onSelected,
     this.selectedShape,
+    this.highlightPulse = 0,
+    this.highlightDelay = Duration.zero,
   });
 
   final String title;
@@ -1032,6 +1091,8 @@ class ChoiceCard extends StatelessWidget {
   final bool selected;
   final VoidCallback? onSelected;
   final RoundedPolygon? selectedShape;
+  final int highlightPulse;
+  final Duration highlightDelay;
 
   @override
   Widget build(BuildContext context) {
@@ -1072,77 +1133,77 @@ class ChoiceCard extends StatelessWidget {
                   onSelected!();
                 }
               : null,
-          child: Opacity(
-            opacity: enabled ? 1 : 0.5,
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Row(
-                children: <Widget>[
-                  SpringBounce(
-                    trigger: selected,
-                    child: ShapeIcon(
-                      icon: icon,
-                      size: 48,
-                      shape: selected
-                          ? (selectedShape ?? MaterialShapes.cookie9Sided)
-                          : MaterialShapes.circle,
-                      background: selected
-                          ? scheme.primary
-                          : scheme.surfaceContainerHighest,
-                      foreground: selected
-                          ? scheme.onPrimary
-                          : scheme.onSurfaceVariant,
-                    ),
-                  ),
-                  const SizedBox(width: 16),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        Text(
-                          title,
-                          style: theme.textTheme.titleMedium?.copyWith(
-                            color: foreground,
-                          ),
+                  child: HighlightPulse(
+                    pulse: highlightPulse,
+                    delay: highlightDelay,
+                    color: scheme.primary,
+                    child: Opacity(
+                      opacity: enabled ? 1 : 0.5,
+                      child: Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Row(
+                          children: <Widget>[
+                            SpringBounce(
+                              trigger: (selected, highlightPulse),
+                              child: ShapeIcon(
+                                icon: icon,
+                                size: 48,
+                                shape: selected
+                                    ? (selectedShape ??
+                                          MaterialShapes.cookie9Sided)
+                                    : MaterialShapes.circle,
+                                background: selected
+                                    ? scheme.primary
+                                    : scheme.surfaceContainerHighest,
+                                foreground: selected
+                                    ? scheme.onPrimary
+                                    : scheme.onSurfaceVariant,
+                              ),
+                            ),
+                            const SizedBox(width: 16),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: <Widget>[
+                                  Text(
+                                    title,
+                                    style: theme.textTheme.titleMedium
+                                        ?.copyWith(color: foreground),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    description,
+                                    style: theme.textTheme.bodyMedium?.copyWith(
+                                      color: selected
+                                          ? scheme.onPrimaryContainer.withAlpha(
+                                              204,
+                                            )
+                                          : scheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            FadeScaleSwitch(
+                              child: Icon(
+                                selected
+                                    ? Icons.check_circle_rounded
+                                    : Icons.radio_button_unchecked_rounded,
+                                key: ValueKey<bool>(selected),
+                                color: selected
+                                    ? scheme.primary
+                                    : scheme.outline,
+                              ),
+                            ),
+                          ],
                         ),
-                        const SizedBox(height: 2),
-                        Text(
-                          description,
-                          style: theme.textTheme.bodyMedium?.copyWith(
-                            color: selected
-                                ? scheme.onPrimaryContainer.withAlpha(204)
-                                : scheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ],
+                      ),
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  AnimatedSwitcher(
-                    duration: springDuration(context, SpringCurve.fastSpatial),
-                    switchInCurve: SpringCurve.fastSpatial,
-                    reverseDuration: springDuration(
-                      context,
-                      SpringCurve.fastEffects,
-                    ),
-                    switchOutCurve: SpringCurve.fastEffects,
-                    transitionBuilder: (child, animation) =>
-                        ScaleTransition(scale: animation, child: child),
-                    child: Icon(
-                      selected
-                          ? Icons.check_circle_rounded
-                          : Icons.radio_button_unchecked_rounded,
-                      key: ValueKey<bool>(selected),
-                      color: selected ? scheme.primary : scheme.outline,
-                    ),
-                  ),
-                ],
+                ),
               ),
-            ),
-          ),
-        ),
-      ),
-    );
+            );
   }
 }
 
@@ -1156,12 +1217,14 @@ class NoteCard extends StatelessWidget {
     this.icon,
     this.tone = NoteTone.info,
     this.action,
+    this.animateText = false,
   });
 
   final String text;
   final IconData? icon;
   final NoteTone tone;
   final Widget? action;
+  final bool animateText;
 
   @override
   Widget build(BuildContext context) {
@@ -1204,12 +1267,28 @@ class NoteCard extends StatelessWidget {
               Icon(icon ?? defaultIcon, size: 20, color: foreground),
               const SizedBox(width: 12),
               Expanded(
-                child: Text(
-                  text,
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: foreground,
-                  ),
-                ),
+                child: animateText
+                    ? FadeThroughSwap(
+                        animateSize: true,
+                        alignment: Alignment.topLeft,
+                        enterOffset: const Offset(0, 6),
+                        child: SizedBox(
+                          key: ValueKey<String>(text),
+                          width: double.infinity,
+                          child: Text(
+                            text,
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: foreground,
+                            ),
+                          ),
+                        ),
+                      )
+                    : Text(
+                        text,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: foreground,
+                        ),
+                      ),
               ),
             ],
           ),
@@ -1439,7 +1518,9 @@ class StatBlock extends StatelessWidget {
     return Semantics(
       label: '$label $value',
       excludeSemantics: true,
-      child: Container(
+      child: AnimatedContainer(
+        duration: springDuration(context, SpringCurve.defaultEffects),
+        curve: SpringCurve.defaultEffects,
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
         decoration: BoxDecoration(
           color: highlight

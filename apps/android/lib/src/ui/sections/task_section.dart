@@ -245,7 +245,7 @@ class TaskStatusHero extends StatelessWidget {
     final problems = controller.problemCount;
 
     return AnimatedContainer(
-      duration: const Duration(milliseconds: 450),
+      duration: springDuration(context, SpringCurve.defaultEffects) * 2,
       curve: SpringCurve.defaultEffects,
       padding: const EdgeInsets.fromLTRB(20, 24, 20, 20),
       decoration: BoxDecoration(
@@ -255,29 +255,13 @@ class TaskStatusHero extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          // Visuals swap with an Expressive scale-in on a spatial spring.
+          // Visuals swap with a sequential MD3E fade-through and subtle zoom.
           Center(
-            child: AnimatedSwitcher(
-              duration: springDuration(context, SpringCurve.defaultSpatial),
-              reverseDuration: springDuration(context, SpringCurve.fastEffects),
-              // Linear base; the spring (with overshoot) drives only the
-              // scale so opacity never leaves 0..1.
-              switchInCurve: Curves.linear,
-              switchOutCurve: SpringCurve.fastEffects,
-              transitionBuilder: (child, animation) => FadeTransition(
-                opacity: animation.drive(
-                  CurveTween(curve: const Interval(0, 0.5)),
-                ),
-                child: ScaleTransition(
-                  scale: animation.drive(
-                    Tween<double>(
-                      begin: 0.6,
-                      end: 1,
-                    ).chain(CurveTween(curve: SpringCurve.defaultSpatial)),
-                  ),
-                  child: child,
-                ),
-              ),
+            child: FadeThroughSwap(
+              alignment: Alignment.center,
+              enterOffset: Offset.zero,
+              enterScale: 0.84,
+              exitScale: 0.9,
               child: KeyedSubtree(
                 key: ValueKey<String>(_visualKey(phase)),
                 child: _visual(context, phase),
@@ -287,24 +271,9 @@ class TaskStatusHero extends StatelessWidget {
           const SizedBox(height: 18),
           Semantics(
             liveRegion: true,
-            child: AnimatedSwitcher(
-              duration: springDuration(context, SpringCurve.defaultSpatial),
-              switchInCurve: Curves.linear,
-              switchOutCurve: SpringCurve.fastEffects,
-              transitionBuilder: (child, animation) => FadeTransition(
-                opacity: animation.drive(
-                  CurveTween(curve: SpringCurve.defaultEffects),
-                ),
-                child: SlideTransition(
-                  position: animation.drive(
-                    Tween<Offset>(
-                      begin: const Offset(0, 0.35),
-                      end: Offset.zero,
-                    ).chain(CurveTween(curve: SpringCurve.defaultSpatial)),
-                  ),
-                  child: child,
-                ),
-              ),
+            child: FadeThroughSwap(
+              alignment: Alignment.center,
+              enterOffset: const Offset(0, 8),
               child: Text(
                 controller.statusText,
                 key: ValueKey<String>(controller.statusText),

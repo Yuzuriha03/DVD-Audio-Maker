@@ -5,7 +5,6 @@ import '../localization/app_strings.dart';
 import '../services/app_controller.dart';
 import 'widgets/expressive.dart';
 import 'widgets/motion.dart';
-import '../theme/app_theme.dart';
 
 /// App-wide preferences and maintenance actions.
 ///
@@ -214,13 +213,7 @@ class _LanguageTile extends StatelessWidget {
         title: language.label,
         enabled: enabled,
         onTap: selected ? null : onSelected,
-        trailing: AnimatedSwitcher(
-          duration: springDuration(context, SpringCurve.fastSpatial),
-          switchInCurve: SpringCurve.fastSpatial,
-          reverseDuration: springDuration(context, SpringCurve.fastEffects),
-          switchOutCurve: SpringCurve.fastEffects,
-          transitionBuilder: (child, animation) =>
-              ScaleTransition(scale: animation, child: child),
+        trailing: FadeScaleSwitch(
           child: selected
               ? Icon(
                   Icons.check_circle_rounded,

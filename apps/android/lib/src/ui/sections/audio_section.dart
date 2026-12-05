@@ -7,23 +7,82 @@ import '../formatting.dart';
 import '../widgets/expressive.dart';
 import '../widgets/motion.dart';
 
+enum AudioFocusTarget { audioMode, externalDir, sampleRate, bits }
+
 /// MLP / LPCM / import mode and the output format.
 class AudioSection extends StatefulWidget {
-  const AudioSection({super.key, required this.controller});
+  const AudioSection({
+    super.key,
+    required this.controller,
+    this.focusTarget,
+    this.focusToken = 0,
+  });
 
   final AppController controller;
+  final AudioFocusTarget? focusTarget;
+  final int focusToken;
 
   @override
   State<AudioSection> createState() => _AudioSectionState();
 }
 
 class _AudioSectionState extends State<AudioSection> {
+  final GlobalKey _encodingGroupKey = GlobalKey();
+  final GlobalKey _externalFolderKey = GlobalKey();
+  final GlobalKey _sampleRateKey = GlobalKey();
+  final GlobalKey _bitsKey = GlobalKey();
   late bool _lastFormatLpcm;
+  int _activeFocusToken = 0;
+  String? _focusedAudioMode;
 
   @override
   void initState() {
     super.initState();
     _lastFormatLpcm = widget.controller.settings.audioMode == 'lpcm';
+    _scheduleFocusIfNeeded();
+  }
+
+  @override
+  void didUpdateWidget(covariant AudioSection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.focusToken != oldWidget.focusToken ||
+        widget.focusTarget != oldWidget.focusTarget) {
+      _scheduleFocusIfNeeded();
+    }
+  }
+
+  void _scheduleFocusIfNeeded() {
+    final target = widget.focusTarget;
+    if (target == null ||
+        widget.focusToken <= 0 ||
+        widget.focusToken == _activeFocusToken) {
+      return;
+    }
+    _activeFocusToken = widget.focusToken;
+    _focusedAudioMode = target == AudioFocusTarget.audioMode
+        ? widget.controller.settings.audioMode
+        : null;
+    final key = switch (target) {
+      AudioFocusTarget.audioMode => _encodingGroupKey,
+      AudioFocusTarget.externalDir => _externalFolderKey,
+      AudioFocusTarget.sampleRate => _sampleRateKey,
+      AudioFocusTarget.bits => _bitsKey,
+    };
+    final alignment = target == AudioFocusTarget.audioMode ? 0.2 : 0.35;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) {
+        return;
+      }
+      final ctx = key.currentContext;
+      if (ctx != null) {
+        Scrollable.ensureVisible(
+          ctx,
+          duration: springDuration(context, SpringCurve.defaultEffects) * 2,
+          curve: SpringCurve.defaultEffects,
+          alignment: alignment,
+        );
+      }
+    });
   }
 
   Future<void> _pickDirectory(BuildContext context, String current) async {
@@ -108,85 +167,73 @@ class _AudioSectionState extends State<AudioSection> {
     return PageColumn(
       children: <Widget>[
         GroupHeader(title: strings.sectionEncoding),
-        LayoutBuilder(
-          builder: (context, constraints) {
-            final cards = <Widget>[
-              for (final mode in modes)
-                Builder(
-                  builder: (context) {
-                    final (title, description, icon, shape) = describe(mode);
-                    return ChoiceCard(
-                      key: ValueKey('mode-$mode'),
-                      title: title,
-                      description: description,
-                      icon: icon,
-                      selectedShape: shape,
-                      selected: settings.audioMode == mode,
-                      onSelected: () =>
-                          controller.update(() => settings.audioMode = mode),
-                    );
-                  },
-                ),
-            ];
-            if (constraints.maxWidth >= 700) {
-              return IntrinsicHeight(
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: <Widget>[
-                    for (
-                      var index = 0;
-                      index < cards.length;
-                      index++
-                    ) ...<Widget>[
-                      if (index > 0) const SizedBox(width: 8),
-                      Expanded(child: cards[index]),
+        KeyedSubtree(
+          key: _encodingGroupKey,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final cards = <Widget>[
+                for (final mode in modes)
+                  Builder(
+                    builder: (context) {
+                      final (title, description, icon, shape) = describe(mode);
+                      return ChoiceCard(
+                        key: ValueKey('mode-$mode'),
+                        title: title,
+                        description: description,
+                        icon: icon,
+                        selectedShape: shape,
+                        selected: settings.audioMode == mode,
+                        highlightPulse:
+                            widget.focusTarget == AudioFocusTarget.audioMode &&
+                                mode == _focusedAudioMode
+                            ? _activeFocusToken
+                            : 0,
+                        highlightDelay: const Duration(milliseconds: 220),
+                        onSelected: () =>
+                            controller.update(() => settings.audioMode = mode),
+                      );
+                    },
+                  ),
+              ];
+              if (constraints.maxWidth >= 700) {
+                return IntrinsicHeight(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      for (
+                        var index = 0;
+                        index < cards.length;
+                        index++
+                      ) ...<Widget>[
+                        if (index > 0) const SizedBox(width: 8),
+                        Expanded(child: cards[index]),
+                      ],
                     ],
+                  ),
+                );
+              }
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  for (var index = 0; index < cards.length; index++) ...<Widget>[
+                    if (index > 0) const SizedBox(height: 8),
+                    cards[index],
                   ],
-                ),
-              );
-            }
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                for (var index = 0; index < cards.length; index++) ...<Widget>[
-                  if (index > 0) const SizedBox(height: 8),
-                  cards[index],
                 ],
-              ],
-            );
-          },
+              );
+            },
+          ),
         ),
         const SizedBox(height: 12),
         Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
-            AnimatedSize(
-              duration: springDuration(context, SpringCurve.defaultEffects),
-              curve: SpringCurve.defaultEffects,
-              alignment: Alignment.topCenter,
-              child: AnimatedSwitcher(
-                duration: springDuration(context, SpringCurve.defaultEffects),
-                switchInCurve: SpringCurve.defaultEffects,
-                switchOutCurve: SpringCurve.fastEffects,
-                layoutBuilder: (currentChild, previousChildren) => Stack(
-                  alignment: Alignment.topCenter,
-                  children: <Widget>[
-                    ...previousChildren,
-                    ?currentChild,
-                  ],
-                ),
-                child: SizedBox(
-                  key: ValueKey<String>(
-                    imported ? 'external' : (lpcm ? 'lpcm' : 'mlp'),
-                  ),
-                  width: double.infinity,
-                  child: NoteCard(
-                    text: imported
-                        ? strings.externalDirHelp
-                        : (lpcm ? strings.lpcmNote : strings.mlpNote),
-                  ),
-                ),
-              ),
+            NoteCard(
+              key: const ValueKey<String>('audio-mode-note'),
+              text: imported
+                  ? strings.externalDirHelp
+                  : (lpcm ? strings.lpcmNote : strings.mlpNote),
+              animateText: true,
             ),
             AnimatedReveal(
               visible: imported,
@@ -194,17 +241,25 @@ class _AudioSectionState extends State<AudioSection> {
                 padding: const EdgeInsets.only(top: 12),
                 child: SettingsGroup(
                   children: <Widget>[
-                    PathTile(
-                      key: const ValueKey('external-folder'),
-                      title: strings.externalDir,
-                      value: settings.externalDir,
-                      icon: Icons.folder_special_outlined,
-                      chooseLabel: strings.choose,
-                      emptyLabel: strings.notSelected,
-                      browseTooltip: strings.browse,
-                      required: true,
-                      onBrowse: () =>
-                          _pickDirectory(context, settings.externalDir),
+                    KeyedSubtree(
+                      key: _externalFolderKey,
+                      child: PathTile(
+                        key: const ValueKey('external-folder'),
+                        title: strings.externalDir,
+                        value: settings.externalDir,
+                        icon: Icons.folder_special_outlined,
+                        chooseLabel: strings.choose,
+                        emptyLabel: strings.notSelected,
+                        browseTooltip: strings.browse,
+                        required: true,
+                        highlightPulse:
+                            widget.focusTarget == AudioFocusTarget.externalDir
+                            ? _activeFocusToken
+                            : 0,
+                        highlightDelay: const Duration(milliseconds: 220),
+                        onBrowse: () =>
+                            _pickDirectory(context, settings.externalDir),
+                      ),
                     ),
                   ],
                 ),
@@ -220,39 +275,57 @@ class _AudioSectionState extends State<AudioSection> {
               title: strings.sectionFormat,
               bottomConnected: showDither,
               children: <Widget>[
-                SettingTile(
-                  icon: Icons.speed_rounded,
-                  title: strings.sampleRate,
-                  enabled: !imported,
-                  below: ConnectedButtonGroup<String>(
-                    key: const ValueKey('sample-rate-group'),
-                    values: rates,
-                    labels: rateLabels,
-                    selected: settings.sampleRate,
-                    minSegmentWidth: 84,
-                    onSelected: imported
-                        ? null
-                        : (value) =>
-                              controller.update(() => settings.sampleRate = value),
+                KeyedSubtree(
+                  key: _sampleRateKey,
+                  child: SettingTile(
+                    key: const ValueKey<String>('sample-rate-tile'),
+                    icon: Icons.speed_rounded,
+                    title: strings.sampleRate,
+                    enabled: !imported,
+                    highlightPulse:
+                        widget.focusTarget == AudioFocusTarget.sampleRate
+                        ? _activeFocusToken
+                        : 0,
+                    highlightDelay: const Duration(milliseconds: 220),
+                    below: ConnectedButtonGroup<String>(
+                      key: const ValueKey('sample-rate-group'),
+                      values: rates,
+                      labels: rateLabels,
+                      selected: settings.sampleRate,
+                      minSegmentWidth: 84,
+                      onSelected: imported
+                          ? null
+                          : (value) => controller.update(
+                              () => settings.sampleRate = value,
+                            ),
+                    ),
                   ),
                 ),
-                SettingTile(
-                  icon: Icons.stacked_bar_chart_rounded,
-                  title: strings.bits,
-                  enabled: !imported,
-                  // Only the shared allowed set is offered. An out-of-set value
-                  // (e.g. 20-bit LPCM from an imported profile) stays in settings
-                  // for the Rust invalid_bits rejection instead of being silently
-                  // rewritten.
-                  below: ConnectedButtonGroup<String>(
-                    key: const ValueKey('bits-group'),
-                    values: bitValues,
-                    labels: bitLabels,
-                    selected: settings.bits,
-                    onSelected: imported
-                        ? null
-                        : (value) =>
-                              controller.update(() => settings.bits = value),
+                KeyedSubtree(
+                  key: _bitsKey,
+                  child: SettingTile(
+                    key: const ValueKey<String>('bits-tile'),
+                    icon: Icons.stacked_bar_chart_rounded,
+                    title: strings.bits,
+                    enabled: !imported,
+                    highlightPulse: widget.focusTarget == AudioFocusTarget.bits
+                        ? _activeFocusToken
+                        : 0,
+                    highlightDelay: const Duration(milliseconds: 220),
+                    // Only the shared allowed set is offered. An out-of-set value
+                    // (e.g. 20-bit LPCM from an imported profile) stays in settings
+                    // for the Rust invalid_bits rejection instead of being silently
+                    // rewritten.
+                    below: ConnectedButtonGroup<String>(
+                      key: const ValueKey('bits-group'),
+                      values: bitValues,
+                      labels: bitLabels,
+                      selected: settings.bits,
+                      onSelected: imported
+                          ? null
+                          : (value) =>
+                                controller.update(() => settings.bits = value),
+                    ),
                   ),
                 ),
               ],
