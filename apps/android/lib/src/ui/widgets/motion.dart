@@ -480,3 +480,121 @@ class _StretchedCurve extends Curve {
   double transformInternal(double t) =>
       curve.transform((t * stretch).clamp(0.0, 1.0));
 }
+
+/// Smoothly reveals or collapses [child] vertically and fades it in/out using
+/// Material 3 Expressive springs.
+///
+/// While [visible] is false and the collapse animation finishes, [child] is
+/// unmounted so hidden interactive controls cannot receive focus or hits.
+class AnimatedReveal extends StatefulWidget {
+  const AnimatedReveal({
+    super.key,
+    required this.visible,
+    required this.child,
+    this.alignment = Alignment.topCenter,
+  });
+
+  final bool visible;
+  final Widget child;
+  final AlignmentGeometry alignment;
+
+  @override
+  State<AnimatedReveal> createState() => _AnimatedRevealState();
+}
+
+class _AnimatedRevealState extends State<AnimatedReveal>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+  late final CurvedAnimation _sizeAnimation;
+  late final CurvedAnimation _fadeAnimation;
+  Widget? _cachedChild;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      value: widget.visible ? 1.0 : 0.0,
+    );
+    _sizeAnimation = CurvedAnimation(
+      parent: _controller,
+      curve: SpringCurve.defaultSpatial,
+      reverseCurve: SpringCurve.defaultEffects.flipped,
+    );
+    _fadeAnimation = CurvedAnimation(
+      parent: _controller,
+      curve: Interval(0.0, 0.7, curve: SpringCurve.defaultEffects),
+      reverseCurve: Interval(0.0, 0.8, curve: SpringCurve.fastEffects).flipped,
+    );
+    _controller.addStatusListener(_handleStatus);
+    if (widget.visible) {
+      _cachedChild = widget.child;
+    }
+  }
+
+  void _handleStatus(AnimationStatus status) {
+    if (status == AnimationStatus.dismissed && !widget.visible && mounted) {
+      setState(() {
+        _cachedChild = null;
+      });
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant AnimatedReveal oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.visible) {
+      _cachedChild = widget.child;
+    }
+    if (widget.visible != oldWidget.visible) {
+      if (widget.visible) {
+        _controller.duration = springDuration(
+          context,
+          SpringCurve.defaultSpatial,
+        );
+        _controller.forward();
+      } else {
+        _controller.duration = springDuration(
+          context,
+          SpringCurve.defaultEffects,
+        );
+        _controller.reverse();
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.removeStatusListener(_handleStatus);
+    _fadeAnimation.dispose();
+    _sizeAnimation.dispose();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, _) {
+        if (!widget.visible && _controller.isDismissed) {
+          return const SizedBox.shrink();
+        }
+        final sizeFactor = _sizeAnimation.value.clamp(0.0, 1.0);
+        final fadeFactor = _fadeAnimation.value.clamp(0.0, 1.0);
+        final activeChild =
+            widget.visible ? widget.child : (_cachedChild ?? widget.child);
+        return ClipRect(
+          child: Align(
+            alignment: widget.alignment,
+            heightFactor: sizeFactor,
+            child: IgnorePointer(
+              ignoring: !widget.visible,
+              child: Opacity(opacity: fadeFactor, child: activeChild),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}

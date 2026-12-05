@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -21,20 +22,26 @@ class SettingsGroup extends StatelessWidget {
     this.title,
     required this.children,
     this.trailing,
+    this.bottomConnected = false,
   });
 
   final String? title;
   final List<Widget> children;
   final Widget? trailing;
+  final bool bottomConnected;
 
   static const double outerRadius = 24;
   static const double innerRadius = 6;
 
-  static BorderRadius radiusFor(int index, int count) {
+  static BorderRadius radiusFor(
+    int index,
+    int count, {
+    bool bottomConnected = false,
+  }) {
     const outer = Radius.circular(outerRadius);
     const inner = Radius.circular(innerRadius);
     final top = index == 0 ? outer : inner;
-    final bottom = index == count - 1 ? outer : inner;
+    final bottom = index == count - 1 && !bottomConnected ? outer : inner;
     return BorderRadius.vertical(top: top, bottom: bottom);
   }
 
@@ -52,7 +59,11 @@ class SettingsGroup extends StatelessWidget {
             child: Material(
               color: groupItemColor(scheme),
               shape: RoundedRectangleBorder(
-                borderRadius: radiusFor(index, children.length),
+                borderRadius: radiusFor(
+                  index,
+                  children.length,
+                  bottomConnected: bottomConnected,
+                ),
               ),
               clipBehavior: Clip.antiAlias,
               child: children[index],
@@ -181,7 +192,9 @@ class SettingTile extends StatelessWidget {
           Row(
             children: <Widget>[
               if (leading != null) ...<Widget>[
-                Opacity(
+                AnimatedOpacity(
+                  duration: springDuration(context, SpringCurve.defaultEffects),
+                  curve: SpringCurve.defaultEffects,
                   opacity: enabled ? 1 : 0.38,
                   child: ShapeIcon(icon: leading),
                 ),
@@ -191,22 +204,37 @@ class SettingTile extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
-                    Text(
-                      title,
-                      style: theme.textTheme.bodyLarge?.copyWith(
-                        fontWeight: FontWeight.w500,
-                        color: scheme.onSurface.withAlpha(disabledAlpha),
+                    AnimatedDefaultTextStyle(
+                      duration: springDuration(
+                        context,
+                        SpringCurve.defaultEffects,
                       ),
+                      curve: SpringCurve.defaultEffects,
+                      style: (theme.textTheme.bodyLarge ?? const TextStyle())
+                          .copyWith(
+                            fontWeight: FontWeight.w500,
+                            color: scheme.onSurface.withAlpha(disabledAlpha),
+                          ),
+                      child: Text(title),
                     ),
                     if (note != null && note.isNotEmpty)
                       Padding(
                         padding: const EdgeInsets.only(top: 2),
-                        child: Text(
-                          note,
-                          style: theme.textTheme.bodyMedium?.copyWith(
-                            color: (subtitleColor ?? scheme.onSurfaceVariant)
-                                .withAlpha(disabledAlpha),
+                        child: AnimatedDefaultTextStyle(
+                          duration: springDuration(
+                            context,
+                            SpringCurve.defaultEffects,
                           ),
+                          curve: SpringCurve.defaultEffects,
+                          style:
+                              (theme.textTheme.bodyMedium ?? const TextStyle())
+                                  .copyWith(
+                                    color:
+                                        (subtitleColor ??
+                                                scheme.onSurfaceVariant)
+                                            .withAlpha(disabledAlpha),
+                                  ),
+                          child: Text(note),
                         ),
                       ),
                   ],
@@ -377,11 +405,209 @@ class ConnectedButtonGroup<T> extends StatefulWidget {
       _ConnectedButtonGroupState<T>();
 }
 
-class _ConnectedButtonGroupState<T> extends State<ConnectedButtonGroup<T>> {
-  int? _pressed;
+class _SegmentEntry<T> {
+  _SegmentEntry({
+    required this.value,
+    required this.label,
+    required this.controller,
+  }) : presence = CurvedAnimation(
+         parent: controller,
+         curve: SpringCurve.fastSpatial,
+         reverseCurve: SpringCurve.defaultEffects.flipped,
+       ),
+       opacity = CurvedAnimation(
+         parent: controller,
+         curve: SpringCurve.fastEffects,
+         reverseCurve: SpringCurve.defaultEffects.flipped,
+       );
+
+  final T value;
+  String label;
+  final AnimationController controller;
+  final CurvedAnimation presence;
+  final CurvedAnimation opacity;
+  bool exiting = false;
+  bool disposed = false;
+
+  void dispose() {
+    if (disposed) {
+      return;
+    }
+    disposed = true;
+    presence.dispose();
+    opacity.dispose();
+    controller.dispose();
+  }
+}
+
+class _ConnectedButtonGroupState<T> extends State<ConnectedButtonGroup<T>>
+    with TickerProviderStateMixin {
+  final List<_SegmentEntry<T>> _entries = <_SegmentEntry<T>>[];
+  final List<_SegmentEntry<T>> _disposing = <_SegmentEntry<T>>[];
+  T? _pressedValue;
+  T? _lastPressedValue;
+  bool _reducedMotion = false;
+  bool _disposeScheduled = false;
 
   /// Share of the row the pressed button grows by.
   static const double _pressGrowth = 0.15;
+
+  @override
+  void initState() {
+    super.initState();
+    for (var i = 0; i < widget.values.length; i++) {
+      _entries.add(
+        _createEntry(widget.values[i], widget.labels[i], initialValue: 1.0),
+      );
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _reducedMotion = reduceMotion(context);
+  }
+
+  _SegmentEntry<T> _createEntry(
+    T value,
+    String label, {
+    required double initialValue,
+  }) {
+    final controller = AnimationController(
+      vsync: this,
+      duration: _reducedMotion
+          ? Duration.zero
+          : SpringCurve.fastSpatial.duration,
+      reverseDuration: _reducedMotion
+          ? Duration.zero
+          : SpringCurve.defaultEffects.duration,
+      value: initialValue,
+    );
+    final entry = _SegmentEntry<T>(
+      value: value,
+      label: label,
+      controller: controller,
+    );
+    controller.addStatusListener((status) {
+      if (status == AnimationStatus.dismissed && entry.exiting && mounted) {
+        setState(() {
+          _entries.remove(entry);
+        });
+        _scheduleDispose(entry);
+      }
+    });
+    return entry;
+  }
+
+  void _startExit(_SegmentEntry<T> entry) {
+    entry.exiting = true;
+    entry.controller.reverseDuration = _reducedMotion
+        ? Duration.zero
+        : SpringCurve.defaultEffects.duration;
+    entry.controller.reverse();
+  }
+
+  void _scheduleDispose(_SegmentEntry<T> entry) {
+    _disposing.add(entry);
+    if (_disposeScheduled) {
+      return;
+    }
+    _disposeScheduled = true;
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      _disposeScheduled = false;
+      for (final item in _disposing) {
+        item.dispose();
+      }
+      _disposing.clear();
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant ConnectedButtonGroup<T> oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final nextSet = widget.values.toSet();
+    if (_pressedValue != null && !nextSet.contains(_pressedValue)) {
+      _pressedValue = null;
+    }
+    if (_lastPressedValue != null && !nextSet.contains(_lastPressedValue)) {
+      _lastPressedValue = null;
+    }
+
+    final oldByValue = <T, _SegmentEntry<T>>{
+      for (final entry in _entries) entry.value: entry,
+    };
+    final afterRemoved = <T?, List<_SegmentEntry<T>>>{};
+    T? anchor;
+    for (final entry in _entries) {
+      if (nextSet.contains(entry.value)) {
+        anchor = entry.value;
+      } else if (!_reducedMotion) {
+        afterRemoved
+            .putIfAbsent(anchor, () => <_SegmentEntry<T>>[])
+            .add(entry);
+      } else {
+        _scheduleDispose(entry);
+      }
+    }
+
+    final updated = <_SegmentEntry<T>>[];
+    for (final leading in afterRemoved[null] ?? <_SegmentEntry<T>>[]) {
+      _startExit(leading);
+      updated.add(leading);
+    }
+
+    for (var i = 0; i < widget.values.length; i++) {
+      final value = widget.values[i];
+      final label = widget.labels[i];
+      final existing = oldByValue[value];
+      final _SegmentEntry<T> entry;
+      if (existing != null) {
+        existing.label = label;
+        existing.exiting = false;
+        existing.controller.duration = _reducedMotion
+            ? Duration.zero
+            : SpringCurve.fastSpatial.duration;
+        if (!existing.controller.isCompleted) {
+          existing.controller.forward();
+        }
+        entry = existing;
+      } else {
+        entry = _createEntry(
+          value,
+          label,
+          initialValue: _reducedMotion ? 1.0 : 0.0,
+        );
+        if (!_reducedMotion) {
+          entry.controller.forward();
+        }
+      }
+      updated.add(entry);
+      final trailing = afterRemoved[value];
+      if (trailing != null) {
+        for (final removed in trailing) {
+          _startExit(removed);
+          updated.add(removed);
+        }
+      }
+    }
+
+    _entries
+      ..clear()
+      ..addAll(updated);
+  }
+
+  @override
+  void dispose() {
+    for (final entry in _entries) {
+      entry.dispose();
+    }
+    for (final entry in _disposing) {
+      entry.dispose();
+    }
+    _entries.clear();
+    _disposing.clear();
+    super.dispose();
+  }
 
   void _select(T value) {
     final callback = widget.onSelected;
@@ -392,33 +618,55 @@ class _ConnectedButtonGroupState<T> extends State<ConnectedButtonGroup<T>> {
     callback(value);
   }
 
-  Widget _segment(int index, _SegmentPosition position) {
-    final value = widget.values[index];
+  Widget _segment(_SegmentEntry<T> entry, _SegmentPosition position) {
+    final value = entry.value;
+    final interactive = widget.onSelected != null && !entry.exiting;
     return _Segment(
-      label: widget.labels[index],
+      key: ValueKey<T>(value),
+      label: entry.label,
       selected: value == widget.selected,
       position: position,
-      pressed: _pressed == index,
-      onPressedChanged: widget.onSelected == null
+      pressed: _pressedValue == value && !entry.exiting,
+      onPressedChanged: !interactive
           ? null
-          : (pressed) => setState(
-              () => _pressed = pressed
-                  ? index
-                  : (_pressed == index ? null : _pressed),
-            ),
-      onPressed: widget.onSelected == null ? null : () => _select(value),
+          : (pressed) => setState(() {
+              if (pressed) {
+                _pressedValue = value;
+                _lastPressedValue = value;
+              } else if (_pressedValue == value) {
+                _pressedValue = null;
+              }
+            }),
+      onPressed: !interactive ? null : () => _select(value),
     );
+  }
+
+  _SegmentPosition _positionFor(int index, int count) {
+    if (count <= 1) {
+      return _SegmentPosition.alone;
+    }
+    if (index == 0) {
+      return _SegmentPosition.first;
+    }
+    if (index == count - 1) {
+      return _SegmentPosition.last;
+    }
+    return _SegmentPosition.middle;
   }
 
   @override
   Widget build(BuildContext context) {
-    final count = widget.values.length;
+    final activeEntries = _entries
+        .where((entry) => !entry.exiting)
+        .toList(growable: false);
+    final activeCount = activeEntries.length;
     final minWidth = widget.minSegmentWidth;
     return LayoutBuilder(
       builder: (context, constraints) {
         final fits =
             !constraints.hasBoundedWidth ||
-            constraints.maxWidth >= count * minWidth + (count - 1) * 2;
+            constraints.maxWidth >=
+                activeCount * minWidth + math.max(0, activeCount - 1) * 2;
         if (!fits) {
           // Even grid of standalone pills, so long option lists such as the
           // six sample rates stay compact on phones.
@@ -428,15 +676,22 @@ class _ConnectedButtonGroupState<T> extends State<ConnectedButtonGroup<T>> {
           );
           return Column(
             children: <Widget>[
-              for (var start = 0; start < count; start += perRow) ...<Widget>[
+              for (
+                var start = 0;
+                start < activeCount;
+                start += perRow
+              ) ...<Widget>[
                 if (start > 0) const SizedBox(height: 8),
                 Row(
                   children: <Widget>[
                     for (var column = 0; column < perRow; column++) ...<Widget>[
                       if (column > 0) const SizedBox(width: 8),
                       Expanded(
-                        child: start + column < count
-                            ? _segment(start + column, _SegmentPosition.alone)
+                        child: start + column < activeCount
+                            ? _segment(
+                                activeEntries[start + column],
+                                _SegmentPosition.alone,
+                              )
                             : const SizedBox.shrink(),
                       ),
                     ],
@@ -446,52 +701,159 @@ class _ConnectedButtonGroupState<T> extends State<ConnectedButtonGroup<T>> {
             ],
           );
         }
-        final width = constraints.maxWidth - (count - 1) * 2;
-        return SizedBox(
-          height: _SegmentState.height,
-          child: Row(
-            children: <Widget>[
-              for (var index = 0; index < count; index++) ...<Widget>[
-                if (index > 0) const SizedBox(width: 2),
-                // The last segment takes the remaining width, so rounding in
-                // the animated widths can never overflow the row.
-                if (index == count - 1)
-                  Expanded(
-                    child: _segment(
-                      index,
-                      count == 1
-                          ? _SegmentPosition.alone
-                          : _SegmentPosition.last,
-                    ),
-                  )
-                else
-                  SpringValue(
-                    value: _pressed == null
-                        ? 1
-                        : _pressed == index
-                        ? 1 + _pressGrowth * (count - 1)
-                        : 1 - _pressGrowth,
-                    spring: SpringCurve.fastSpatial,
-                    builder: (context, weight, child) => SizedBox(
-                      width: math.max(0, width * weight / count),
-                      child: child,
-                    ),
-                    child: _segment(
-                      index,
-                      count == 1
-                          ? _SegmentPosition.alone
-                          : index == 0
-                          ? _SegmentPosition.first
-                          : index == count - 1
-                          ? _SegmentPosition.last
-                          : _SegmentPosition.middle,
-                    ),
-                  ),
+
+        if (!constraints.hasBoundedWidth) {
+          return SizedBox(
+            height: _SegmentState.height,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                for (var i = 0; i < activeCount; i++) ...<Widget>[
+                  if (i > 0) const SizedBox(width: 2),
+                  _segment(activeEntries[i], _positionFor(i, activeCount)),
+                ],
               ],
-            ],
+            ),
+          );
+        }
+
+        return AnimatedBuilder(
+          animation: Listenable.merge(<Listenable>[
+            for (final entry in _entries) entry.controller,
+          ]),
+          builder: (context, _) => SpringValue(
+            value: _pressedValue == null ? 0.0 : 1.0,
+            spring: SpringCurve.fastSpatial,
+            builder: (context, press, _) {
+              final count = _entries.length;
+              if (count == 0) {
+                return const SizedBox(height: _SegmentState.height);
+              }
+              final presences = <double>[
+                for (final entry in _entries)
+                  entry.presence.value.clamp(0.0, 1.3),
+              ];
+              final gaps = <double>[
+                for (var i = 0; i < count; i++)
+                  i == 0
+                      ? 0.0
+                      : 2.0 * math.min(presences[i - 1], presences[i]).clamp(0.0, 1.0),
+              ];
+              var totalGap = 0.0;
+              for (final gap in gaps) {
+                totalGap += gap;
+              }
+              final availableWidth = math.max(
+                0.0,
+                constraints.maxWidth - totalGap,
+              );
+              final weights = <double>[];
+              var totalWeight = 0.0;
+              for (var i = 0; i < count; i++) {
+                final entry = _entries[i];
+                final double pressWeight;
+                if (entry.exiting ||
+                    _lastPressedValue == null ||
+                    activeCount <= 1) {
+                  pressWeight = 1.0;
+                } else if (entry.value == _lastPressedValue) {
+                  pressWeight = 1.0 + _pressGrowth * (activeCount - 1) * press;
+                } else {
+                  pressWeight = 1.0 - _pressGrowth * press;
+                }
+                final w = math.max(0.0, presences[i] * pressWeight);
+                weights.add(w);
+                totalWeight += w;
+              }
+
+              final widths = <double>[
+                for (final w in weights)
+                  totalWeight > 0 ? availableWidth * (w / totalWeight) : 0.0,
+              ];
+              var expandIndex = count - 1;
+              for (var i = count - 1; i >= 0; i--) {
+                if (!_entries[i].exiting && widths[i] > 0) {
+                  expandIndex = i;
+                  break;
+                }
+              }
+
+              return SizedBox(
+                height: _SegmentState.height,
+                child: Row(
+                  children: <Widget>[
+                    for (var i = 0; i < count; i++) ...<Widget>[
+                      if (gaps[i] > 0) SizedBox(width: gaps[i]),
+                      if (i == expandIndex && !_entries[i].exiting)
+                        Expanded(
+                          child: _buildSegmentCell(
+                            _entries[i],
+                            _positionFor(i, count),
+                            availableWidth,
+                            activeCount,
+                            expand: true,
+                            targetWidth: widths[i],
+                          ),
+                        )
+                      else
+                        SizedBox(
+                          width: widths[i],
+                          child: _buildSegmentCell(
+                            _entries[i],
+                            _positionFor(i, count),
+                            availableWidth,
+                            activeCount,
+                            expand: false,
+                            targetWidth: widths[i],
+                          ),
+                        ),
+                    ],
+                  ],
+                ),
+              );
+            },
           ),
         );
       },
+    );
+  }
+
+  Widget _buildSegmentCell(
+    _SegmentEntry<T> entry,
+    _SegmentPosition position,
+    double availableWidth,
+    int activeCount, {
+    required bool expand,
+    required double targetWidth,
+  }) {
+    final segment = _segment(entry, position);
+    final animatingPresence =
+        entry.exiting ||
+        entry.controller.isAnimating ||
+        entry.presence.value < 0.999;
+    if (!animatingPresence) {
+      return segment;
+    }
+    final naturalDenominator = math.max(
+      1,
+      activeCount + (entry.exiting ? 1 : 0),
+    );
+    final naturalWidth = math.max(
+      widget.minSegmentWidth,
+      availableWidth / naturalDenominator,
+    );
+    return ClipRect(
+      child: Opacity(
+        opacity: entry.opacity.value.clamp(0.0, 1.0),
+        child: OverflowBox(
+          alignment: Alignment.center,
+          minWidth: naturalWidth,
+          maxWidth: naturalWidth,
+          minHeight: _SegmentState.height,
+          maxHeight: _SegmentState.height,
+          child: IgnorePointer(ignoring: entry.exiting, child: segment),
+        ),
+      ),
     );
   }
 }
@@ -500,6 +862,7 @@ enum _SegmentPosition { first, middle, last, alone }
 
 class _Segment extends StatefulWidget {
   const _Segment({
+    super.key,
     required this.label,
     required this.selected,
     required this.position,
