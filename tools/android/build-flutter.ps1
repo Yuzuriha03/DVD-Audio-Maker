@@ -1,4 +1,7 @@
-param([switch]$Offline)
+param(
+    [switch]$Offline,
+    [switch]$AllowDebugSigning
+)
 
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path (Join-Path $PSScriptRoot "../..")).Path
@@ -15,6 +18,52 @@ if ($Offline) {
     $pubArgs = @("--offline", "--enforce-lockfile")
 } else {
     $env:PUB_HOSTED_URL = "https://pub.flutter-io.cn"
+}
+if ($AllowDebugSigning) {
+    $env:DVDA_ALLOW_DEBUG_SIGNING = "1"
+} else {
+    [Environment]::SetEnvironmentVariable("DVDA_ALLOW_DEBUG_SIGNING", $null, "Process")
+}
+
+function Get-GradleWrapperHash {
+    param([string]$Url)
+    Add-Type -AssemblyName System.Numerics
+    $md5 = [System.Security.Cryptography.MD5]::Create()
+    try {
+        $bytes = $md5.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($Url))
+    } finally {
+        $md5.Dispose()
+    }
+    # BigInteger expects little-endian; append a trailing zero byte so the hash is unsigned.
+    [Array]::Reverse($bytes)
+    $unsigned = New-Object byte[] ($bytes.Length + 1)
+    [Array]::Copy($bytes, 0, $unsigned, 0, $bytes.Length)
+    $value = [System.Numerics.BigInteger]::new($unsigned)
+    if ($value.IsZero) { return "0" }
+    $alphabet = "0123456789abcdefghijklmnopqrstuvwxyz"
+    $radix = [System.Numerics.BigInteger]::new(36)
+    $chars = New-Object System.Collections.Generic.List[char]
+    while ($value -gt [System.Numerics.BigInteger]::Zero) {
+        $rem = [System.Numerics.BigInteger]::Zero
+        $value = [System.Numerics.BigInteger]::DivRem($value, $radix, [ref]$rem)
+        $chars.Add($alphabet[[int]$rem])
+    }
+    $chars.Reverse()
+    return (-join $chars)
+}
+
+function Find-InstalledGradleDistribution {
+    param(
+        [string]$DistributionRoot,
+        [string]$Hash,
+        [string]$Version
+    )
+    $candidate = Join-Path (Join-Path $DistributionRoot $Hash) "gradle-$Version"
+    if ((Test-Path -LiteralPath (Join-Path $candidate "bin/gradle.bat") -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $candidate "lib/gradle-launcher-$Version.jar") -PathType Leaf)) {
+        return $candidate
+    }
+    return $null
 }
 $env:GRADLE_OPTS = "-Dorg.gradle.daemon=false"
 [Environment]::SetEnvironmentVariable("DVDA_ANDROID_NDK", (Join-Path $root "build/android-ndk-r30"), "Process")
@@ -110,46 +159,78 @@ try {
     Write-Output "FontSha256=$fontSha256"
 
     $gradleDistributionRoot = Join-Path $root "build/gradle-home/wrapper/dists/gradle-$gradleVersion-all"
-    $installedGradle = Get-ChildItem -Path $gradleDistributionRoot -Directory -ErrorAction SilentlyContinue |
-        ForEach-Object { Join-Path $_.FullName "gradle-$gradleVersion" } |
-        Where-Object {
-            (Test-Path -LiteralPath (Join-Path $_ "bin/gradle.bat") -PathType Leaf) -and
-            (Test-Path -LiteralPath (Join-Path $_ "lib/gradle-launcher-$gradleVersion.jar") -PathType Leaf)
-        } | Select-Object -First 1
-    if ($null -ne $installedGradle) {
-        # Reuse the verified unpacked distribution under its original wrapper
-        # key. Do not switch to file:///, which creates a second cache key and
-        # needlessly extracts thousands of small source files again.
-        $installedMarker = Join-Path (Split-Path -Parent $installedGradle) "gradle-$gradleVersion-all.zip.ok"
+    $officialGradleUrl = "https://services.gradle.org/distributions/gradle-$gradleVersion-all.zip"
+    $huaweiGradleUrl = "https://mirrors.huaweicloud.com/gradle/gradle-$gradleVersion-all.zip"
+    $officialHash = Get-GradleWrapperHash -Url $officialGradleUrl
+    $huaweiHash = Get-GradleWrapperHash -Url $huaweiGradleUrl
+    $officialGradle = Find-InstalledGradleDistribution -DistributionRoot $gradleDistributionRoot -Hash $officialHash -Version $gradleVersion
+    $huaweiGradle = if ($null -eq $officialGradle) {
+        Find-InstalledGradleDistribution -DistributionRoot $gradleDistributionRoot -Hash $huaweiHash -Version $gradleVersion
+    } else {
+        $null
+    }
+    if ($null -ne $officialGradle) {
+        # Reuse the verified unpacked official distribution without modifying
+        # gradle-wrapper.properties.
+        $installedMarker = Join-Path (Split-Path -Parent $officialGradle) "gradle-$gradleVersion-all.zip.ok"
         if (-not (Test-Path -LiteralPath $installedMarker)) {
             New-Item -ItemType File -Path $installedMarker | Out-Null
         }
-        Write-Output "Gradle=$installedGradle"
-    } else {
-    $gradleZip = Join-Path $root "build/gradle-$gradleVersion-all.zip"
-    if (-not (Test-Path -LiteralPath $gradleZip)) {
-        $cachedZip = Get-ChildItem -Path $gradleDistributionRoot `
-            -Filter "gradle-$gradleVersion-all.zip" -File -Recurse -ErrorAction SilentlyContinue |
-            Select-Object -First 1
-        if ($null -ne $cachedZip) { $gradleZip = $cachedZip.FullName }
-    }
-    if (Test-Path -LiteralPath $gradleZip) {
-        $wrapperProperties = Join-Path $stagedApp "android/gradle/wrapper/gradle-wrapper.properties"
-        $distributionUrl = ([System.Uri]$gradleZip).AbsoluteUri
-        $wrapperText = [System.IO.File]::ReadAllText($wrapperProperties)
-        $wrapperText = $wrapperText -replace "distributionUrl=.*", "distributionUrl=$distributionUrl"
-        [System.IO.File]::WriteAllText($wrapperProperties, $wrapperText)
-    } elseif ($Offline) {
-        throw "The local Gradle $gradleVersion distribution is missing. Prepare it before an offline build."
-    } else {
-        # No local distribution: use the verified Huawei mirror. Aliyun's
-        # /gradle/gradle-$gradleVersion-all.zip currently returns 404, so it cannot serve
-        # as a real distribution mirror. Never fall back to services.gradle.org.
+        Write-Output "Gradle=$officialGradle"
+    } elseif ($null -ne $huaweiGradle) {
+        # Reuse the verified unpacked Huawei mirror distribution under its
+        # original wrapper key.
         $wrapperProperties = Join-Path $stagedApp "android/gradle/wrapper/gradle-wrapper.properties"
         $wrapperText = [System.IO.File]::ReadAllText($wrapperProperties)
         $wrapperText = $wrapperText -replace "distributionUrl=.*", "distributionUrl=https\://mirrors.huaweicloud.com/gradle/gradle-$gradleVersion-all.zip"
         [System.IO.File]::WriteAllText($wrapperProperties, $wrapperText)
+        $installedMarker = Join-Path (Split-Path -Parent $huaweiGradle) "gradle-$gradleVersion-all.zip.ok"
+        if (-not (Test-Path -LiteralPath $installedMarker)) {
+            New-Item -ItemType File -Path $installedMarker | Out-Null
+        }
+        Write-Output "Gradle=$huaweiGradle"
+    } else {
+        $gradleZip = Join-Path $root "build/gradle-$gradleVersion-all.zip"
+        if (-not (Test-Path -LiteralPath $gradleZip)) {
+            $cachedZip = Get-ChildItem -Path $gradleDistributionRoot `
+                -Filter "gradle-$gradleVersion-all.zip" -File -Recurse -ErrorAction SilentlyContinue |
+                Select-Object -First 1
+            if ($null -ne $cachedZip) { $gradleZip = $cachedZip.FullName }
+        }
+        if (Test-Path -LiteralPath $gradleZip) {
+            $wrapperProperties = Join-Path $stagedApp "android/gradle/wrapper/gradle-wrapper.properties"
+            $distributionUrl = ([System.Uri]$gradleZip).AbsoluteUri
+            $wrapperText = [System.IO.File]::ReadAllText($wrapperProperties)
+            $wrapperText = $wrapperText -replace "distributionUrl=.*", "distributionUrl=$distributionUrl"
+            [System.IO.File]::WriteAllText($wrapperProperties, $wrapperText)
+        } elseif ($Offline) {
+            throw "The local Gradle $gradleVersion distribution is missing. Prepare it before an offline build."
+        } else {
+            # No local distribution: use the verified Huawei mirror. Aliyun's
+            # /gradle/gradle-$gradleVersion-all.zip currently returns 404, so it cannot serve
+            # as a real distribution mirror. Never fall back to services.gradle.org.
+            $wrapperProperties = Join-Path $stagedApp "android/gradle/wrapper/gradle-wrapper.properties"
+            $wrapperText = [System.IO.File]::ReadAllText($wrapperProperties)
+            $wrapperText = $wrapperText -replace "distributionUrl=.*", "distributionUrl=https\://mirrors.huaweicloud.com/gradle/gradle-$gradleVersion-all.zip"
+            [System.IO.File]::WriteAllText($wrapperProperties, $wrapperText)
+        }
     }
+
+    $hasReleaseEnv = (@(
+        $env:DVDA_KEYSTORE_PATH,
+        $env:DVDA_KEYSTORE_PASSWORD,
+        $env:DVDA_KEY_ALIAS,
+        $env:DVDA_KEY_PASSWORD
+    ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }).Count -gt 0
+    $keyPropertiesPath = Join-Path $app "android/key.properties"
+    if ($hasReleaseEnv) {
+        Write-Output "Signing=release (env)"
+    } elseif (Test-Path -LiteralPath $keyPropertiesPath -PathType Leaf) {
+        Write-Output "Signing=release (key.properties)"
+    } elseif ($AllowDebugSigning) {
+        Write-Output "Signing=debug (-AllowDebugSigning)"
+    } else {
+        Write-Output "Signing=unsigned"
     }
 
     $native = Join-Path $stagedApp "android/app/src/main/jniLibs/arm64-v8a"

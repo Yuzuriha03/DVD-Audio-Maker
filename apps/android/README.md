@@ -37,8 +37,18 @@ Compose/classic View 业务界面，也不使用手写 JNI 业务桥。
 
 APK 由 Flutter/Gradle 打包和签名，不做二次 ZIP 重写。`useLegacyPackaging = false`，
 JNI 原生库以非压缩方式存放，发布包需核对 16 KiB 对齐。`stripReleaseNativeSymbols`
-在打包前剥离原生库的调试符号。当前脚本使用本机 debug keystore 签名，供直接安装，
-不是 Google Play 上传签名。实际签名方案和证书以 `apksigner verify` 的结果为准。
+在打包前剥离原生库的调试符号。
+
+仓库提交的 Gradle 与 Wrapper 配置指向官方上游源（`google()`、`mavenCentral()`、
+`gradlePluginPortal()`、`services.gradle.org`）；通过 `build-flutter.ps1` 构建时，
+仅由本地 `tools/android/gradle-mirrors.init.gradle.kts` 注入国内镜像加速。
+
+未提供正式发布密钥时，release 构建默认输出**未签名 APK**；需要直接生成可安装的正式包时，
+可通过以下任一方式配置发布签名（环境变量优先）：
+
+- 环境变量：`DVDA_KEYSTORE_PATH`、`DVDA_KEYSTORE_PASSWORD`、`DVDA_KEY_ALIAS`（PKCS12 可省略 `DVDA_KEY_PASSWORD`，默认与 `DVDA_KEYSTORE_PASSWORD` 相同；不同时请单独设置）。
+- 本地配置文件（已被 `.gitignore` 忽略）：`apps/android/android/key.properties`，包含 `storeFile`（请填写仓库外的**绝对路径**）、`storePassword`、`keyAlias` 与可选的 `keyPassword`。
+- 仅本地测试安装时，可向 `build-flutter.ps1` 传入 `-AllowDebugSigning` 临时使用 debug 签名；切勿将其用于正式发布。实际签名方案和证书以 `apksigner verify` 的结果为准。
 
 复制 APK 后，脚本调用 `tools/android/release-metadata.ps1` 在 APK 旁生成
 `release-build.json`，记录 commit、versionName/versionCode、`android-arm64` /

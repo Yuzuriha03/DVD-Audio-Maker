@@ -114,7 +114,11 @@ DVD-Audio-Maker*.zip
 *.token
 *.pem
 *.key
+*.jks
+*.keystore
+*.p12
 apps/android/debug.keystore
+apps/android/android/key.properties
 .env
 .env.*
 settings.json
