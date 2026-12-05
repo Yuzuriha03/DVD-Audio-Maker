@@ -14,40 +14,78 @@ String licenseTitle(String asset) {
   return dot > 0 ? name.substring(0, dot) : name;
 }
 
-/// Whether [asset] is a license body that should reflow to the window width.
+/// Whether [asset] is a license or notice body that should reflow to the window
+/// width.
 ///
-/// LICENSE and FFMPEG-LICENSE are hard-wrapped upstream, so their breaks are
-/// formatting rather than content. The notice and third-party files use their
-/// breaks as structure (indented items, one fact per line) and stay as
-/// written.
+/// LICENSE, FFMPEG-LICENSE, and the NOTICE files contain hard-wrapped license
+/// prose whose in-paragraph line breaks are formatting rather than content.
+/// The third-party summary files use line breaks as structure (indented items,
+/// one fact per line) and stay as written.
 bool reflowsLicenseText(String asset) =>
     asset.endsWith('/LICENSE.txt') ||
-    asset.endsWith('/FFMPEG-LICENSE.txt');
+    asset.endsWith('/FFMPEG-LICENSE.txt') ||
+    asset.endsWith('/NOTICE-Image.txt') ||
+    asset.endsWith('/NOTICE-Menu.txt');
 
-/// Reflows bundled license text for the window it is shown in.
+final RegExp _licenseRuleOrBanner = RegExp(r'^([=-])\1{2,}$|^---\s.+\s---$');
+final RegExp _licenseBulletItem = RegExp(r'^[*•-]\s+');
+final RegExp _licenseOrderedItem = RegExp(r'^(?:\d+\.\s+|\([a-z]\)\s+)');
+
+/// Reflows bundled license and notice text for the window it is shown in.
 ///
-/// License files ship with hard line breaks inside each paragraph, which
-/// pins the text to the file's own width instead of letting it wrap to the
-/// screen. Blank lines still separate paragraphs; every other break is
-/// dropped, so the text reflows with the available width.
+/// License and notice files ship with hard line breaks inside each paragraph,
+/// which pins the text to the file's own width instead of letting it wrap to
+/// the screen. Blank lines still separate paragraphs, while structural dividers,
+/// section banners, and list/clause starts keep their line boundaries; every
+/// other in-paragraph break is dropped so prose reflows to the screen width.
 String reflowLicenseText(String text) {
-  final paragraphs = <String>[];
+  final blocks = <String>[];
+  final blockLines = <String>[];
   final current = <String>[];
+
+  void flushCurrent() {
+    if (current.isNotEmpty) {
+      blockLines.add(current.join(' '));
+      current.clear();
+    }
+  }
+
+  void flushBlock() {
+    flushCurrent();
+    if (blockLines.isNotEmpty) {
+      blocks.add(blockLines.join('\n'));
+      blockLines.clear();
+    }
+  }
+
   for (final line in text.split('\n')) {
     final words = line.trim();
     if (words.isEmpty) {
-      if (current.isNotEmpty) {
-        paragraphs.add(current.join(' '));
-        current.clear();
-      }
+      flushBlock();
       continue;
+    }
+    if (_licenseRuleOrBanner.hasMatch(words)) {
+      flushCurrent();
+      blockLines.add(words);
+      continue;
+    }
+    if (current.isNotEmpty) {
+      final prev = current.last;
+      if (_licenseBulletItem.hasMatch(words)) {
+        flushCurrent();
+      } else if (_licenseOrderedItem.hasMatch(words) &&
+          (prev.endsWith('.') ||
+              prev.endsWith(':') ||
+              prev.endsWith(';') ||
+              prev.endsWith('; and') ||
+              prev.endsWith('; or'))) {
+        flushCurrent();
+      }
     }
     current.add(words);
   }
-  if (current.isNotEmpty) {
-    paragraphs.add(current.join(' '));
-  }
-  return paragraphs.join('\n\n');
+  flushBlock();
+  return blocks.join('\n\n');
 }
 
 /// Author, project and offline license information bundled with the app.
