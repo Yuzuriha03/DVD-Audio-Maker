@@ -1025,11 +1025,68 @@ void main() {
     );
   });
 
-  test('only the license bodies reflow', () {
+  test('license text drops in-paragraph breaks and keeps paragraph gaps', () {
+    const source = 'first line\nsecond line\n\n  indented third\n\nlast';
+    expect(
+      reflowLicenseText(source),
+      'first line second line\n\nindented third\n\nlast',
+    );
+  });
+
+  test('license bodies and notices reflow while third-party summaries stay fixed', () {
     expect(reflowsLicenseText('assets/licenses/LICENSE.txt'), isTrue);
     expect(reflowsLicenseText('assets/licenses/FFMPEG-LICENSE.txt'), isTrue);
+    expect(reflowsLicenseText('assets/licenses/NOTICE-Menu.txt'), isTrue);
+    expect(reflowsLicenseText('assets/licenses/NOTICE-Image.txt'), isTrue);
     expect(reflowsLicenseText('assets/licenses/THIRD-PARTY.txt'), isFalse);
-    expect(reflowsLicenseText('assets/licenses/NOTICE-Menu.txt'), isFalse);
-    expect(reflowsLicenseText('assets/licenses/NOTICE-Image.txt'), isFalse);
+    expect(reflowsLicenseText('assets/licenses/THIRD-PARTY.en.txt'), isFalse);
+  });
+
+  test('notice reflow preserves dividers, banners, and list boundaries', () {
+    const source = '''
+========================================================================
+adler2 2.0.1 — 0BSD OR MIT OR Apache-2.0
+
+--- LICENSE-MIT ---
+Permission is hereby granted,
+free of charge, to any person.
+
+------------------------------------------------------------------------
+MIT body line one
+MIT body line two
+------------------------------------------------------------------------
+
+   * Redistributions of source code must retain
+the notice.
+   * Redistributions in binary form must reproduce
+the notice.
+
+    4. Redistribution. You may reproduce copies provided that you meet the following conditions:
+        (a) You must give recipients a copy; and
+        (b) You must mark modified files.
+
+released under section
+7. This requirement modifies section 4.
+
+offer you this license, and
+(2) keep all notices intact.
+''';
+    expect(
+      reflowLicenseText(source),
+      '========================================================================\n'
+      'adler2 2.0.1 — 0BSD OR MIT OR Apache-2.0\n\n'
+      '--- LICENSE-MIT ---\n'
+      'Permission is hereby granted, free of charge, to any person.\n\n'
+      '------------------------------------------------------------------------\n'
+      'MIT body line one MIT body line two\n'
+      '------------------------------------------------------------------------\n\n'
+      '* Redistributions of source code must retain the notice.\n'
+      '* Redistributions in binary form must reproduce the notice.\n\n'
+      '4. Redistribution. You may reproduce copies provided that you meet the following conditions:\n'
+      '(a) You must give recipients a copy; and\n'
+      '(b) You must mark modified files.\n\n'
+      'released under section 7. This requirement modifies section 4.\n\n'
+      'offer you this license, and (2) keep all notices intact.',
+    );
   });
 }
