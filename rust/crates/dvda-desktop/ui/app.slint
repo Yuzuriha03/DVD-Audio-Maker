@@ -19,6 +19,7 @@ import {
     NavItem,
     PathCard,
     ProgressBar,
+    Reveal,
     RowDivider,
     Segmented,
     SettingsCard,
@@ -42,26 +43,59 @@ component Group inherits VerticalLayout {
     @children
 }
 
-// Scrollable page body whose content column is centered and width-limited.
+// Scrollable page with a pinned WinUI 3 Fluent header that enters together
+// with the page body. Inactive pages keep a fixed inner width so window
+// resizing only reflows the currently visible page.
 component ScrollPage inherits Rectangle {
     in property <bool> active;
     in property <length> gutter;
+    in property <string> title;
+    in property <string> description;
     visible: root.active;
     opacity: root.active ? 1 : 0;
-    animate opacity { duration: 180ms; easing: ease-out; }
-    scroll := ScrollView {
-        y: root.active ? 0px : 14px;
-        animate y { duration: 260ms; easing: cubic-bezier(0.1, 0.9, 0.2, 1); }
-        width: 100%;
-        height: 100%;
+    clip: true;
+    animate opacity { duration: Theme.motion-normal; easing: ease-out; }
+
+    VerticalLayout {
+        y: root.active ? 0px : 18px;
+        animate y { duration: Theme.motion-slow; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
+        height: parent.height;
+        spacing: 0px;
+
         VerticalLayout {
-            width: scroll.visible-width;
-            padding-left: root.gutter;
-            padding-right: root.gutter;
-            padding-top: 4px;
-            padding-bottom: 32px;
-            alignment: start;
-            @children
+            padding-left: root.active ? root.gutter : Theme.page-padding;
+            padding-right: root.active ? root.gutter : Theme.page-padding;
+            padding-top: 24px;
+            padding-bottom: 16px;
+            spacing: 4px;
+            Text {
+                text: root.title;
+                color: Theme.text;
+                font-size: Theme.title;
+                font-weight: 600;
+                overflow: elide;
+                accessible-role: text;
+            }
+            Text {
+                text: root.description;
+                color: Theme.text-secondary;
+                font-size: Theme.body;
+                overflow: elide;
+            }
+        }
+
+        scroll := ScrollView {
+            vertical-stretch: 1;
+            width: 100%;
+            VerticalLayout {
+                width: root.active ? scroll.visible-width : 760px;
+                padding-left: root.active ? root.gutter : Theme.page-padding;
+                padding-right: root.active ? root.gutter : Theme.page-padding;
+                padding-top: 4px;
+                padding-bottom: 32px;
+                alignment: start;
+                @children
+            }
         }
     }
 }
@@ -105,6 +139,7 @@ export component AppWindow inherits Window {
     default-font-family: "Segoe UI Variable";
     default-font-size: 14px;
     background: mica-enabled ? Theme.window-backdrop : Theme.window-background;
+    animate background { duration: Theme.motion-normal; easing: ease-out; }
 
     pure callback lookup(string, int) -> string;
     pure callback field-help(string, int) -> string;
@@ -183,11 +218,10 @@ export component AppWindow inherits Window {
 
     property <bool> compact: root.width < 960px;
     property <length> pane-width: root.compact ? 68px : 268px;
-    property <length> gutter: max(Theme.page-padding, (root.width - root.pane-width - Theme.content-max-width) / 2);
-    property <length> content-width: root.width - root.pane-width - 2 * root.gutter;
+    property <length> gutter: max(Theme.page-padding, (root.width - nav-pane.width - Theme.content-max-width) / 2);
+    property <length> content-width: root.width - nav-pane.width - 2 * root.gutter;
     property <bool> log-toolbar-wide: root.content-width >= 900px;
-    property <string> page-title: root.active-page == 0 ? root.lookup("start", root.language) : root.active-page == 1 ? root.lookup("audio", root.language) : root.active-page == 2 ? root.lookup("menu", root.language) : root.active-page == 3 ? root.lookup("operation_section", root.language) : root.active-page == 5 ? root.lookup("prefs", root.language) : root.lookup("about", root.language);
-    property <string> page-description: root.active-page == 0 ? root.lookup("page_start_desc", root.language) : root.active-page == 1 ? root.lookup("page_audio_desc", root.language) : root.active-page == 2 ? root.lookup("page_menu_desc", root.language) : root.active-page == 3 ? root.lookup("page_task_desc", root.language) : root.active-page == 5 ? root.lookup("page_prefs_desc", root.language) : root.lookup("page_about_desc", root.language);
+    property <bool> last-format-lpcm: false;
     property <string> state-label: root.cancelling ? root.lookup("state_stopping", root.language) : root.status-kind == 1 ? root.lookup("state_running", root.language) : root.status-kind == 2 ? root.lookup("state_done", root.language) : root.status-kind == 3 ? root.lookup("state_failed", root.language) : root.status-kind == 4 ? root.lookup("state_cancelled", root.language) : root.lookup("state_ready", root.language);
 
     changed dark => {
@@ -195,8 +229,13 @@ export component AppWindow inherits Window {
         root.theme-changed(dark);
     }
     changed audio-mode => {
-        if audio-mode == 1 && bits-index > 1 {
-            bits-index = 1;
+        if audio-mode == 0 {
+            last-format-lpcm = false;
+        } else if audio-mode == 1 {
+            last-format-lpcm = true;
+            if bits-index > 1 {
+                bits-index = 1;
+            }
         }
     }
     changed log-text => {
@@ -215,43 +254,50 @@ export component AppWindow inherits Window {
         spacing: 0px;
 
         // Navigation pane
-        Rectangle {
+        nav-pane := Rectangle {
             width: root.pane-width;
-            animate width { duration: 200ms; easing: cubic-bezier(0.1, 0.9, 0.2, 1); }
+            clip: true;
+            animate width { duration: 220ms; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
             VerticalLayout {
                 padding-top: 14px;
                 padding-bottom: 12px;
                 padding-left: 10px;
                 padding-right: 10px;
                 spacing: 4px;
-                HorizontalLayout {
+                Rectangle {
                     height: 56px;
-                    padding-left: root.compact ? 6px : 8px;
-                    spacing: 12px;
-                    VerticalLayout {
-                        alignment: center;
-                        Image {
-                            source: @image-url("../../../../assets/dvd-audio-maker.png");
-                            width: 36px;
-                            height: 36px;
-                            image-fit: contain;
-                        }
+                    clip: true;
+                    Image {
+                        x: 6px;
+                        y: (parent.height - self.height) / 2;
+                        source: @image-url("../../../../assets/dvd-audio-maker.png");
+                        width: 36px;
+                        height: 36px;
+                        image-fit: contain;
                     }
-                    if !root.compact : VerticalLayout {
-                        alignment: center;
-                        spacing: 1px;
-                        Text {
-                            text: "DVD-Audio Maker";
-                            color: Theme.text;
-                            font-size: Theme.body;
-                            font-weight: 600;
-                            overflow: elide;
-                        }
-                        Text {
-                            text: root.version;
-                            color: Theme.text-tertiary;
-                            font-size: Theme.caption;
-                            overflow: elide;
+                    Rectangle {
+                        x: 54px;
+                        y: 0px;
+                        width: max(0px, parent.width - 54px);
+                        height: parent.height;
+                        opacity: root.compact ? 0 : 1;
+                        animate opacity { duration: 130ms; easing: ease-out; }
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 1px;
+                            Text {
+                                text: "DVD-Audio Maker";
+                                color: Theme.text;
+                                font-size: Theme.body;
+                                font-weight: 600;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: root.version;
+                                color: Theme.text-tertiary;
+                                font-size: Theme.caption;
+                                overflow: elide;
+                            }
                         }
                     }
                 }
@@ -278,33 +324,18 @@ export component AppWindow inherits Window {
             border-width: 1px;
             border-color: Theme.layer-stroke;
             clip: true;
+            animate background, border-color { duration: Theme.motion-normal; easing: ease-out; }
 
             VerticalLayout {
                 spacing: 0px;
 
-                // Page header
-                VerticalLayout {
-                    padding-left: root.gutter;
-                    padding-right: root.gutter;
-                    padding-top: 26px;
-                    padding-bottom: 18px;
-                    spacing: 4px;
-                    Text {
-                        text: root.page-title;
-                        color: Theme.text;
-                        font-size: Theme.title;
-                        font-weight: 600;
-                        overflow: elide;
-                        accessible-role: text;
-                    }
-                    Text {
-                        text: root.page-description;
-                        color: Theme.text-secondary;
-                        font-size: Theme.body;
-                        overflow: elide;
-                    }
-                    if root.update-version != "" : VerticalLayout {
-                        padding-top: 12px;
+                // Update banner (slides down smoothly when available)
+                Reveal {
+                    open: root.update-version != "";
+                    VerticalLayout {
+                        padding-left: root.gutter;
+                        padding-right: root.gutter;
+                        padding-top: 16px;
                         InfoBar {
                             severity: Severity.info;
                             title: root.lookup("update_available_title", root.language);
@@ -325,6 +356,8 @@ export component AppWindow inherits Window {
                     ScrollPage {
                         active: root.active-page == 0;
                         gutter: root.gutter;
+                        title: root.lookup("start", root.language);
+                        description: root.lookup("page_start_desc", root.language);
                         Group {
                             first: true;
                             title: root.lookup("group_source_output", root.language);
@@ -363,30 +396,37 @@ export component AppWindow inherits Window {
                                     accessible-label: root.lookup("title", root.language);
                                 }
                             }
-                            SettingsCard {
-                                icon: @image-url("icons/capacity.svg");
-                                title: root.lookup("capacity", root.language);
-                                description: root.field-help("DVDA_DISC_BYTES", root.language);
-                                enabled: !root.busy;
-                                Segmented {
-                                    width: 360px;
-                                    segment-min-width: 96px;
-                                    label: root.lookup("capacity", root.language);
-                                    model: [root.lookup("dvd5", root.language), root.lookup("dvd9", root.language), root.lookup("custom", root.language)];
-                                    current-index <=> root.capacity-index;
+                            VerticalLayout {
+                                spacing: 0px;
+                                SettingsCard {
+                                    icon: @image-url("icons/capacity.svg");
+                                    title: root.lookup("capacity", root.language);
+                                    description: root.field-help("DVDA_DISC_BYTES", root.language);
                                     enabled: !root.busy;
+                                    Segmented {
+                                        width: 360px;
+                                        segment-min-width: 96px;
+                                        label: root.lookup("capacity", root.language);
+                                        model: [root.lookup("dvd5", root.language), root.lookup("dvd9", root.language), root.lookup("custom", root.language)];
+                                        current-index <=> root.capacity-index;
+                                        enabled: !root.busy;
+                                    }
                                 }
-                            }
-                            if root.capacity-index == 2 : SettingsCard {
-                                icon: @image-url("icons/tag.svg");
-                                title: root.lookup("custom_bytes", root.language);
-                                enabled: !root.busy;
-                                LineEdit {
-                                    width: 200px;
-                                    text <=> root.custom-bytes;
-                                    input-type: number;
-                                    enabled: !root.busy;
-                                    accessible-label: root.lookup("custom_bytes", root.language);
+                                Reveal {
+                                    open: root.capacity-index == 2;
+                                    top-gap: Theme.card-gap;
+                                    SettingsCard {
+                                        icon: @image-url("icons/tag.svg");
+                                        title: root.lookup("custom_bytes", root.language);
+                                        enabled: !root.busy;
+                                        LineEdit {
+                                            width: 200px;
+                                            text <=> root.custom-bytes;
+                                            input-type: number;
+                                            enabled: !root.busy;
+                                            accessible-label: root.lookup("custom_bytes", root.language);
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -455,6 +495,8 @@ export component AppWindow inherits Window {
                     ScrollPage {
                         active: root.active-page == 1;
                         gutter: root.gutter;
+                        title: root.lookup("audio", root.language);
+                        description: root.lookup("page_audio_desc", root.language);
                         Group {
                             first: true;
                             title: root.lookup("group_encoding", root.language);
@@ -489,19 +531,26 @@ export component AppWindow inherits Window {
                                 }
                             }
                             VerticalLayout {
-                                padding-top: 4px;
-                                Note {
-                                    text: root.audio-mode == 1 ? root.lookup("lpcm_note", root.language) : root.audio-mode == 2 ? root.lookup("import_note", root.language) : root.lookup("mlp_note", root.language);
+                                spacing: 0px;
+                                VerticalLayout {
+                                    padding-top: 4px;
+                                    Note {
+                                        text: root.audio-mode == 1 ? root.lookup("lpcm_note", root.language) : root.audio-mode == 2 ? root.lookup("import_note", root.language) : root.lookup("mlp_note", root.language);
+                                    }
                                 }
-                            }
-                            if root.audio-mode == 2 : PathCard {
-                                icon: @image-url("icons/folder-open.svg");
-                                title: root.lookup("import_folder", root.language);
-                                description: root.field-help("DVDA_MLP_EXTERNAL_DIR", root.language);
-                                text <=> root.import-folder;
-                                browse-label: root.lookup("browse", root.language);
-                                enabled: !root.busy;
-                                browse => { root.browse-target("import"); }
+                                Reveal {
+                                    open: root.audio-mode == 2;
+                                    top-gap: Theme.card-gap;
+                                    PathCard {
+                                        icon: @image-url("icons/folder-open.svg");
+                                        title: root.lookup("import_folder", root.language);
+                                        description: root.field-help("DVDA_MLP_EXTERNAL_DIR", root.language);
+                                        text <=> root.import-folder;
+                                        browse-label: root.lookup("browse", root.language);
+                                        enabled: !root.busy;
+                                        browse => { root.browse-target("import"); }
+                                    }
+                                }
                             }
                         }
                         Group {
@@ -520,29 +569,37 @@ export component AppWindow inherits Window {
                                     enabled: !root.busy && root.audio-mode != 2;
                                 }
                             }
-                            SettingsCard {
-                                icon: @image-url("icons/bits.svg");
-                                title: root.lookup("bits", root.language);
-                                description: root.field-help("DVDA_MLP_BITS", root.language);
-                                enabled: !root.busy && root.audio-mode != 2;
-                                Segmented {
-                                    width: root.audio-mode == 1 ? 180px : 264px;
-                                    segment-min-width: 80px;
-                                    label: root.lookup("bits", root.language);
-                                    model: root.audio-mode == 1 ? ["16 bit", "24 bit"] : ["16 bit", "20 bit", "24 bit"];
-                                    current-index <=> root.bits-index;
+                            VerticalLayout {
+                                spacing: 0px;
+                                SettingsCard {
+                                    icon: @image-url("icons/bits.svg");
+                                    title: root.lookup("bits", root.language);
+                                    description: root.field-help("DVDA_MLP_BITS", root.language);
                                     enabled: !root.busy && root.audio-mode != 2;
+                                    Segmented {
+                                        width: (root.audio-mode == 1 || (root.audio-mode == 2 && root.last-format-lpcm)) ? 180px : 264px;
+                                        animate width { duration: 220ms; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
+                                        segment-min-width: 80px;
+                                        label: root.lookup("bits", root.language);
+                                        model: (root.audio-mode == 1 || (root.audio-mode == 2 && root.last-format-lpcm)) ? ["16 bit", "24 bit"] : ["16 bit", "20 bit", "24 bit"];
+                                        current-index <=> root.bits-index;
+                                        enabled: !root.busy && root.audio-mode != 2;
+                                    }
                                 }
-                            }
-                            if root.audio-mode != 2 && root.bits-index == 0 : SettingsCard {
-                                icon: @image-url("icons/wave.svg");
-                                title: root.lookup("dither16", root.language);
-                                description: root.field-help("DVDA_DITHER_16", root.language);
-                                enabled: !root.busy;
-                                Switch {
-                                    checked <=> root.dither;
-                                    enabled: !root.busy;
-                                    accessible-label: root.lookup("dither16", root.language);
+                                Reveal {
+                                    open: root.audio-mode != 2 && root.bits-index == 0;
+                                    top-gap: Theme.card-gap;
+                                    SettingsCard {
+                                        icon: @image-url("icons/wave.svg");
+                                        title: root.lookup("dither16", root.language);
+                                        description: root.field-help("DVDA_DITHER_16", root.language);
+                                        enabled: !root.busy;
+                                        Switch {
+                                            checked <=> root.dither;
+                                            enabled: !root.busy;
+                                            accessible-label: root.lookup("dither16", root.language);
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -552,109 +609,119 @@ export component AppWindow inherits Window {
                     ScrollPage {
                         active: root.active-page == 2;
                         gutter: root.gutter;
+                        title: root.lookup("menu", root.language);
+                        description: root.lookup("page_menu_desc", root.language);
                         Group {
                             first: true;
                             title: root.lookup("group_navigation", root.language);
-                            SettingsCard {
-                                icon: @image-url("icons/menu.svg");
-                                title: root.lookup("menu_enable", root.language);
-                                description: root.field-help("DVDA_MENU", root.language);
-                                enabled: !root.busy;
-                                Switch {
-                                    checked <=> root.menu-enabled;
+                            VerticalLayout {
+                                spacing: 0px;
+                                SettingsCard {
+                                    icon: @image-url("icons/menu.svg");
+                                    title: root.lookup("menu_enable", root.language);
+                                    description: root.field-help("DVDA_MENU", root.language);
                                     enabled: !root.busy;
-                                    accessible-label: root.lookup("menu_enable", root.language);
+                                    Switch {
+                                        checked <=> root.menu-enabled;
+                                        enabled: !root.busy;
+                                        accessible-label: root.lookup("menu_enable", root.language);
+                                    }
                                 }
-                            }
-                            if root.menu-enabled : SettingsCard {
-                                icon: @image-url("icons/image.svg");
-                                title: root.lookup("stills", root.language);
-                                description: root.field-help("DVDA_MENU_STILLPICS", root.language);
-                                enabled: !root.busy;
-                                Switch {
-                                    checked <=> root.stills;
-                                    enabled: !root.busy;
-                                    accessible-label: root.lookup("stills", root.language);
-                                }
-                            }
-                            if root.menu-enabled : SettingsCard {
-                                icon: @image-url("icons/list.svg");
-                                title: root.lookup("tracks", root.language);
-                                description: root.field-help("DVDA_MENU_TRACKS_PER_PAGE", root.language);
-                                enabled: !root.busy;
-                                LineEdit {
-                                    width: 96px;
-                                    text <=> root.tracks-per-page;
-                                    input-type: number;
-                                    enabled: !root.busy;
-                                    accessible-label: root.lookup("tracks", root.language);
-                                }
-                            }
-                            if root.menu-enabled : SettingsCard {
-                                icon: @image-url("icons/contrast.svg");
-                                title: root.lookup("cover", root.language);
-                                description: root.field-help("DVDA_MENU_COVER_DIM", root.language);
-                                enabled: !root.busy;
-                                LineEdit {
-                                    width: 96px;
-                                    text <=> root.cover-dim;
-                                    input-type: number;
-                                    enabled: !root.busy;
-                                    accessible-label: root.lookup("cover", root.language);
-                                }
-                            }
-                            if root.menu-enabled : StackedCard {
-                                icon: @image-url("icons/tv.svg");
-                                title: root.lookup("norm", root.language);
-                                description: root.field-help("DVDA_MENU_NORM", root.language);
-                                enabled: !root.busy;
-                                Segmented {
-                                    horizontal-stretch: 1;
-                                    segment-min-width: 120px;
-                                    label: root.lookup("norm", root.language);
-                                    model: [root.lookup("norm_pal", root.language), root.lookup("norm_secam", root.language), root.lookup("norm_ntsc", root.language)];
-                                    current-index <=> root.norm-index;
-                                    enabled: !root.busy;
-                                }
-                            }
-                        }
-                        if root.menu-enabled : Group {
-                            Expander {
-                                icon: @image-url("icons/font.svg");
-                                title: root.lookup("advanced", root.language);
-                                description: root.lookup("advanced_desc_menu", root.language);
-                                PathCard {
-                                    flat: true;
-                                    icon: @image-url("icons/font.svg");
-                                    title: root.lookup("font_sc", root.language);
-                                    description: root.field-help("DVDA_MENU_FONT", root.language);
-                                    text <=> root.font-sc;
-                                    placeholder: "Noto CJK";
-                                    browse-label: root.lookup("browse", root.language);
-                                    enabled: !root.busy;
-                                    browse => { root.browse-target("font-sc"); }
-                                }
-                                RowDivider { }
-                                PathCard {
-                                    flat: true;
-                                    icon: @image-url("icons/font.svg");
-                                    title: root.lookup("font_jp", root.language);
-                                    text <=> root.font-jp;
-                                    placeholder: "Noto CJK";
-                                    browse-label: root.lookup("browse", root.language);
-                                    enabled: !root.busy;
-                                    browse => { root.browse-target("font-jp"); }
-                                }
-                                RowDivider { }
-                                PathCard {
-                                    flat: true;
-                                    icon: @image-url("icons/font.svg");
-                                    title: root.lookup("font_kr", root.language);
-                                    text <=> root.font-kr;
-                                    placeholder: "Noto CJK";
-                                    browse-label: root.lookup("browse", root.language);
-                                    enabled: !root.busy;
-                                    browse => { root.browse-target("font-kr"); }
+                                Reveal {
+                                    open: root.menu-enabled;
+                                    top-gap: Theme.card-gap;
+                                    SettingsCard {
+                                        icon: @image-url("icons/image.svg");
+                                        title: root.lookup("stills", root.language);
+                                        description: root.field-help("DVDA_MENU_STILLPICS", root.language);
+                                        enabled: !root.busy;
+                                        Switch {
+                                            checked <=> root.stills;
+                                            enabled: !root.busy;
+                                            accessible-label: root.lookup("stills", root.language);
+                                        }
+                                    }
+                                    SettingsCard {
+                                        icon: @image-url("icons/list.svg");
+                                        title: root.lookup("tracks", root.language);
+                                        description: root.field-help("DVDA_MENU_TRACKS_PER_PAGE", root.language);
+                                        enabled: !root.busy;
+                                        LineEdit {
+                                            width: 96px;
+                                            text <=> root.tracks-per-page;
+                                            input-type: number;
+                                            enabled: !root.busy;
+                                            accessible-label: root.lookup("tracks", root.language);
+                                        }
+                                    }
+                                    SettingsCard {
+                                        icon: @image-url("icons/contrast.svg");
+                                        title: root.lookup("cover", root.language);
+                                        description: root.field-help("DVDA_MENU_COVER_DIM", root.language);
+                                        enabled: !root.busy;
+                                        LineEdit {
+                                            width: 96px;
+                                            text <=> root.cover-dim;
+                                            input-type: number;
+                                            enabled: !root.busy;
+                                            accessible-label: root.lookup("cover", root.language);
+                                        }
+                                    }
+                                    StackedCard {
+                                        icon: @image-url("icons/tv.svg");
+                                        title: root.lookup("norm", root.language);
+                                        description: root.field-help("DVDA_MENU_NORM", root.language);
+                                        enabled: !root.busy;
+                                        Segmented {
+                                            horizontal-stretch: 1;
+                                            segment-min-width: 120px;
+                                            label: root.lookup("norm", root.language);
+                                            model: [root.lookup("norm_pal", root.language), root.lookup("norm_secam", root.language), root.lookup("norm_ntsc", root.language)];
+                                            current-index <=> root.norm-index;
+                                            enabled: !root.busy;
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        padding-top: Theme.group-gap - Theme.card-gap;
+                                        Expander {
+                                            icon: @image-url("icons/font.svg");
+                                            title: root.lookup("advanced", root.language);
+                                            description: root.lookup("advanced_desc_menu", root.language);
+                                            PathCard {
+                                                flat: true;
+                                                icon: @image-url("icons/font.svg");
+                                                title: root.lookup("font_sc", root.language);
+                                                description: root.field-help("DVDA_MENU_FONT", root.language);
+                                                text <=> root.font-sc;
+                                                placeholder: "Noto CJK";
+                                                browse-label: root.lookup("browse", root.language);
+                                                enabled: !root.busy;
+                                                browse => { root.browse-target("font-sc"); }
+                                            }
+                                            RowDivider { }
+                                            PathCard {
+                                                flat: true;
+                                                icon: @image-url("icons/font.svg");
+                                                title: root.lookup("font_jp", root.language);
+                                                text <=> root.font-jp;
+                                                placeholder: "Noto CJK";
+                                                browse-label: root.lookup("browse", root.language);
+                                                enabled: !root.busy;
+                                                browse => { root.browse-target("font-jp"); }
+                                            }
+                                            RowDivider { }
+                                            PathCard {
+                                                flat: true;
+                                                icon: @image-url("icons/font.svg");
+                                                title: root.lookup("font_kr", root.language);
+                                                text <=> root.font-kr;
+                                                placeholder: "Noto CJK";
+                                                browse-label: root.lookup("browse", root.language);
+                                                enabled: !root.busy;
+                                                browse => { root.browse-target("font-kr"); }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -664,16 +731,35 @@ export component AppWindow inherits Window {
                     Rectangle {
                         visible: root.active-page == 3;
                         opacity: root.active-page == 3 ? 1 : 0;
-                        animate opacity { duration: 180ms; easing: ease-out; }
+                        clip: true;
+                        animate opacity { duration: Theme.motion-normal; easing: ease-out; }
                         VerticalLayout {
-                            y: root.active-page == 3 ? 0px : 14px;
-                            animate y { duration: 260ms; easing: cubic-bezier(0.1, 0.9, 0.2, 1); }
+                            y: root.active-page == 3 ? 0px : 18px;
+                            animate y { duration: Theme.motion-slow; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
                             height: parent.height;
-                            padding-left: root.gutter;
-                            padding-right: root.gutter;
-                            padding-top: 4px;
+                            padding-left: root.active-page == 3 ? root.gutter : Theme.page-padding;
+                            padding-right: root.active-page == 3 ? root.gutter : Theme.page-padding;
+                            padding-top: 24px;
                             padding-bottom: 20px;
                             spacing: 12px;
+                            VerticalLayout {
+                                padding-bottom: 4px;
+                                spacing: 4px;
+                                Text {
+                                    text: root.lookup("operation_section", root.language);
+                                    color: Theme.text;
+                                    font-size: Theme.title;
+                                    font-weight: 600;
+                                    overflow: elide;
+                                    accessible-role: text;
+                                }
+                                Text {
+                                    text: root.lookup("page_task_desc", root.language);
+                                    color: Theme.text-secondary;
+                                    font-size: Theme.body;
+                                    overflow: elide;
+                                }
+                            }
                             HorizontalLayout {
                                 spacing: 8px;
                                 StatTile {
@@ -843,6 +929,8 @@ export component AppWindow inherits Window {
                     ScrollPage {
                         active: root.active-page == 4;
                         gutter: root.gutter;
+                        title: root.lookup("about", root.language);
+                        description: root.lookup("page_about_desc", root.language);
                         Group {
                             first: true;
                             Rectangle {
@@ -954,6 +1042,8 @@ export component AppWindow inherits Window {
                     ScrollPage {
                         active: root.active-page == 5;
                         gutter: root.gutter;
+                        title: root.lookup("prefs", root.language);
+                        description: root.lookup("page_prefs_desc", root.language);
                         Group {
                             first: true;
                             title: root.lookup("group_appearance", root.language);
@@ -1035,6 +1125,7 @@ export component AppWindow inherits Window {
                 Rectangle {
                     height: 72px;
                     background: Theme.card-secondary;
+                    animate background { duration: Theme.motion-normal; easing: ease-out; }
                     Rectangle { y: 0px; height: 1px; background: Theme.divider; }
                     if root.busy : ProgressBar {
                         y: 0px;
@@ -1139,14 +1230,16 @@ export component AppWindow inherits Window {
 
     // Toast
     Rectangle {
-        visible: root.toast-visible || self.opacity > 0;
+        visible: root.toast-visible || self.opacity > 0.01;
         opacity: root.toast-visible ? 1 : 0;
-        animate opacity { duration: 160ms; }
+        animate opacity { duration: Theme.motion-normal; easing: ease-out; }
         width: min(560px, toast-layout.preferred-width);
         height: 44px;
         x: content-area.x + (content-area.width - self.width) / 2;
         y: root.height - 72px - self.height - 16px + (root.toast-visible ? 0px : 10px);
-        animate y { duration: 220ms; easing: cubic-bezier(0.1, 0.9, 0.2, 1); }
+        transform-scale-x: root.toast-visible ? 1 : 0.96;
+        transform-scale-y: root.toast-visible ? 1 : 0.96;
+        animate y, transform-scale-x, transform-scale-y { duration: 220ms; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
         border-radius: Theme.radius-overlay;
         background: Theme.card-solid;
         border-width: 1px;
@@ -1175,21 +1268,21 @@ export component AppWindow inherits Window {
 
     // Content dialog
     Rectangle {
-        visible: root.dialog-open || self.opacity > 0;
+        visible: root.dialog-open || self.opacity > 0.01;
         opacity: root.dialog-open ? 1 : 0;
         width: 100%;
         height: 100%;
         background: Theme.smoke;
-        animate opacity { duration: 160ms; easing: ease-out; }
+        animate opacity { duration: Theme.motion-normal; easing: ease-out; }
         TouchArea { }
         dialog-box := Rectangle {
             width: min(500px, parent.width - 48px);
             height: min(parent.height - 64px, dialog-layout.preferred-height);
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
-            transform-scale-x: root.dialog-open ? 1 : 1.05;
-            transform-scale-y: root.dialog-open ? 1 : 1.05;
-            animate transform-scale-x, transform-scale-y { duration: 220ms; easing: cubic-bezier(0.1, 0.9, 0.2, 1); }
+            transform-scale-x: root.dialog-open ? 1 : 1.04;
+            transform-scale-y: root.dialog-open ? 1 : 1.04;
+            animate transform-scale-x, transform-scale-y { duration: Theme.motion-slow; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
             border-radius: Theme.radius-overlay;
             background: Theme.card-solid;
             border-width: 1px;
@@ -1287,6 +1380,7 @@ export component LicenseWindow inherits Window {
     default-font-family: "Segoe UI Variable";
     default-font-size: 14px;
     background: acrylic-enabled ? transparent : Theme.window-background;
+    animate background { duration: Theme.motion-normal; easing: ease-out; }
 
     pure callback lookup(string, int) -> string;
     callback select-license(int);
@@ -1345,6 +1439,7 @@ export component LicenseWindow inherits Window {
             border-width: 1px;
             border-color: Theme.layer-stroke;
             clip: true;
+            animate background, border-color { duration: Theme.motion-normal; easing: ease-out; }
             ListView {
                 y: 0px;
                 width: parent.width;

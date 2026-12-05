@@ -31,6 +31,28 @@ export component GroupHeader inherits Text {
     accessible-role: text;
 }
 
+// Smooth Fluent expand/collapse container for conditional cards and banners.
+export component Reveal inherits Rectangle {
+    in property <bool> open: false;
+    in property <length> top-gap: 0px;
+
+    visible: root.open || self.height > 0.5px;
+    height: root.open ? (content.preferred-height + root.top-gap) : 0px;
+    opacity: root.open ? 1 : 0;
+    clip: true;
+    animate height { duration: Theme.motion-slow; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
+    animate opacity { duration: Theme.motion-normal; easing: ease-out; }
+
+    content := VerticalLayout {
+        y: root.open ? root.top-gap : root.top-gap - 8px;
+        animate y { duration: Theme.motion-slow; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
+        width: parent.width;
+        height: self.preferred-height;
+        spacing: Theme.card-gap;
+        @children
+    }
+}
+
 // Fluent SettingsCard: icon, title and description on the left, the control on
 // the right. `flat` removes the card chrome for rows nested inside an Expander.
 export component SettingsCard inherits Rectangle {
@@ -53,7 +75,7 @@ export component SettingsCard inherits Rectangle {
     border-width: root.flat ? 0px : 1px;
     border-color: Theme.card-stroke;
     background: root.flat ? transparent : (root.clickable && touch.pressed ? Theme.card-secondary : root.clickable && touch.has-hover ? Theme.control-hover : Theme.card);
-    animate background { duration: 100ms; }
+    animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
     min-height: root.flat ? 52px : 64px;
 
     touch := TouchArea {
@@ -98,6 +120,7 @@ export component SettingsCard inherits Rectangle {
                     source: root.icon;
                     size: 20px;
                     colorize: root.enabled ? Theme.text : Theme.text-disabled;
+                    animate colorize { duration: Theme.motion-normal; easing: ease-out; }
                 }
             }
             VerticalLayout {
@@ -109,12 +132,14 @@ export component SettingsCard inherits Rectangle {
                     color: root.enabled ? Theme.text : Theme.text-disabled;
                     font-size: Theme.body;
                     wrap: word-wrap;
+                    animate color { duration: Theme.motion-normal; easing: ease-out; }
                 }
                 if root.description != "" : Text {
                     text: root.description;
                     color: root.enabled ? Theme.text-secondary : Theme.text-disabled;
                     font-size: Theme.caption;
                     wrap: word-wrap;
+                    animate color { duration: Theme.motion-normal; easing: ease-out; }
                 }
             }
             HorizontalLayout {
@@ -127,10 +152,18 @@ export component SettingsCard inherits Rectangle {
             }
             if root.clickable : VerticalLayout {
                 alignment: center;
-                Icon {
-                    source: root.action-icon;
-                    size: 14px;
-                    colorize: Theme.text-secondary;
+                Rectangle {
+                    width: 18px;
+                    height: 18px;
+                    Icon {
+                        x: touch.has-hover && root.enabled ? 3px : 1px;
+                        y: (parent.height - self.height) / 2;
+                        source: root.action-icon;
+                        size: 14px;
+                        colorize: touch.has-hover && root.enabled ? Theme.text : Theme.text-secondary;
+                        animate x { duration: Theme.motion-normal; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
+                        animate colorize { duration: Theme.motion-fast; easing: ease-out; }
+                    }
                 }
             }
         }
@@ -153,6 +186,7 @@ export component StackedCard inherits Rectangle {
     border-width: root.flat ? 0px : 1px;
     border-color: Theme.card-stroke;
     background: root.flat ? transparent : Theme.card;
+    animate background, border-color { duration: Theme.motion-normal; easing: ease-out; }
 
     VerticalLayout {
         padding-left: root.flat ? 0px : Theme.card-padding;
@@ -168,6 +202,7 @@ export component StackedCard inherits Rectangle {
                     source: root.icon;
                     size: 20px;
                     colorize: root.enabled ? Theme.text : Theme.text-disabled;
+                    animate colorize { duration: Theme.motion-normal; easing: ease-out; }
                 }
             }
             VerticalLayout {
@@ -179,12 +214,14 @@ export component StackedCard inherits Rectangle {
                     color: root.enabled ? Theme.text : Theme.text-disabled;
                     font-size: Theme.body;
                     wrap: word-wrap;
+                    animate color { duration: Theme.motion-normal; easing: ease-out; }
                 }
                 if root.description != "" : Text {
                     text: root.description;
                     color: root.enabled ? Theme.text-secondary : Theme.text-disabled;
                     font-size: Theme.caption;
                     wrap: word-wrap;
+                    animate color { duration: Theme.motion-normal; easing: ease-out; }
                 }
             }
         }
@@ -214,6 +251,7 @@ export component PathCard inherits Rectangle {
     border-width: root.flat ? 0px : 1px;
     border-color: Theme.card-stroke;
     background: root.flat ? transparent : Theme.card;
+    animate background, border-color { duration: Theme.motion-normal; easing: ease-out; }
 
     VerticalLayout {
         padding-left: root.flat ? 0px : Theme.card-padding;
@@ -229,6 +267,7 @@ export component PathCard inherits Rectangle {
                     source: root.icon;
                     size: 20px;
                     colorize: root.enabled ? Theme.text : Theme.text-disabled;
+                    animate colorize { duration: Theme.motion-normal; easing: ease-out; }
                 }
             }
             VerticalLayout {
@@ -240,12 +279,14 @@ export component PathCard inherits Rectangle {
                     color: root.enabled ? Theme.text : Theme.text-disabled;
                     font-size: Theme.body;
                     wrap: word-wrap;
+                    animate color { duration: Theme.motion-normal; easing: ease-out; }
                 }
                 if root.description != "" : Text {
                     text: root.description;
                     color: root.enabled ? Theme.text-secondary : Theme.text-disabled;
                     font-size: Theme.caption;
                     wrap: word-wrap;
+                    animate color { duration: Theme.motion-normal; easing: ease-out; }
                 }
             }
             VerticalLayout {
@@ -297,10 +338,10 @@ export component Expander inherits Rectangle {
             accessible-expanded: root.expanded;
             accessible-action-default => { root.expanded = !root.expanded; }
             accessible-action-expand => { root.expanded = !root.expanded; }
-            background: header-touch.has-hover ? Theme.subtle-hover : transparent;
+            background: header-touch.pressed ? Theme.subtle-pressed : header-touch.has-hover ? Theme.subtle-hover : transparent;
             border-top-left-radius: Theme.radius-card;
             border-top-right-radius: Theme.radius-card;
-            animate background { duration: 100ms; }
+            animate background { duration: Theme.motion-fast; easing: ease-out; }
             header-touch := TouchArea {
                 mouse-cursor: pointer;
                 clicked => { root.expanded = !root.expanded; }
@@ -344,13 +385,14 @@ export component Expander inherits Rectangle {
                         width: 32px;
                         height: 32px;
                         border-radius: Theme.radius-control;
-                        background: header-touch.has-hover ? Theme.subtle-hover : transparent;
+                        background: header-touch.pressed ? Theme.subtle-pressed : header-touch.has-hover ? Theme.subtle-hover : transparent;
+                        animate background { duration: Theme.motion-fast; easing: ease-out; }
                         Icon {
                             source: @image-url("icons/chevron-down.svg");
                             size: 14px;
                             colorize: Theme.text-secondary;
                             transform-rotation: root.expanded ? 180deg : 0deg;
-                            animate transform-rotation { duration: 200ms; easing: ease-out; }
+                            animate transform-rotation { duration: 220ms; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
                         }
                     }
                 }
@@ -359,15 +401,19 @@ export component Expander inherits Rectangle {
         Rectangle {
             height: 1px;
             background: root.expanded ? Theme.divider : transparent;
+            animate background { duration: Theme.motion-normal; easing: ease-out; }
         }
         body := Rectangle {
-            visible: root.expanded || self.height > 0px;
+            visible: root.expanded || self.height > 0.5px;
             height: root.expanded ? content.preferred-height : 0px;
-            animate height { duration: 220ms; easing: cubic-bezier(0.1, 0.9, 0.2, 1); }
+            opacity: root.expanded ? 1 : 0;
+            animate height { duration: Theme.motion-slow; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
+            animate opacity { duration: Theme.motion-normal; easing: ease-out; }
             clip: true;
             background: Theme.card-secondary;
             content := VerticalLayout {
-                y: 0px;
+                y: root.expanded ? 0px : -8px;
+                animate y { duration: Theme.motion-slow; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
                 height: self.preferred-height;
                 padding-left: Theme.card-padding;
                 padding-right: Theme.card-padding;
@@ -398,6 +444,7 @@ export component Segmented inherits Rectangle {
 
     property <int> count: max(1, root.model.length);
     property <length> segment-width: (root.width - 4px) / root.count;
+    private property <bool> active-pressed: false;
 
     function select(index: int) {
         if root.enabled && index >= 0 && index < root.model.length && index != root.current-index {
@@ -414,6 +461,7 @@ export component Segmented inherits Rectangle {
     border-radius: Theme.radius-control + 1px;
     background: Theme.control-track;
     opacity: root.enabled ? 1 : 0.5;
+    animate opacity { duration: Theme.motion-normal; easing: ease-out; }
 
     focus := FocusScope {
         enabled: root.enabled;
@@ -449,18 +497,18 @@ export component Segmented inherits Rectangle {
         border-radius: Theme.radius-control;
         background: Theme.control-thumb;
         border-width: 1px;
-        border-color: Theme.card-stroke;
-        drop-shadow-blur: Theme.dark ? 0px : 2px;
-        drop-shadow-offset-y: 1px;
-        drop-shadow-color: #0000001a;
-        animate x { duration: 220ms; easing: cubic-bezier(0.1, 0.9, 0.2, 1); }
+        border-color: Theme.control-stroke;
+        animate x { duration: 220ms; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
+        animate width { duration: 220ms; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
+        animate background, border-color { duration: Theme.motion-normal; easing: ease-out; }
         Rectangle {
             x: (parent.width - self.width) / 2;
             y: parent.height - 4px;
-            width: 14px;
+            width: root.active-pressed ? 10px : 16px;
             height: 3px;
             border-radius: 1.5px;
             background: Theme.accent;
+            animate width { duration: Theme.motion-fast; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
         }
     }
 
@@ -470,7 +518,8 @@ export component Segmented inherits Rectangle {
         width: root.segment-width;
         height: root.height - 4px;
         border-radius: Theme.radius-control;
-        background: index != root.current-index && segment-touch.has-hover && root.enabled ? Theme.subtle-hover : transparent;
+        background: index != root.current-index && root.enabled ? (segment-touch.pressed ? Theme.subtle-pressed : segment-touch.has-hover ? Theme.subtle-hover : transparent) : transparent;
+        animate background { duration: Theme.motion-fast; easing: ease-out; }
         accessible-role: radio-button;
         accessible-label: item;
         accessible-checkable: true;
@@ -480,6 +529,13 @@ export component Segmented inherits Rectangle {
         segment-touch := TouchArea {
             enabled: root.enabled;
             mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+            changed pressed => {
+                if index == root.current-index {
+                    root.active-pressed = self.pressed;
+                } else if !self.pressed {
+                    root.active-pressed = false;
+                }
+            }
             clicked => { root.select(index); }
         }
         Text {
@@ -493,6 +549,7 @@ export component Segmented inherits Rectangle {
             horizontal-alignment: center;
             vertical-alignment: center;
             overflow: elide;
+            animate color { duration: Theme.motion-normal; easing: ease-out; }
         }
     }
 }
@@ -522,7 +579,8 @@ export component ChoiceCard inherits Rectangle {
     border-color: root.selected ? Theme.accent : (touch.has-hover && root.enabled ? Theme.control-stroke : Theme.card-stroke);
     background: root.selected ? Theme.accent-subtle : (touch.pressed ? Theme.card-secondary : touch.has-hover && root.enabled ? Theme.control-hover : Theme.card);
     opacity: root.enabled ? 1 : 0.5;
-    animate background, border-color { duration: 120ms; }
+    animate background, border-color { duration: Theme.motion-normal; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
+    animate opacity { duration: Theme.motion-normal; easing: ease-out; }
 
     touch := TouchArea {
         enabled: root.enabled;
@@ -551,11 +609,12 @@ export component ChoiceCard inherits Rectangle {
                 height: 36px;
                 border-radius: 18px;
                 background: root.selected ? Theme.accent : Theme.subtle-selected;
-                animate background { duration: 120ms; }
+                animate background { duration: Theme.motion-normal; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
                 Icon {
                     source: root.icon;
                     size: 18px;
                     colorize: root.selected ? Theme.text-on-accent : Theme.text-secondary;
+                    animate colorize { duration: Theme.motion-normal; easing: ease-out; }
                 }
             }
             Rectangle { horizontal-stretch: 1; }
@@ -568,12 +627,13 @@ export component ChoiceCard inherits Rectangle {
                     border-width: root.selected ? 0px : 1px;
                     border-color: Theme.text-tertiary;
                     background: root.selected ? Theme.accent : transparent;
+                    animate background, border-color { duration: Theme.motion-normal; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
                     Rectangle {
-                        width: root.selected ? 8px : 0px;
+                        width: root.selected ? (touch.pressed ? 6px : 8px) : 0px;
                         height: self.width;
                         border-radius: self.width / 2;
                         background: Theme.text-on-accent;
-                        animate width { duration: 120ms; easing: ease-out; }
+                        animate width { duration: Theme.motion-normal; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
                     }
                 }
             }
@@ -613,14 +673,17 @@ export component IconButton inherits Rectangle {
     height: 32px;
     border-radius: Theme.radius-control;
     background: touch.pressed ? Theme.subtle-pressed : touch.has-hover ? Theme.subtle-hover : transparent;
+    animate background { duration: Theme.motion-fast; easing: ease-out; }
     touch := TouchArea {
         enabled: root.enabled;
+        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
         clicked => { root.clicked(); }
     }
     Icon {
         source: root.icon;
         size: 14px;
-        colorize: root.enabled ? Theme.text-secondary : Theme.text-disabled;
+        colorize: root.enabled ? (touch.has-hover ? Theme.text : Theme.text-secondary) : Theme.text-disabled;
+        animate colorize { duration: Theme.motion-fast; easing: ease-out; }
     }
 }
 
@@ -721,10 +784,11 @@ export component NavItem inherits Rectangle {
     }
     height: 40px;
     border-radius: 5px;
+    clip: true;
     background: touch.pressed ? Theme.subtle-pressed : (root.selected ? (touch.has-hover ? Theme.subtle-hover : Theme.subtle-selected) : (touch.has-hover && root.enabled ? Theme.subtle-hover : transparent));
     opacity: root.enabled ? 1 : 0.45;
-    animate background { duration: 100ms; }
-    animate opacity { duration: 120ms; }
+    animate background { duration: Theme.motion-fast; easing: ease-out; }
+    animate opacity { duration: Theme.motion-normal; easing: ease-out; }
 
     touch := TouchArea {
         enabled: root.enabled;
@@ -749,21 +813,26 @@ export component NavItem inherits Rectangle {
         y: (parent.height - self.height) / 2;
         width: 3px;
         height: root.selected ? (touch.pressed ? 10px : 16px) : 0px;
+        opacity: root.selected ? 1 : 0;
         border-radius: 1.5px;
         background: Theme.accent;
-        animate height { duration: 180ms; easing: cubic-bezier(0.1, 0.9, 0.2, 1); }
+        animate height { duration: Theme.motion-normal; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
+        animate opacity { duration: 110ms; easing: ease-out; }
     }
     icon-image := Icon {
-        x: root.compact ? (parent.width - self.width) / 2 : 14px;
+        x: 15px;
         y: (parent.height - self.height) / 2;
         source: root.icon;
         size: 18px;
-        colorize: root.selected ? Theme.accent : Theme.text-secondary;
+        colorize: root.selected ? Theme.accent : (touch.has-hover && root.enabled ? Theme.text : Theme.text-secondary);
+        animate colorize { duration: Theme.motion-normal; easing: ease-out; }
     }
-    if !root.compact : Text {
+    Text {
         x: 46px;
-        width: parent.width - 46px - (root.badge > 0 ? 40px : 12px);
+        width: max(0px, parent.width - 46px - (root.badge > 0 ? 40px : 12px));
         height: parent.height;
+        opacity: root.compact ? 0 : 1;
+        animate opacity { duration: 130ms; easing: ease-out; }
         text: root.label;
         color: Theme.text;
         font-size: Theme.body;
@@ -772,11 +841,14 @@ export component NavItem inherits Rectangle {
         overflow: elide;
     }
     // Count badge (expanded) or dot (compact) for notices.
-    if root.badge > 0 && !root.compact : Rectangle {
+    if root.badge > 0 : Rectangle {
         x: parent.width - self.width - 10px;
         y: (parent.height - self.height) / 2;
         width: max(20px, badge-text.preferred-width + 10px);
         height: 18px;
+        opacity: root.compact ? 0 : 1;
+        visible: !root.compact || self.opacity > 0.01;
+        animate opacity { duration: 120ms; easing: ease-out; }
         border-radius: 9px;
         background: Theme.caution;
         badge-text := Text {
@@ -858,20 +930,40 @@ export component ProgressBar inherits Rectangle {
     clip: true;
     accessible-role: progress-indicator;
     accessible-value: root.indeterminate ? "" : round(root.progress * 100) + "%";
-    property <float> phase: mod(animation-tick(), 1600ms) / 1600ms;
 
     if !root.indeterminate : Rectangle {
         x: 0px;
         width: parent.width * clamp(root.progress, 0, 1);
         border-radius: parent.border-radius;
         background: root.fill;
-        animate width { duration: 300ms; easing: ease-out; }
+        animate width { duration: Theme.motion-slow; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
+        animate background { duration: Theme.motion-normal; easing: ease-out; }
     }
     if root.indeterminate : Rectangle {
-        width: parent.width * 0.35;
-        x: -self.width + (parent.width + self.width) * root.phase;
-        border-radius: parent.border-radius;
-        background: root.fill;
+        width: 100%;
+        height: 100%;
+        property <float> phase: mod(animation-tick(), 2000ms) / 2000ms;
+        property <float> t1: clamp(self.phase / 0.65, 0, 1);
+        property <float> e1: 1 - (1 - self.t1) * (1 - self.t1) * (1 - self.t1);
+        property <float> t2: clamp((self.phase - 0.42) / 0.52, 0, 1);
+        property <float> e2: 1 - (1 - self.t2) * (1 - self.t2);
+
+        Rectangle {
+            visible: parent.phase < 0.68;
+            width: parent.width * (0.14 + 0.28 * sin(parent.t1 * 180deg));
+            height: parent.height;
+            x: -self.width + (parent.width + self.width) * parent.e1;
+            border-radius: root.border-radius;
+            background: root.fill;
+        }
+        Rectangle {
+            visible: parent.phase > 0.42 && parent.phase < 0.96;
+            width: parent.width * (0.10 + 0.16 * sin(parent.t2 * 180deg));
+            height: parent.height;
+            x: -self.width + (parent.width + self.width) * parent.e2;
+            border-radius: root.border-radius;
+            background: root.fill;
+        }
     }
 }
 
@@ -884,7 +976,7 @@ export component StatusGlyph inherits Rectangle {
     height: root.size;
     border-radius: root.size / 2;
     background: root.kind == 2 ? Theme.success-background : root.kind == 3 ? Theme.critical-background : root.kind == 4 ? Theme.caution-background : Theme.accent-subtle;
-    animate background { duration: 200ms; }
+    animate background { duration: Theme.motion-normal; easing: ease-out; }
     accessible-role: none;
     if root.kind == 1 : Spinner {
         width: root.size * 0.58;
@@ -895,5 +987,6 @@ export component StatusGlyph inherits Rectangle {
         size: root.size * 0.52;
         source: root.kind == 2 ? @image-url("icons/success.svg") : root.kind == 3 ? @image-url("icons/error.svg") : root.kind == 4 ? @image-url("icons/cancelled.svg") : @image-url("icons/output.svg");
         colorize: root.kind == 2 ? Theme.success : root.kind == 3 ? Theme.critical : root.kind == 4 ? Theme.caution : Theme.accent;
+        animate colorize { duration: Theme.motion-normal; easing: ease-out; }
     }
 }

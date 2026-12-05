@@ -1,5 +1,5 @@
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use std::{ffi::c_void, path::Path, ptr};
+use std::{cell::Cell, ffi::c_void, path::Path, ptr};
 
 pub(crate) fn wide(value: &str) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
@@ -57,6 +57,175 @@ fn window_hwnd(window: &slint::Window) -> Option<*mut c_void> {
         return None;
     };
     Some(handle.hwnd.get() as *mut c_void)
+}
+
+pub(crate) fn has_window_hwnd(window: &slint::Window) -> bool {
+    window_hwnd(window).is_some()
+}
+
+const WM_SIZE: u32 = 0x0005;
+const WM_PAINT: u32 = 0x000F;
+const WM_NCDESTROY: u32 = 0x0082;
+const WM_TIMER: u32 = 0x0113;
+const WM_ENTERSIZEMOVE: u32 = 0x0231;
+const WM_EXITSIZEMOVE: u32 = 0x0232;
+const SIZE_RESTORED: usize = 0;
+const RDW_INTERNALPAINT: u32 = 0x0002;
+const RESIZE_SUBCLASS_ID: usize = 0x4456_4441;
+const RESIZE_TIMER_ID: usize = 0x4456_4442;
+const RESIZE_TIMER_INTERVAL_MS: u32 = 10;
+
+struct ResizeState {
+    in_size_move: Cell<bool>,
+    flushing_size: Cell<bool>,
+    pending_size: Cell<Option<(usize, isize)>>,
+    last_dispatched_size: Cell<Option<(u32, u32)>>,
+    on_tick: Box<dyn Fn() -> bool>,
+}
+
+fn unpack_size(lparam: isize) -> (u32, u32) {
+    let bits = usize::from_ne_bytes(lparam.to_ne_bytes());
+    let width = u32::try_from(bits & 0xFFFF).unwrap_or(0);
+    let height = u32::try_from((bits >> 16) & 0xFFFF).unwrap_or(0);
+    (width, height)
+}
+
+fn flush_pending_size(hwnd: *mut c_void, state: &ResizeState) {
+    let Some((saved_wparam, saved_lparam)) = state.pending_size.take() else {
+        return;
+    };
+    let size = unpack_size(saved_lparam);
+    if state.last_dispatched_size.get() == Some(size) {
+        return;
+    }
+    state.last_dispatched_size.set(Some(size));
+    state.flushing_size.set(true);
+    let _ = unsafe { DefSubclassProc(hwnd, WM_SIZE, saved_wparam, saved_lparam) };
+    state.flushing_size.set(false);
+}
+
+/// Coalesces rapid `WM_SIZE` bursts during a Win32 modal resize loop into a
+/// single swapchain resize right before `WM_PAINT`, and keeps Slint timers and
+/// Fluent animations ticking while the border is held.
+unsafe extern "system" fn resize_subclass_proc(
+    hwnd: *mut c_void,
+    msg: u32,
+    wparam: usize,
+    lparam: isize,
+    uid_subclass: usize,
+    ref_data: usize,
+) -> isize {
+    let state_ptr = ref_data as *mut ResizeState;
+    if state_ptr.is_null() {
+        return unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+    }
+    let state = unsafe { &*state_ptr };
+    match msg {
+        WM_ENTERSIZEMOVE => {
+            state.in_size_move.set(true);
+            let _ =
+                unsafe { SetTimer(hwnd, RESIZE_TIMER_ID, RESIZE_TIMER_INTERVAL_MS, ptr::null()) };
+            unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+        }
+        WM_SIZE => {
+            let size = unpack_size(lparam);
+            if state.in_size_move.get()
+                && !state.flushing_size.get()
+                && wparam == SIZE_RESTORED
+                && size.0 > 0
+                && size.1 > 0
+            {
+                state.pending_size.set(Some((wparam, lparam)));
+                let _ = unsafe { InvalidateRect(hwnd, ptr::null(), 0) };
+                return 0;
+            }
+            state.pending_size.set(None);
+            state.last_dispatched_size.set(Some(size));
+            unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+        }
+        WM_PAINT => {
+            flush_pending_size(hwnd, state);
+            if state.in_size_move.get() {
+                let _ = (state.on_tick)();
+            }
+            unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+        }
+        WM_TIMER if wparam == RESIZE_TIMER_ID => {
+            if state.in_size_move.get() {
+                let animating = (state.on_tick)();
+                if animating || state.pending_size.get().is_some() {
+                    let _ = unsafe {
+                        RedrawWindow(hwnd, ptr::null(), ptr::null_mut(), RDW_INTERNALPAINT)
+                    };
+                }
+            }
+            0
+        }
+        WM_EXITSIZEMOVE => {
+            state.in_size_move.set(false);
+            let _ = unsafe { KillTimer(hwnd, RESIZE_TIMER_ID) };
+            let had_pending = state.pending_size.get().is_some();
+            flush_pending_size(hwnd, state);
+            let animating = (state.on_tick)();
+            if had_pending || animating {
+                let _ =
+                    unsafe { RedrawWindow(hwnd, ptr::null(), ptr::null_mut(), RDW_INTERNALPAINT) };
+            }
+            unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+        }
+        WM_NCDESTROY => {
+            let _ = unsafe { KillTimer(hwnd, RESIZE_TIMER_ID) };
+            let _ = unsafe { RemoveWindowSubclass(hwnd, Some(resize_subclass_proc), uid_subclass) };
+            drop(unsafe { Box::from_raw(state_ptr) });
+            unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+        }
+        _ => unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) },
+    }
+}
+
+pub(crate) fn install_smooth_resize(
+    window: &slint::Window,
+    on_tick: Box<dyn Fn() -> bool>,
+) -> bool {
+    let Some(hwnd) = window_hwnd(window) else {
+        return false;
+    };
+    if unsafe { GetWindowThreadProcessId(hwnd, ptr::null_mut()) } != unsafe { GetCurrentThreadId() }
+    {
+        return false;
+    }
+    let mut existing = 0usize;
+    if unsafe {
+        GetWindowSubclass(
+            hwnd,
+            Some(resize_subclass_proc),
+            RESIZE_SUBCLASS_ID,
+            &raw mut existing,
+        )
+    } != 0
+    {
+        return true;
+    }
+    let state = Box::into_raw(Box::new(ResizeState {
+        in_size_move: Cell::new(false),
+        flushing_size: Cell::new(false),
+        pending_size: Cell::new(None),
+        last_dispatched_size: Cell::new(None),
+        on_tick,
+    }));
+    if unsafe {
+        SetWindowSubclass(
+            hwnd,
+            Some(resize_subclass_proc),
+            RESIZE_SUBCLASS_ID,
+            state as usize,
+        )
+    } == 0
+    {
+        drop(unsafe { Box::from_raw(state) });
+        return false;
+    }
+    true
 }
 
 pub(crate) fn set_dark_title_bar(window: &slint::Window, dark: bool) {
@@ -142,8 +311,18 @@ pub(crate) fn set_clipboard_text(text: &str) -> Result<(), String> {
     Ok(())
 }
 
+type SubclassProc = unsafe extern "system" fn(
+    hwnd: *mut c_void,
+    msg: u32,
+    wparam: usize,
+    lparam: isize,
+    uid_subclass: usize,
+    ref_data: usize,
+) -> isize;
+
 #[link(name = "kernel32")]
 unsafe extern "system" {
+    fn GetCurrentThreadId() -> u32;
     fn GetUserDefaultUILanguage() -> u16;
     fn GetLocalTime(value: *mut [u16; 8]);
     fn GlobalAlloc(flags: u32, bytes: usize) -> *mut c_void;
@@ -154,10 +333,47 @@ unsafe extern "system" {
 
 #[link(name = "user32")]
 unsafe extern "system" {
+    fn GetWindowThreadProcessId(hwnd: *mut c_void, process_id: *mut u32) -> u32;
+    fn SetTimer(
+        hwnd: *mut c_void,
+        id_event: usize,
+        elapse_ms: u32,
+        timer_func: *const c_void,
+    ) -> usize;
+    fn KillTimer(hwnd: *mut c_void, id_event: usize) -> i32;
+    fn InvalidateRect(hwnd: *mut c_void, rect: *const c_void, erase: i32) -> i32;
+    fn RedrawWindow(
+        hwnd: *mut c_void,
+        rect: *const c_void,
+        update_region: *mut c_void,
+        flags: u32,
+    ) -> i32;
     fn OpenClipboard(owner: *mut c_void) -> i32;
     fn EmptyClipboard() -> i32;
     fn CloseClipboard() -> i32;
     fn SetClipboardData(format: u32, memory: *mut c_void) -> *mut c_void;
+}
+
+#[link(name = "comctl32")]
+unsafe extern "system" {
+    fn SetWindowSubclass(
+        hwnd: *mut c_void,
+        subclass_proc: Option<SubclassProc>,
+        uid_subclass: usize,
+        ref_data: usize,
+    ) -> i32;
+    fn GetWindowSubclass(
+        hwnd: *mut c_void,
+        subclass_proc: Option<SubclassProc>,
+        uid_subclass: usize,
+        ref_data: *mut usize,
+    ) -> i32;
+    fn RemoveWindowSubclass(
+        hwnd: *mut c_void,
+        subclass_proc: Option<SubclassProc>,
+        uid_subclass: usize,
+    ) -> i32;
+    fn DefSubclassProc(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: isize) -> isize;
 }
 
 #[link(name = "shell32")]
@@ -180,4 +396,16 @@ unsafe extern "system" {
         value: *const c_void,
         size: u32,
     ) -> i32;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unpack_size;
+
+    #[test]
+    fn unpack_size_extracts_low_and_high_words() {
+        let lparam = isize::try_from((0x02D0_usize << 16) | 0x044C_usize).unwrap();
+        assert_eq!(unpack_size(lparam), (1100, 720));
+        assert_eq!(unpack_size(0), (0, 0));
+    }
 }
