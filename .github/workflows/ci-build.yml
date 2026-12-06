@@ -20,9 +20,9 @@ on:
         default: 'prebuilt-deps'
         type: string
       build_release:
-        description: 'Build Release binaries (dvda-desktop, dvda-cli, Android APK)'
+        description: 'Build Windows Release binaries (dvda-desktop/dvda-cli) in addition to fmt/clippy/test'
         required: true
-        default: true
+        default: false
         type: boolean
       allow_debug_signing:
         description: 'Build and sign the CI Android APK with a debug key'
@@ -216,7 +216,7 @@ jobs:
             --locked --lib
 
       - name: Build Windows Release binaries
-        if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.build_release)
+        if: github.event_name == 'workflow_dispatch' && inputs.build_release
         shell: pwsh
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File tools/win-build/cargo-msvc.ps1 `
@@ -224,7 +224,7 @@ jobs:
             --locked --release -p dvda-desktop -p dvda-cli
 
       - name: Upload Windows x64 binaries
-        if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.build_release)
+        if: github.event_name == 'workflow_dispatch' && inputs.build_release
         uses: actions/upload-artifact@v7
         with:
           name: dvda-win-x64-release
@@ -328,7 +328,7 @@ jobs:
             --locked --workspace --all-targets -- -D warnings
 
       - name: Build Windows ARM64 Release binaries
-        if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.build_release)
+        if: github.event_name == 'workflow_dispatch' && inputs.build_release
         shell: pwsh
         run: |
           $msvc = (python -X utf8 tools/win-build/msvc_env.py --json --arch arm64) | ConvertFrom-Json
@@ -339,7 +339,7 @@ jobs:
             --locked --release -p dvda-desktop -p dvda-cli
 
       - name: Upload Windows ARM64 binaries
-        if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.build_release)
+        if: github.event_name == 'workflow_dispatch' && inputs.build_release
         uses: actions/upload-artifact@v7
         with:
           name: dvda-win-arm64-release
@@ -450,8 +450,8 @@ jobs:
           flutter analyze
           flutter test
 
-      - name: Stage native library & optional menu font
-        if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.build_release)
+      - name: Stage native library & verified menu font
+        if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -462,23 +462,22 @@ jobs:
           cp rust/crates/dvda-android/target/aarch64-linux-android/release/libdvda_android.so \
             apps/android/android/app/src/main/jniLibs/arm64-v8a/libdvda_android.so
 
-          # If DvdaNotoCJK-Regular.ttc has been uploaded to the prebuilt-deps release, pack it into APK assets.
-          if gh release download "$DEPS_TAG" \
+          if ! gh release download "$DEPS_TAG" \
             --repo "$GH_REPO" \
             --pattern "DvdaNotoCJK-Regular.ttc" \
-            --dir "$RUNNER_TEMP" >/dev/null 2>&1; then
-            mkdir -p apps/android/android/app/src/main/assets/fonts
-            python3 -X utf8 tools/android/pack-menu-font.py \
-              "$RUNNER_TEMP/DvdaNotoCJK-Regular.ttc" \
-              apps/android/android/app/src/main/assets/fonts/DvdaNotoCJK-Regular.ttc.xz \
-              "$FONT_SHA256"
-            echo "Bundled verified DvdaNotoCJK-Regular.ttc into APK assets."
-          else
-            echo "::warning::DvdaNotoCJK-Regular.ttc not found in release '$DEPS_TAG'; building APK without bundled menu font."
+            --dir "$RUNNER_TEMP"; then
+            echo "::error::Could not download DvdaNotoCJK-Regular.ttc from release '$DEPS_TAG'."
+            exit 1
           fi
+          mkdir -p apps/android/android/app/src/main/assets/fonts
+          python3 -X utf8 tools/android/pack-menu-font.py \
+            "$RUNNER_TEMP/DvdaNotoCJK-Regular.ttc" \
+            apps/android/android/app/src/main/assets/fonts/DvdaNotoCJK-Regular.ttc.xz \
+            "$FONT_SHA256"
+          echo "Bundled verified DvdaNotoCJK-Regular.ttc into APK assets."
 
       - name: Build Android ARM64 Release APK
-        if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.build_release)
+        if: github.event_name != 'pull_request'
         working-directory: apps/android
         env:
           DVDA_ALLOW_DEBUG_SIGNING: ${{ inputs.allow_debug_signing && '1' || '' }}
@@ -486,8 +485,11 @@ jobs:
           set -euo pipefail
           flutter build apk --release --target-platform android-arm64 --no-pub
 
+          BUILD_TOOLS="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}/build-tools/37.0.0"
+          "$BUILD_TOOLS/zipalign" -c -P 16 4 build/app/outputs/flutter-apk/app-release.apk
+
       - name: Upload Android APK artifact
-        if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.build_release)
+        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v7
         with:
           name: dvda-android-arm64-apk

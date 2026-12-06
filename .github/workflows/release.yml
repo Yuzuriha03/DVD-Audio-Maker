@@ -25,6 +25,11 @@ on:
         required: true
         default: false
         type: boolean
+      reuse_ci_artifacts:
+        description: 'Reuse verified green CI Android APK for matching commit when available'
+        required: true
+        default: true
+        type: boolean
 
 permissions:
   contents: read
@@ -43,9 +48,13 @@ jobs:
   prepare:
     name: Validate release version
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     outputs:
       version: ${{ steps.ver.outputs.version }}
       draft: ${{ steps.ver.outputs.draft }}
+      android_ci_run_id: ${{ steps.ci.outputs.android_ci_run_id }}
     steps:
       - name: Resolve and validate version
         id: ver
@@ -71,8 +80,197 @@ jobs:
           echo "draft=$DRAFT" >> "$GITHUB_OUTPUT"
           echo "Resolved release version: $VERSION (draft=$DRAFT)"
 
-  build-windows-release:
-    name: Windows x64 & ARM64 Single-EXE
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Find reusable green CI Android APK
+        id: ci
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_REPO: ${{ github.repository }}
+          REUSE_CI: ${{ github.event_name != 'workflow_dispatch' || inputs.reuse_ci_artifacts }}
+        run: |
+          set -euo pipefail
+          if [[ "$REUSE_CI" != "true" ]]; then
+            echo "android_ci_run_id=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          ANDROID_SHA="$(git log -n 1 --format=%H -- \
+            apps/android \
+            rust/crates/dvda-android \
+            rust/crates/dvda-core \
+            rust/crates/dvda-author \
+            rust/crates/dvda-audio \
+            rust/crates/dvda-bridges \
+            rust/crates/dvda-image \
+            rust/crates/dvda-menu \
+            rust/crates/dvda-mlp \
+            rust/crates/dvda-native \
+            rust/Cargo.toml \
+            rust/Cargo.lock \
+            tools/android \
+            .github/workflows/ci-build.yml)"
+          if [[ -z "$ANDROID_SHA" ]]; then
+            echo "android_ci_run_id=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Push runs cannot opt into debug signing.
+          CANDIDATE="$(gh run list --workflow ci-build.yml --repo "$RELEASE_REPO" \
+            --commit "$ANDROID_SHA" --event push --status success \
+            --json databaseId --jq '.[0].databaseId // ""')"
+          if [[ -n "$CANDIDATE" ]]; then
+            HAS_APK="$(gh api "repos/${RELEASE_REPO}/actions/runs/${CANDIDATE}/artifacts" \
+              --jq '[.artifacts[] | select(.name == "dvda-android-arm64-apk" and .expired == false)] | length')"
+            if (( HAS_APK >= 1 )); then
+              echo "Reusing Android APK for commit $ANDROID_SHA from CI run $CANDIDATE."
+              echo "android_ci_run_id=$CANDIDATE" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          echo "android_ci_run_id=" >> "$GITHUB_OUTPUT"
+
+  build-windows-x64:
+    name: Windows x64 Single-EXE
+    needs: [prepare]
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    env:
+      RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Setup Rust toolchain (x64)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Rust build artifacts (win-x64)
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust -> target
+          key: win-x64
+          cache-on-failure: true
+
+      - name: Download prebuilt FFmpeg (x64), menu assets, and menu font
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_REPO: ${{ github.repository }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Path `
+            build\msvc-native\ffmpeg-static\install, `
+            build\release-assets\menu, `
+            build\release-assets\fonts -Force | Out-Null
+
+          gh release download "$env:DEPS_TAG" `
+            --repo "$env:RELEASE_REPO" `
+            --pattern "ffmpeg-win-x64-static.zip" `
+            --pattern "menu-assets.zip" `
+            --pattern "DvdaNotoCJK-Regular.ttc" `
+            --dir "$env:RUNNER_TEMP\deps"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          if ((Get-FileHash -LiteralPath "$env:RUNNER_TEMP\deps\ffmpeg-win-x64-static.zip" -Algorithm SHA256).Hash.ToLowerInvariant() -ne $env:FFMPEG_WIN_X64_SHA256) {
+            throw "ffmpeg-win-x64-static.zip SHA-256 mismatch"
+          }
+          if ((Get-FileHash -LiteralPath "$env:RUNNER_TEMP\deps\menu-assets.zip" -Algorithm SHA256).Hash.ToLowerInvariant() -ne $env:MENU_ASSETS_SHA256) {
+            throw "menu-assets.zip SHA-256 mismatch"
+          }
+          Expand-Archive -Path "$env:RUNNER_TEMP\deps\ffmpeg-win-x64-static.zip" -DestinationPath build\msvc-native\ffmpeg-static\install -Force
+          $prefix = 'build\msvc-native\ffmpeg-static\install'
+          $manifest = Get-Content -Raw -LiteralPath "$prefix\build-manifest.json" | ConvertFrom-Json -AsHashtable
+          $libraries = @($manifest.files.Keys | Where-Object { $_ -like '*.lib' })
+          if ($libraries.Count -eq 0) {
+            throw "No .lib entries in $prefix\build-manifest.json"
+          }
+          foreach ($name in $libraries) {
+            if ($name -ne [System.IO.Path]::GetFileName($name)) {
+              throw "Invalid library filename in $prefix\build-manifest.json: $name"
+            }
+            $file = Get-Item -LiteralPath "$prefix\lib\$name"
+            $expected = $manifest.files[$name]
+            $actualHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName).Hash
+            if ($file.Length -ne $expected.bytes -or $actualHash -ne $expected.sha256) {
+              throw "FFmpeg library SHA-256 or byte length mismatch: $($file.FullName)"
+            }
+          }
+          Expand-Archive -Path "$env:RUNNER_TEMP\deps\menu-assets.zip" -DestinationPath build\release-assets\menu -Force
+          Copy-Item -LiteralPath "$env:RUNNER_TEMP\deps\DvdaNotoCJK-Regular.ttc" -Destination build\release-assets\fonts\DvdaNotoCJK-Regular.ttc -Force
+
+          $actualFontHash = (Get-FileHash -Algorithm SHA256 build\release-assets\fonts\DvdaNotoCJK-Regular.ttc).Hash.ToLowerInvariant()
+          if ($actualFontHash -ne $env:FONT_SHA256) {
+            throw "DvdaNotoCJK-Regular.ttc SHA-256 mismatch: expected $env:FONT_SHA256, got $actualFontHash"
+          }
+          Write-Host "Verified DvdaNotoCJK-Regular.ttc ($actualFontHash)"
+
+      - name: Fetch Cargo dependencies for offline packager steps
+        shell: pwsh
+        run: cargo fetch --locked --manifest-path rust/Cargo.toml
+
+      - name: Build dvda-toolchain (x64)
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File tools/win-build/cargo-msvc.ps1 `
+            build --manifest-path rust/Cargo.toml --target x86_64-pc-windows-msvc --release --locked -p dvda-toolchain
+
+      - name: Stage author runtime & package Windows x64 single EXE
+        shell: pwsh
+        run: |
+          python -X utf8 tools/win-build/build-rust-author.py `
+            --arch x64 `
+            --work-directory build/release-author/x64 `
+            --ffmpeg-runtime build/msvc-native/ffmpeg-static/install `
+            --menu-assets build/release-assets/menu `
+            --font build/release-assets/fonts/DvdaNotoCJK-Regular.ttc
+
+          rust\target\x86_64-pc-windows-msvc\release\dvda-toolchain.exe package `
+            --repo . `
+            --output build/release-output/x64 `
+            --version "$env:RELEASE_VERSION" `
+            --target x86_64-pc-windows-msvc `
+            --media-runtime build/msvc-native/ffmpeg-static/install `
+            --image-author build/release-author/x64 `
+            --prebuilt build/release-author/x64 `
+            --source build/release-author/x64/data `
+            --single-exe
+
+      - name: Validate Windows x64 single EXE
+        shell: pwsh
+        run: |
+          python -X utf8 tools/win-build/test-rust-package.py `
+            build/release-output/x64 `
+            --output build/package-validation-x64.json
+
+      - name: Stage flat Windows x64 release directory
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist-release -Force | Out-Null
+          Copy-Item -LiteralPath "build\release-output\x64\DVD-Audio-Maker-$env:RELEASE_VERSION-win-x64.exe" -Destination dist-release\ -Force
+
+      - name: Upload Windows x64 release EXE
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-windows-x64
+          path: dist-release/DVD-Audio-Maker-${{ needs.prepare.outputs.version }}-win-x64.exe
+          retention-days: 14
+
+  build-windows-arm64:
+    name: Windows ARM64 Single-EXE
     needs: [prepare]
     runs-on: windows-latest
     permissions:
@@ -116,11 +314,11 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc, aarch64-pc-windows-msvc
 
-      - name: Cache Rust build artifacts
+      - name: Cache Rust build artifacts (win-arm64)
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust -> target
-          key: win-release-x64-arm64
+          key: win-arm64
           cache-on-failure: true
 
       - name: Download prebuilt FFmpeg (x64 & ARM64), menu assets, and menu font
@@ -143,6 +341,7 @@ jobs:
             --pattern "menu-assets.zip" `
             --pattern "DvdaNotoCJK-Regular.ttc" `
             --dir "$env:RUNNER_TEMP\deps"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           if ((Get-FileHash -LiteralPath "$env:RUNNER_TEMP\deps\ffmpeg-win-x64-static.zip" -Algorithm SHA256).Hash.ToLowerInvariant() -ne $env:FFMPEG_WIN_X64_SHA256) {
             throw "ffmpeg-win-x64-static.zip SHA-256 mismatch"
@@ -192,27 +391,6 @@ jobs:
           powershell -NoProfile -ExecutionPolicy Bypass -File tools/win-build/cargo-msvc.ps1 `
             build --manifest-path rust/Cargo.toml --target x86_64-pc-windows-msvc --release --locked -p dvda-toolchain
 
-      - name: Stage author runtime & package Windows x64 single EXE
-        shell: pwsh
-        run: |
-          python -X utf8 tools/win-build/build-rust-author.py `
-            --arch x64 `
-            --work-directory build/release-author/x64 `
-            --ffmpeg-runtime build/msvc-native/ffmpeg-static/install `
-            --menu-assets build/release-assets/menu `
-            --font build/release-assets/fonts/DvdaNotoCJK-Regular.ttc
-
-          rust\target\x86_64-pc-windows-msvc\release\dvda-toolchain.exe package `
-            --repo . `
-            --output build/release-output/x64 `
-            --version "$env:RELEASE_VERSION" `
-            --target x86_64-pc-windows-msvc `
-            --media-runtime build/msvc-native/ffmpeg-static/install `
-            --image-author build/release-author/x64 `
-            --prebuilt build/release-author/x64 `
-            --source build/release-author/x64/data `
-            --single-exe
-
       - name: Stage author runtime & package Windows ARM64 single EXE
         shell: pwsh
         run: |
@@ -234,33 +412,30 @@ jobs:
             --source build/release-author/arm64/data `
             --single-exe
 
-      - name: Validate Windows x64 & ARM64 single EXEs
+      - name: Validate Windows ARM64 single EXE
         shell: pwsh
         run: |
           python -X utf8 tools/win-build/test-rust-package.py `
-            build/release-output/x64 `
             build/release-output/arm64 `
-            --output build/package-validation.json
+            --output build/package-validation-arm64.json
 
-      - name: Stage flat Windows release directory & upload
+      - name: Stage flat Windows ARM64 release directory
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path dist-release -Force | Out-Null
-          Copy-Item -LiteralPath "build\release-output\x64\DVD-Audio-Maker-$env:RELEASE_VERSION-win-x64.exe" -Destination dist-release\ -Force
           Copy-Item -LiteralPath "build\release-output\arm64\DVD-Audio-Maker-$env:RELEASE_VERSION-win-arm64.exe" -Destination dist-release\ -Force
 
-      - name: Upload Windows release EXEs
+      - name: Upload Windows ARM64 release EXE
         uses: actions/upload-artifact@v7
         with:
-          name: release-windows
-          path: |
-            dist-release/DVD-Audio-Maker-${{ needs.prepare.outputs.version }}-win-x64.exe
-            dist-release/DVD-Audio-Maker-${{ needs.prepare.outputs.version }}-win-arm64.exe
+          name: release-windows-arm64
+          path: dist-release/DVD-Audio-Maker-${{ needs.prepare.outputs.version }}-win-arm64.exe
           retention-days: 14
 
   build-android-release:
     name: Android ARM64 Unsigned APK
     needs: [prepare]
+    if: needs.prepare.outputs.android_ci_run_id == ''
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -378,11 +553,44 @@ jobs:
   sign-android-release:
     name: Sign Android ARM64 APK
     needs: [prepare, build-android-release]
+    if: always() && needs.prepare.result == 'success' && (needs.build-android-release.result == 'success' || needs.build-android-release.result == 'skipped')
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: read
     steps:
+      - name: Download verified CI Android APK
+        if: needs.prepare.outputs.android_ci_run_id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_REPO: ${{ github.repository }}
+          ANDROID_CI_RUN_ID: ${{ needs.prepare.outputs.android_ci_run_id }}
+        run: |
+          set -euo pipefail
+          gh run download "$ANDROID_CI_RUN_ID" --repo "$RELEASE_REPO" --name dvda-android-arm64-apk --dir .
+          python3 - <<'PYTHON'
+          from zipfile import ZipFile
+
+          with open("app-release.apk", "rb") as apk_file, ZipFile(apk_file) as apk:
+              names = apk.namelist()
+              if "assets/fonts/DvdaNotoCJK-Regular.ttc.xz" not in names:
+                  raise SystemExit("CI Android APK is missing the bundled menu font.")
+
+              for name in names:
+                  entry = name.upper()
+                  if entry.startswith("META-INF/") and entry.endswith((".RSA", ".DSA", ".EC")):
+                      raise SystemExit(f"CI Android APK contains a JAR signature: {name}")
+
+              # APK Signature Scheme v2 and newer use a block before the central directory.
+              magic = b"APK Sig Block 42"
+              if apk.start_dir >= len(magic):
+                  apk_file.seek(apk.start_dir - len(magic))
+                  if apk_file.read(len(magic)) == magic:
+                      raise SystemExit("CI Android APK contains an APK signing block.")
+          PYTHON
+
       - name: Download unsigned Android APK
+        if: needs.prepare.outputs.android_ci_run_id == ''
         uses: actions/download-artifact@v8
         with:
           name: release-android-unsigned
@@ -393,6 +601,13 @@ jobs:
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}"
           yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
           "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "build-tools;37.0.0"
+
+      - name: Verify CI Android APK alignment
+        if: needs.prepare.outputs.android_ci_run_id != ''
+        run: |
+          set -euo pipefail
+          BUILD_TOOLS="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}/build-tools/37.0.0"
+          "$BUILD_TOOLS/zipalign" -c -P 16 4 app-release.apk
 
       - name: Sign and verify Android APK
         env:
@@ -437,7 +652,7 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release
-    needs: [prepare, build-windows-release, sign-android-release]
+    needs: [prepare, build-windows-x64, build-windows-arm64, sign-android-release]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -454,7 +669,7 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           path: dist-release
-          pattern: 'release-{windows,android}'
+          pattern: 'release-{windows-x64,windows-arm64,android}'
           merge-multiple: true
 
       - name: Verify all 3 release assets & publish GitHub Release
