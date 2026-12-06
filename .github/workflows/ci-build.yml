@@ -311,7 +311,7 @@ jobs:
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
+          components: rustfmt, clippy
           targets: aarch64-linux-android
 
       - name: Cache Rust build artifacts (dvda-android)
@@ -352,6 +352,9 @@ jobs:
             echo "DVDA_FFMPEG_PREFIX=$GITHUB_WORKSPACE/deps/android-aarch64"
           } >> "$GITHUB_ENV"
           echo "$TOOLCHAIN" >> "$GITHUB_PATH"
+
+      - name: Check formatting (dvda-android)
+        run: cargo fmt --manifest-path rust/crates/dvda-android/Cargo.toml -- --check
 
       - name: Clippy (dvda-android aarch64-linux-android)
         run: |
