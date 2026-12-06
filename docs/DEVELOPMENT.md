@@ -65,6 +65,22 @@ rust/target/x86_64-pc-windows-msvc/release/dvda-toolchain.exe package --repo . -
 
 发布资产为 `DVD-Audio-Maker-<版本>-win-x64.exe` 与 `-win-arm64.exe`，不包含 .NET runtime、开发 CLI、PDB、构建来源 JSON、`config.env` 或个人 profile；许可证与第三方声明内嵌在 GUI「关于」窗口。构建产物留在被 Git 忽略的 `build` 目录。三平台 SHA-256 全部就绪后才创建 tag/Release；重打包时保留原 release log 并更新 SHA-256。
 
+### GitHub Actions 云端构建与自动发版
+
+仓库在 `.github/workflows/` 下配置了三套工作流，无需在本地运行耗时的 Release 编译即可完成日常检查与三平台正式出包：
+
+- **日常提交（`.github/workflows/ci-build.yml`，`CI Build & Check`）**：每次推送到 `main`、提 PR 或手动触发时，先按变更路径判断受影响的平台（只改 Windows 专属代码如 `dvda-desktop` / `dvda-cli` / `dvda-toolchain` / `tools/win-build` 只并行跑 Windows x64 + Windows ARM64；只改 Android 专属代码如 `apps/android` / `dvda-android` / `tools/android` 只跑 Android ARM64；改共享 crate 如 `dvda-core` 等再跑三端；纯文档改动跳过），手动触发也支持单独选择 `all` / `windows` / `win-x64` / `win-arm64` / `android`，并通过 `Swatinem/rust-cache` 缓存依赖。
+- **正式发版（`.github/workflows/release.yml`，`Release`）**：推送 `v*` 标签即可全自动产出三平台成品、校验并发布到 GitHub Releases（附带三平台 SHA-256 校验表，不上传 ZIP）；也可在 Actions 页面手动 `workflow_dispatch`（默认 `draft = true` 生成草稿 Release 供验收）：
+
+```powershell
+git tag v1.4.0
+git push origin v1.4.0
+```
+
+  自动产出的三个发布资产为 `DVD-Audio-Maker-<版本>-win-x64.exe`、`DVD-Audio-Maker-<版本>-win-arm64.exe`（经 `dvda-toolchain package --single-exe` 与 `test-rust-package.py` 双架构校验）以及 `DVD-Audio-Maker-<版本>-android-arm64.apk`（内置已校验的 `DvdaNotoCJK-Regular.ttc` 菜单字体，经 `zipalign -c -P 16 4` 与 `apksigner verify` 验收）。
+- **预编译原生依赖（`.github/workflows/build-deps.yml`，`Build Prebuilt Native Deps`）**：手动触发，在 CI 上编译裁剪版静态 FFmpeg + soxr（Windows x64、Windows ARM64、Android ARM64）并发布到 `prebuilt-deps` 草稿 Release（对外不可见、不占 Git Tag）；该草稿同时存放 `DvdaNotoCJK-Regular.ttc` 与 `menu-assets.zip`，仅在升级 FFmpeg 或更新菜单素材/字体时需要重新维护。
+- **Android 签名 Secrets**：在仓库 **Settings → Secrets and variables → Actions** 配置 `DVDA_KEYSTORE_BASE64`、`DVDA_KEYSTORE_PASSWORD`、`DVDA_KEY_ALIAS`（以及可选的 `DVDA_KEY_PASSWORD`）。
+
 ## 验收
 
 以下 `cargo` 构建/测试命令需要已初始化的 MSVC 环境：请先 `call tools\win-build\rust-dev-env.cmd`，或改用 `tools\win-build\cargo-msvc.ps1`（会同时设置默认 `DVDA_FFMPEG_PREFIX`）；直接在新 shell 中运行会因缺少 `link.exe` 或 FFmpeg 前缀失败。

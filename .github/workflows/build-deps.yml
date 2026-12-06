@@ -1,0 +1,346 @@
+name: Build Prebuilt Native Deps
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'GitHub Release tag to publish prebuilt FFmpeg/soxr archives'
+        required: true
+        default: 'prebuilt-deps'
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  build-win-x64-ffmpeg:
+    name: Windows x64 FFmpeg + soxr (MSVC static)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Setup MSYS2 (POSIX shell, make, gpg)
+        id: msys2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MSYS
+          update: false
+          install: >-
+            make
+            gnupg
+            diffutils
+
+      - name: Build static MSVC FFmpeg + soxr
+        shell: pwsh
+        run: |
+          $cmake = (Get-Command cmake.exe -ErrorAction Stop).Source
+          $msysRoot = "${{ steps.msys2.outputs.msys2-location }}"
+          # Ensure MSYS2 usr/bin precedes Chocolatey/Git make.exe; msvc_env.py will
+          # still prepend Visual Studio's cl.exe/link.exe/lib.exe ahead of MSYS2.
+          $env:PATH = "$msysRoot\usr\bin;$env:PATH"
+          Write-Host "Using CMake: $cmake"
+          Write-Host "Using MSYS2: $msysRoot"
+          Write-Host "Resolved make: $((Get-Command make.exe).Source)"
+          python tools/win-build/build-msvc-ffmpeg.py `
+            --profile static `
+            --work-directory D:\dvda-ffmpeg `
+            --msys-root $msysRoot `
+            --cmake $cmake
+
+      - name: Dump Windows FFmpeg build log on failure
+        if: failure()
+        shell: pwsh
+        run: |
+          if (Test-Path D:\dvda-ffmpeg\build.log) {
+            Write-Host "=== Tail of D:\dvda-ffmpeg\build.log ==="
+            Get-Content D:\dvda-ffmpeg\build.log -Tail 120
+          }
+          if (Test-Path D:\dvda-ffmpeg\compile\ffbuild\config.log) {
+            Write-Host "=== Tail of ffbuild/config.log ==="
+            Get-Content D:\dvda-ffmpeg\compile\ffbuild\config.log -Tail 80
+          }
+
+      - name: Package Windows x64 FFmpeg archive
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist-deps -Force | Out-Null
+          Compress-Archive -Path D:\dvda-ffmpeg\install\* -DestinationPath dist-deps\ffmpeg-win-x64-static.zip -Force
+
+      - name: Upload Windows x64 FFmpeg artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ffmpeg-win-x64-static
+          path: dist-deps/ffmpeg-win-x64-static.zip
+          retention-days: 7
+
+  build-win-arm64-ffmpeg:
+    name: Windows ARM64 FFmpeg + soxr (MSVC static)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Ensure Visual Studio ARM64 C++ build tools
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $arm64Path = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
+          if (-not $arm64Path) {
+            Write-Host "VC.Tools.ARM64 not preinstalled; installing via Visual Studio Installer..."
+            $vsPath = & $vswhere -latest -products '*' -property installationPath
+            $installer = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vs_installer.exe"
+            $proc = Start-Process -FilePath $installer -ArgumentList @(
+              'modify', '--installPath', "`"$vsPath`"",
+              '--add', 'Microsoft.VisualStudio.Component.VC.Tools.ARM64',
+              '--quiet', '--norestart', '--nocache'
+            ) -Wait -PassThru
+            if ($proc.ExitCode -ne 0 -and $proc.ExitCode -ne 3010) {
+              throw "vs_installer failed with exit code $($proc.ExitCode)"
+            }
+          } else {
+            Write-Host "Found VC.Tools.ARM64 at: $arm64Path"
+          }
+
+      - name: Setup MSYS2 (POSIX shell, make, gpg)
+        id: msys2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MSYS
+          update: false
+          install: >-
+            make
+            gnupg
+            diffutils
+
+      - name: Build static MSVC ARM64 FFmpeg + soxr
+        shell: pwsh
+        run: |
+          $cmake = (Get-Command cmake.exe -ErrorAction Stop).Source
+          $msysRoot = "${{ steps.msys2.outputs.msys2-location }}"
+          $env:PATH = "$msysRoot\usr\bin;$env:PATH"
+          Write-Host "Using CMake: $cmake"
+          Write-Host "Using MSYS2: $msysRoot"
+          Write-Host "Resolved make: $((Get-Command make.exe).Source)"
+          python tools/win-build/build-msvc-ffmpeg.py `
+            --arch arm64 `
+            --profile static `
+            --work-directory D:\dvda-ffmpeg-arm64 `
+            --msys-root $msysRoot `
+            --cmake $cmake
+
+      - name: Dump Windows ARM64 FFmpeg build log on failure
+        if: failure()
+        shell: pwsh
+        run: |
+          if (Test-Path D:\dvda-ffmpeg-arm64\build.log) {
+            Write-Host "=== Tail of D:\dvda-ffmpeg-arm64\build.log ==="
+            Get-Content D:\dvda-ffmpeg-arm64\build.log -Tail 120
+          }
+          if (Test-Path D:\dvda-ffmpeg-arm64\compile\ffbuild\config.log) {
+            Write-Host "=== Tail of ffbuild/config.log ==="
+            Get-Content D:\dvda-ffmpeg-arm64\compile\ffbuild\config.log -Tail 80
+          }
+
+      - name: Package Windows ARM64 FFmpeg archive
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist-deps -Force | Out-Null
+          Compress-Archive -Path D:\dvda-ffmpeg-arm64\install\* -DestinationPath dist-deps\ffmpeg-win-arm64-static.zip -Force
+
+      - name: Upload Windows ARM64 FFmpeg artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ffmpeg-win-arm64-static
+          path: dist-deps/ffmpeg-win-arm64-static.zip
+          retention-days: 7
+
+  build-android-arm64-ffmpeg:
+    name: Android ARM64 FFmpeg + soxr (NDK static)
+    runs-on: ubuntu-latest
+    env:
+      FFMPEG_VERSION: '9.0.2'
+      FFMPEG_SHA256: '8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e'
+      FFMPEG_SIGNER: 'FCF986EA15E6E293A5644F10B4322F04D67658D8'
+      SOXR_VERSION: '0.1.3'
+      SOXR_SHA256: 'db6ca1b1e8405c6ef92f8294fc123d910abf0a114003b3f0f13fa57a95fd62d0'
+    steps:
+      - name: Install build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake gnupg xz-utils curl make
+
+      - name: Build static Android ARM64 soxr + FFmpeg
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          NDK_ROOT="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}}"
+          if [[ -z "$NDK_ROOT" || ! -d "$NDK_ROOT" ]]; then
+            echo "Android NDK not found on runner" >&2
+            exit 1
+          fi
+          TOOLCHAIN="$NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CC="$TOOLCHAIN/aarch64-linux-android24-clang"
+          CXX="$TOOLCHAIN/aarch64-linux-android24-clang++"
+          echo "Using NDK: $NDK_ROOT"
+
+          WORK="$RUNNER_TEMP/dvda-android-ffmpeg"
+          DOWNLOADS="$WORK/downloads"
+          SOURCES="$WORK/sources"
+          SOXR_PREFIX="$WORK/soxr-install"
+          INSTALL_PREFIX="$WORK/install"
+          mkdir -p "$DOWNLOADS" "$SOURCES" "$SOXR_PREFIX" "$INSTALL_PREFIX"
+
+          # 1. Download & verify soxr
+          curl -fsSL -A "DVD-Audio-Maker-native-build" \
+            "https://codeload.github.com/chirlu/soxr/tar.gz/refs/tags/${SOXR_VERSION}" \
+            -o "$DOWNLOADS/soxr.tar.gz"
+          echo "${SOXR_SHA256}  $DOWNLOADS/soxr.tar.gz" | sha256sum -c -
+          tar -xzf "$DOWNLOADS/soxr.tar.gz" -C "$SOURCES"
+
+          cmake -S "$SOURCES/soxr-${SOXR_VERSION}" -B "$WORK/soxr-build" \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK_ROOT/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-24 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DBUILD_TESTS=OFF \
+            -DBUILD_EXAMPLES=OFF \
+            -DWITH_OPENMP=OFF \
+            -DWITH_LSR_BINDINGS=OFF \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DCMAKE_INSTALL_PREFIX="$SOXR_PREFIX"
+          cmake --build "$WORK/soxr-build" -j"$(nproc)"
+          cmake --install "$WORK/soxr-build"
+
+          # 2. Download & GPG-verify FFmpeg
+          FFMPEG_URL="https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz"
+          curl -fsSL -A "DVD-Audio-Maker-native-build" "$FFMPEG_URL" -o "$DOWNLOADS/ffmpeg.tar.xz"
+          curl -fsSL -A "DVD-Audio-Maker-native-build" "${FFMPEG_URL}.asc" -o "$DOWNLOADS/ffmpeg.tar.xz.asc"
+          curl -fsSL -A "DVD-Audio-Maker-native-build" "https://ffmpeg.org/ffmpeg-devel.asc" -o "$DOWNLOADS/ffmpeg-devel.asc"
+          echo "${FFMPEG_SHA256}  $DOWNLOADS/ffmpeg.tar.xz" | sha256sum -c -
+
+          GNUPGHOME="$WORK/gnupg"
+          mkdir -p "$GNUPGHOME"
+          chmod 700 "$GNUPGHOME"
+          gpg --batch --no-options --homedir "$GNUPGHOME" --import "$DOWNLOADS/ffmpeg-devel.asc"
+          VERIFY_OUT="$(gpg --batch --no-options --homedir "$GNUPGHOME" --status-fd 1 --verify "$DOWNLOADS/ffmpeg.tar.xz.asc" "$DOWNLOADS/ffmpeg.tar.xz")"
+          grep -q "\[GNUPG:\] VALIDSIG ${FFMPEG_SIGNER} " <<< "$VERIFY_OUT"
+
+          tar -xJf "$DOWNLOADS/ffmpeg.tar.xz" -C "$SOURCES"
+
+          # 3. Cross-compile FFmpeg matching build-msvc-ffmpeg.py static profile
+          mkdir -p "$WORK/ffmpeg-build"
+          cd "$WORK/ffmpeg-build"
+          export PKG_CONFIG_PATH="$SOXR_PREFIX/lib/pkgconfig"
+          if ! "$SOURCES/ffmpeg-${FFMPEG_VERSION}/configure" \
+            --prefix="$INSTALL_PREFIX" \
+            --enable-cross-compile \
+            --target-os=android \
+            --arch=aarch64 \
+            --cc="$CC" \
+            --cxx="$CXX" \
+            --ar="$TOOLCHAIN/llvm-ar" \
+            --nm="$TOOLCHAIN/llvm-nm" \
+            --ranlib="$TOOLCHAIN/llvm-ranlib" \
+            --strip="$TOOLCHAIN/llvm-strip" \
+            --enable-pic \
+            --disable-shared \
+            --enable-static \
+            --disable-programs \
+            --disable-doc \
+            --disable-debug \
+            --disable-autodetect \
+            --disable-zlib \
+            --disable-everything \
+            --disable-network \
+            --disable-avdevice \
+            --disable-avfilter \
+            --enable-avcodec \
+            --enable-avformat \
+            --enable-avutil \
+            --enable-swscale \
+            --enable-swresample \
+            --enable-libsoxr \
+            --enable-decoder=mlp,flac,alac,aac,mpeg2video \
+            --enable-encoder=flac,mpeg2video,mp2 \
+            --enable-parser=mlp,flac,aac,mpegvideo,mpegaudio \
+            --enable-demuxer=mlp,flac,mov,mpegps,mpegvideo \
+            --enable-muxer=flac,mpeg2dvd \
+            --enable-protocol=file,pipe \
+            --enable-small \
+            --enable-gpl \
+            --enable-version3 \
+            --extra-cflags="-fPIC -I$SOXR_PREFIX/include" \
+            --extra-ldflags="-L$SOXR_PREFIX/lib" \
+            --extra-libs="-lm"; then
+            echo "=== Tail of ffbuild/config.log ==="
+            tail -n 80 ffbuild/config.log || true
+            exit 1
+          fi
+          make -j"$(nproc)"
+          make install
+
+          cp "$SOXR_PREFIX/lib/libsoxr.a" "$INSTALL_PREFIX/lib/libsoxr.a"
+          for lib in avformat avcodec avutil swresample swscale soxr; do
+            test -f "$INSTALL_PREFIX/lib/lib${lib}.a"
+          done
+
+          mkdir -p "$GITHUB_WORKSPACE/dist-deps"
+          tar -czf "$GITHUB_WORKSPACE/dist-deps/ffmpeg-android-arm64-static.tar.gz" -C "$INSTALL_PREFIX" .
+
+      - name: Upload Android ARM64 FFmpeg artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ffmpeg-android-arm64-static
+          path: dist-deps/ffmpeg-android-arm64-static.tar.gz
+          retention-days: 7
+
+  publish-deps:
+    name: Publish prebuilt deps to GitHub Release
+    needs: [build-win-x64-ffmpeg, build-win-arm64-ffmpeg, build-android-arm64-ffmpeg]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: dist-deps
+          merge-multiple: true
+
+      - name: Create or update prebuilt-deps release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" \
+              dist-deps/ffmpeg-win-x64-static.zip \
+              dist-deps/ffmpeg-win-arm64-static.zip \
+              dist-deps/ffmpeg-android-arm64-static.tar.gz \
+              --repo "${{ github.repository }}" \
+              --clobber
+          else
+            gh release create "$RELEASE_TAG" \
+              dist-deps/ffmpeg-win-x64-static.zip \
+              dist-deps/ffmpeg-win-arm64-static.zip \
+              dist-deps/ffmpeg-android-arm64-static.tar.gz \
+              --repo "${{ github.repository }}" \
+              --title "Prebuilt Native Dependencies (CI)" \
+              --notes "Auto-built static FFmpeg 9.0.2 + soxr 0.1.3 archives (Windows x64/ARM64 + Android ARM64) for GitHub Actions CI." \
+              --draft
+          fi

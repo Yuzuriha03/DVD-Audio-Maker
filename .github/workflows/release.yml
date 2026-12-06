@@ -1,0 +1,427 @@
+name: Release (Win x64 + Win ARM64 + Android APK)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version tag (e.g. v1.3.1; required for manual runs)'
+        required: true
+        type: string
+      deps_tag:
+        description: 'Release tag holding prebuilt FFmpeg, menu-assets.zip, and DvdaNotoCJK-Regular.ttc'
+        required: true
+        default: 'prebuilt-deps'
+        type: string
+      draft:
+        description: 'Create GitHub Release as a draft (recommended for manual test runs)'
+        required: true
+        default: true
+        type: boolean
+      allow_unsigned_apk:
+        description: 'Allow building an unsigned APK if Android keystore secrets are not yet configured'
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+env:
+  DEPS_TAG: ${{ inputs.deps_tag || 'prebuilt-deps' }}
+  FONT_SHA256: 'b0668861fa47b917873a1e670062f64c0ea5708b7f9db6941c4ed79fb6525131'
+  CARGO_TERM_COLOR: always
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  prepare:
+    name: Validate release version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      draft: ${{ steps.ver.outputs.draft }}
+    steps:
+      - name: Resolve and validate version
+        id: ver
+        run: |
+          set -euo pipefail
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            VERSION="${{ inputs.version }}"
+            DRAFT="${{ inputs.draft }}"
+          else
+            VERSION="${{ github.ref_name }}"
+            DRAFT="false"
+          fi
+          if [[ ! "$VERSION" =~ ^v[0-9]+\.[0-9]+(\.[0-9]+)?(-[A-Za-z0-9.-]+)?$ ]]; then
+            echo "Invalid release version '$VERSION' (expected e.g. v1.3.1 or v1.4.0-rc.1)" >&2
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "draft=$DRAFT" >> "$GITHUB_OUTPUT"
+          echo "Resolved release version: $VERSION (draft=$DRAFT)"
+
+  build-windows-release:
+    name: Windows x64 & ARM64 Single-EXE
+    needs: [prepare]
+    runs-on: windows-latest
+    env:
+      RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Ensure Visual Studio ARM64 C++ build tools
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $arm64Path = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
+          if (-not $arm64Path) {
+            Write-Host "VC.Tools.ARM64 not preinstalled; installing via Visual Studio Installer..."
+            $vsPath = & $vswhere -latest -products '*' -property installationPath
+            $installer = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vs_installer.exe"
+            $proc = Start-Process -FilePath $installer -ArgumentList @(
+              'modify', '--installPath', "`"$vsPath`"",
+              '--add', 'Microsoft.VisualStudio.Component.VC.Tools.ARM64',
+              '--quiet', '--norestart', '--nocache'
+            ) -Wait -PassThru
+            if ($proc.ExitCode -ne 0 -and $proc.ExitCode -ne 3010) {
+              throw "vs_installer failed with exit code $($proc.ExitCode)"
+            }
+          } else {
+            Write-Host "Found VC.Tools.ARM64 at: $arm64Path"
+          }
+
+      - name: Setup Rust toolchain (x64 + ARM64)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc, aarch64-pc-windows-msvc
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust -> target
+          key: win-release-x64-arm64
+          cache-on-failure: true
+
+      - name: Download prebuilt FFmpeg (x64 & ARM64), menu assets, and menu font
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Path `
+            build\msvc-native\ffmpeg-static\install, `
+            build\msvc-native\ffmpeg-arm64\install, `
+            build\release-assets\menu, `
+            build\release-assets\fonts -Force | Out-Null
+
+          gh release download "$env:DEPS_TAG" `
+            --repo "${{ github.repository }}" `
+            --pattern "ffmpeg-win-x64-static.zip" `
+            --pattern "ffmpeg-win-arm64-static.zip" `
+            --pattern "menu-assets.zip" `
+            --pattern "DvdaNotoCJK-Regular.ttc" `
+            --dir "$env:RUNNER_TEMP\deps"
+
+          Expand-Archive -Path "$env:RUNNER_TEMP\deps\ffmpeg-win-x64-static.zip" -DestinationPath build\msvc-native\ffmpeg-static\install -Force
+          Expand-Archive -Path "$env:RUNNER_TEMP\deps\ffmpeg-win-arm64-static.zip" -DestinationPath build\msvc-native\ffmpeg-arm64\install -Force
+          Expand-Archive -Path "$env:RUNNER_TEMP\deps\menu-assets.zip" -DestinationPath build\release-assets\menu -Force
+          Copy-Item -LiteralPath "$env:RUNNER_TEMP\deps\DvdaNotoCJK-Regular.ttc" -Destination build\release-assets\fonts\DvdaNotoCJK-Regular.ttc -Force
+
+          $actualFontHash = (Get-FileHash -Algorithm SHA256 build\release-assets\fonts\DvdaNotoCJK-Regular.ttc).Hash.ToLowerInvariant()
+          if ($actualFontHash -ne $env:FONT_SHA256) {
+            throw "DvdaNotoCJK-Regular.ttc SHA-256 mismatch: expected $env:FONT_SHA256, got $actualFontHash"
+          }
+          Write-Host "Verified DvdaNotoCJK-Regular.ttc ($actualFontHash)"
+
+      - name: Fetch Cargo dependencies for offline packager steps
+        shell: pwsh
+        run: cargo fetch --locked --manifest-path rust/Cargo.toml
+
+      - name: Build dvda-toolchain (x64)
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File tools/win-build/cargo-msvc.ps1 `
+            build --manifest-path rust/Cargo.toml --target x86_64-pc-windows-msvc --release --locked -p dvda-toolchain
+
+      - name: Stage author runtime & package Windows x64 single EXE
+        shell: pwsh
+        run: |
+          python -X utf8 tools/win-build/build-rust-author.py `
+            --arch x64 `
+            --work-directory build/release-author/x64 `
+            --ffmpeg-runtime build/msvc-native/ffmpeg-static/install `
+            --menu-assets build/release-assets/menu `
+            --font build/release-assets/fonts/DvdaNotoCJK-Regular.ttc
+
+          rust\target\x86_64-pc-windows-msvc\release\dvda-toolchain.exe package `
+            --repo . `
+            --output build/release-output/x64 `
+            --version "$env:RELEASE_VERSION" `
+            --target x86_64-pc-windows-msvc `
+            --media-runtime build/msvc-native/ffmpeg-static/install `
+            --image-author build/release-author/x64 `
+            --prebuilt build/release-author/x64 `
+            --source build/release-author/x64/data `
+            --single-exe
+
+      - name: Stage author runtime & package Windows ARM64 single EXE
+        shell: pwsh
+        run: |
+          python -X utf8 tools/win-build/build-rust-author.py `
+            --arch arm64 `
+            --work-directory build/release-author/arm64 `
+            --ffmpeg-runtime build/msvc-native/ffmpeg-arm64/install `
+            --menu-assets build/release-assets/menu `
+            --font build/release-assets/fonts/DvdaNotoCJK-Regular.ttc
+
+          rust\target\x86_64-pc-windows-msvc\release\dvda-toolchain.exe package `
+            --repo . `
+            --output build/release-output/arm64 `
+            --version "$env:RELEASE_VERSION" `
+            --target aarch64-pc-windows-msvc `
+            --media-runtime build/msvc-native/ffmpeg-arm64/install `
+            --image-author build/release-author/arm64 `
+            --prebuilt build/release-author/arm64 `
+            --source build/release-author/arm64/data `
+            --single-exe
+
+      - name: Validate Windows x64 & ARM64 single EXEs
+        shell: pwsh
+        run: |
+          python -X utf8 tools/win-build/test-rust-package.py `
+            build/release-output/x64 `
+            build/release-output/arm64 `
+            --output build/package-validation.json
+
+      - name: Stage flat Windows release directory & upload
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist-release -Force | Out-Null
+          Copy-Item -LiteralPath "build\release-output\x64\DVD-Audio-Maker-$env:RELEASE_VERSION-win-x64.exe" -Destination dist-release\ -Force
+          Copy-Item -LiteralPath "build\release-output\arm64\DVD-Audio-Maker-$env:RELEASE_VERSION-win-arm64.exe" -Destination dist-release\ -Force
+
+      - name: Upload Windows release EXEs
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-windows
+          path: |
+            dist-release/DVD-Audio-Maker-${{ needs.prepare.outputs.version }}-win-x64.exe
+            dist-release/DVD-Audio-Maker-${{ needs.prepare.outputs.version }}-win-arm64.exe
+          retention-days: 14
+
+  build-android-release:
+    name: Android ARM64 Signed APK
+    needs: [prepare]
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Cache Rust build artifacts (dvda-android)
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust/crates/dvda-android -> target
+          key: android-arm64
+          cache-on-failure: true
+
+      - name: Download prebuilt Android FFmpeg & verified menu font
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p deps/android-aarch64 "$RUNNER_TEMP/deps"
+          gh release download "$DEPS_TAG" \
+            --repo "${{ github.repository }}" \
+            --pattern "ffmpeg-android-arm64-static.tar.gz" \
+            --pattern "DvdaNotoCJK-Regular.ttc" \
+            --dir "$RUNNER_TEMP/deps"
+          tar -xzf "$RUNNER_TEMP/deps/ffmpeg-android-arm64-static.tar.gz" -C deps/android-aarch64
+          echo "${FONT_SHA256}  $RUNNER_TEMP/deps/DvdaNotoCJK-Regular.ttc" | sha256sum -c -
+
+      - name: Configure Android NDK environment
+        run: |
+          set -euo pipefail
+          NDK_ROOT="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}}"
+          if [[ -z "$NDK_ROOT" || ! -d "$NDK_ROOT" ]]; then
+            echo "Android NDK not found on runner" >&2
+            exit 1
+          fi
+          TOOLCHAIN="$NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          {
+            echo "ANDROID_NDK_ROOT=$NDK_ROOT"
+            echo "ANDROID_NDK_HOME=$NDK_ROOT"
+            echo "DVDA_ANDROID_NDK=$NDK_ROOT"
+            echo "CC_aarch64_linux_android=$TOOLCHAIN/aarch64-linux-android24-clang"
+            echo "AR_aarch64_linux_android=$TOOLCHAIN/llvm-ar"
+            echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$TOOLCHAIN/aarch64-linux-android24-clang"
+            echo "DVDA_FFMPEG_PREFIX=$GITHUB_WORKSPACE/deps/android-aarch64"
+          } >> "$GITHUB_ENV"
+          echo "$TOOLCHAIN" >> "$GITHUB_PATH"
+
+      - name: Build libdvda_android.so (Release)
+        run: |
+          cargo build --manifest-path rust/crates/dvda-android/Cargo.toml \
+            --target aarch64-linux-android --release --locked
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK (compileSdk 37)
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}"
+          yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;37.0.0"
+          mkdir -p "$HOME/.gradle/init.d"
+          cp tools/android/android-sdk.init.gradle "$HOME/.gradle/init.d/android-sdk.gradle"
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.0'
+          channel: 'stable'
+          cache: true
+
+      - name: Stage native library & bundle menu font
+        run: |
+          set -euo pipefail
+          mkdir -p apps/android/android/app/src/main/jniLibs/arm64-v8a
+          cp rust/crates/dvda-android/target/aarch64-linux-android/release/libdvda_android.so \
+            apps/android/android/app/src/main/jniLibs/arm64-v8a/libdvda_android.so
+
+          mkdir -p apps/android/android/app/src/main/assets/fonts
+          python3 -X utf8 tools/android/pack-menu-font.py \
+            "$RUNNER_TEMP/deps/DvdaNotoCJK-Regular.ttc" \
+            apps/android/android/app/src/main/assets/fonts/DvdaNotoCJK-Regular.ttc.xz \
+            "$FONT_SHA256"
+
+      - name: Build & verify Android ARM64 Release APK
+        working-directory: apps/android
+        env:
+          DVDA_KEYSTORE_BASE64: ${{ secrets.DVDA_KEYSTORE_BASE64 }}
+          DVDA_KEYSTORE_PASSWORD: ${{ secrets.DVDA_KEYSTORE_PASSWORD }}
+          DVDA_KEY_ALIAS: ${{ secrets.DVDA_KEY_ALIAS }}
+          DVDA_KEY_PASSWORD: ${{ secrets.DVDA_KEY_PASSWORD }}
+          ALLOW_UNSIGNED: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_unsigned_apk && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          SIGNED=0
+          if [[ -n "${DVDA_KEYSTORE_BASE64:-}" ]]; then
+            if [[ -z "${DVDA_KEYSTORE_PASSWORD:-}" || -z "${DVDA_KEY_ALIAS:-}" ]]; then
+              echo "DVDA_KEYSTORE_PASSWORD and DVDA_KEY_ALIAS must be set when DVDA_KEYSTORE_BASE64 is configured." >&2
+              exit 1
+            fi
+            echo "$DVDA_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            export DVDA_KEYSTORE_PATH="$RUNNER_TEMP/release.keystore"
+            SIGNED=1
+          elif [[ "$ALLOW_UNSIGNED" != "1" ]]; then
+            echo "Android release signing secrets (DVDA_KEYSTORE_BASE64, DVDA_KEYSTORE_PASSWORD, DVDA_KEY_ALIAS) are required." >&2
+            exit 1
+          else
+            echo "::warning::Building unsigned release APK because allow_unsigned_apk=true."
+          fi
+
+          flutter pub get
+          flutter build apk --release --target-platform android-arm64 --no-pub
+
+          APK_SRC="build/app/outputs/flutter-apk/app-release.apk"
+          BUILD_TOOLS="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}/build-tools/37.0.0"
+          "$BUILD_TOOLS/zipalign" -c -P 16 4 "$APK_SRC"
+          if [[ "$SIGNED" == "1" ]]; then
+            "$BUILD_TOOLS/apksigner" verify --print-certs "$APK_SRC"
+          fi
+
+          mkdir -p "$GITHUB_WORKSPACE/dist-release"
+          cp "$APK_SRC" "$GITHUB_WORKSPACE/dist-release/DVD-Audio-Maker-${RELEASE_VERSION}-android-arm64.apk"
+
+      - name: Upload Android release APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-android
+          path: dist-release/DVD-Audio-Maker-${{ needs.prepare.outputs.version }}-android-arm64.apk
+          retention-days: 14
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [prepare, build-windows-release, build-android-release]
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+      IS_DRAFT: ${{ needs.prepare.outputs.draft }}
+    steps:
+      - name: Checkout repository (for UPDATELOG.md)
+        uses: actions/checkout@v6
+
+      - name: Download Windows & Android release artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: dist-release
+          merge-multiple: true
+
+      - name: Verify all 3 release assets & publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          WIN_X64="$(find dist-release -type f -name "DVD-Audio-Maker-${RELEASE_VERSION}-win-x64.exe" | head -n 1)"
+          WIN_ARM64="$(find dist-release -type f -name "DVD-Audio-Maker-${RELEASE_VERSION}-win-arm64.exe" | head -n 1)"
+          ANDROID_APK="$(find dist-release -type f -name "DVD-Audio-Maker-${RELEASE_VERSION}-android-arm64.apk" | head -n 1)"
+
+          for f in "$WIN_X64" "$WIN_ARM64" "$ANDROID_APK"; do
+            if [[ -z "$f" || ! -f "$f" ]]; then
+              echo "Missing expected release asset. Files in dist-release:" >&2
+              find dist-release -maxdepth 4 -type f >&2 || true
+              exit 1
+            fi
+          done
+
+          SHA_X64="$(sha256sum "$WIN_X64" | awk '{print $1}')"
+          SHA_ARM64="$(sha256sum "$WIN_ARM64" | awk '{print $1}')"
+          SHA_APK="$(sha256sum "$ANDROID_APK" | awk '{print $1}')"
+
+          NOTES_FILE="$RUNNER_TEMP/release-notes.md"
+          cat > "$NOTES_FILE" <<EOF
+          ## SHA-256
+
+          | File | SHA-256 |
+          | --- | --- |
+          | \`DVD-Audio-Maker-${RELEASE_VERSION}-win-x64.exe\` | \`${SHA_X64}\` |
+          | \`DVD-Audio-Maker-${RELEASE_VERSION}-win-arm64.exe\` | \`${SHA_ARM64}\` |
+          | \`DVD-Audio-Maker-${RELEASE_VERSION}-android-arm64.apk\` | \`${SHA_APK}\` |
+          EOF
+
+          if gh release view "$RELEASE_VERSION" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_VERSION" \
+              "$WIN_X64" "$WIN_ARM64" "$ANDROID_APK" \
+              --repo "${{ github.repository }}" \
+              --clobber
+          else
+            EXTRA_ARGS=()
+            if [[ "$IS_DRAFT" == "true" ]]; then
+              EXTRA_ARGS+=(--draft)
+            fi
+            gh release create "$RELEASE_VERSION" \
+              "$WIN_X64" "$WIN_ARM64" "$ANDROID_APK" \
+              --repo "${{ github.repository }}" \
+              --title "DVD-Audio Maker ${RELEASE_VERSION}" \
+              --notes-file "$NOTES_FILE" \
+              "${EXTRA_ARGS[@]}"
+          fi

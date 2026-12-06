@@ -1,0 +1,444 @@
+name: CI Build & Check
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: 'Platforms to build and check'
+        required: true
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - windows
+          - win-x64
+          - win-arm64
+          - android
+      deps_tag:
+        description: 'Release tag holding prebuilt FFmpeg/soxr archives'
+        required: true
+        default: 'prebuilt-deps'
+        type: string
+      build_release:
+        description: 'Build Release binaries (dvda-desktop, dvda-cli, Android APK)'
+        required: true
+        default: true
+        type: boolean
+      allow_debug_signing:
+        description: 'Sign Android APK with debug key when release keystore secrets are unset'
+        required: true
+        default: false
+        type: boolean
+  push:
+    branches: [ main ]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'LICENSE'
+      - '.gitignore'
+      - '.github/workflows/build-deps.yml'
+      - '.github/workflows/release.yml'
+  pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'LICENSE'
+      - '.gitignore'
+      - '.github/workflows/build-deps.yml'
+      - '.github/workflows/release.yml'
+
+permissions:
+  contents: write
+
+env:
+  DEPS_TAG: ${{ inputs.deps_tag || 'prebuilt-deps' }}
+  CARGO_TERM_COLOR: always
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  changes:
+    name: Detect affected platforms
+    runs-on: ubuntu-latest
+    outputs:
+      win_x64: ${{ steps.filter.outputs.win_x64 }}
+      win_arm64: ${{ steps.filter.outputs.win_arm64 }}
+      android: ${{ steps.filter.outputs.android }}
+    steps:
+      - name: Checkout repository
+        if: github.event_name != 'workflow_dispatch'
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Determine affected platforms
+        id: filter
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            TARGET="${{ inputs.platform || 'all' }}"
+            WIN_X64=$([[ "$TARGET" == "all" || "$TARGET" == "windows" || "$TARGET" == "win-x64" ]] && echo true || echo false)
+            WIN_ARM64=$([[ "$TARGET" == "all" || "$TARGET" == "windows" || "$TARGET" == "win-arm64" ]] && echo true || echo false)
+            AND=$([[ "$TARGET" == "all" || "$TARGET" == "android" ]] && echo true || echo false)
+            echo "Manual dispatch ($TARGET) -> win_x64=$WIN_X64, win_arm64=$WIN_ARM64, android=$AND"
+            echo "win_x64=$WIN_X64" >> "$GITHUB_OUTPUT"
+            echo "win_arm64=$WIN_ARM64" >> "$GITHUB_OUTPUT"
+            echo "android=$AND" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            BASE="${{ github.event.pull_request.base.sha }}"
+            HEAD="${{ github.event.pull_request.head.sha }}"
+          else
+            BASE="${{ github.event.before }}"
+            HEAD="${{ github.sha }}"
+          fi
+
+          if [[ -z "$BASE" || "$BASE" == "0000000000000000000000000000000000000000" ]] || ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
+            echo "Base commit unavailable; running all platforms."
+            echo "win_x64=true" >> "$GITHUB_OUTPUT"
+            echo "win_arm64=true" >> "$GITHUB_OUTPUT"
+            echo "android=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          WIN=false
+          AND=false
+          while IFS= read -r file; do
+            [[ -z "$file" ]] && continue
+            case "$file" in
+              # Windows-only paths (x64 & ARM64)
+              rust/crates/dvda-desktop/*|rust/crates/dvda-cli/*|rust/crates/dvda-toolchain/*|tools/win-build/*|assets/dvd-audio-maker.ico|build.cmd|cli.cmd|gui*.cmd)
+                WIN=true
+                ;;
+              # Android-only paths
+              apps/android/*|tools/android/*|rust/crates/dvda-android/*)
+                AND=true
+                ;;
+              # Shared Rust workspace / shared crates / master icon / workflow itself
+              rust/*|.cargo/*|assets/dvd-audio-maker.png|.github/workflows/ci-build.yml)
+                WIN=true
+                AND=true
+                ;;
+            esac
+          done < <(git diff --name-only "$BASE" "$HEAD")
+
+          echo "Changed files ($BASE..$HEAD) -> win_x64=$WIN, win_arm64=$WIN, android=$AND"
+          echo "win_x64=$WIN" >> "$GITHUB_OUTPUT"
+          echo "win_arm64=$WIN" >> "$GITHUB_OUTPUT"
+          echo "android=$AND" >> "$GITHUB_OUTPUT"
+
+  win-x64-cargo:
+    name: Windows x64 (fmt, clippy, test, build)
+    needs: [changes]
+    if: needs.changes.outputs.win_x64 == 'true'
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust -> target
+          key: win-x64
+          cache-on-failure: true
+
+      - name: Download prebuilt Windows x64 FFmpeg
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          New-Item -ItemType Directory -Path build\msvc-native\ffmpeg-static\install -Force | Out-Null
+          gh release download "$env:DEPS_TAG" `
+            --repo "${{ github.repository }}" `
+            --pattern "ffmpeg-win-x64-static.zip" `
+            --dir "$env:RUNNER_TEMP"
+          Expand-Archive `
+            -Path "$env:RUNNER_TEMP\ffmpeg-win-x64-static.zip" `
+            -DestinationPath build\msvc-native\ffmpeg-static\install `
+            -Force
+
+      - name: Check formatting
+        shell: pwsh
+        run: cargo fmt --manifest-path rust/Cargo.toml --all -- --check
+
+      - name: Clippy (Windows workspace)
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File tools/win-build/cargo-msvc.ps1 `
+            clippy --manifest-path rust/Cargo.toml --target x86_64-pc-windows-msvc `
+            --locked --workspace --all-targets -- -D warnings
+
+      - name: Unit tests (Windows workspace & dvda-android host lib)
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File tools/win-build/cargo-msvc.ps1 `
+            test --manifest-path rust/Cargo.toml --target x86_64-pc-windows-msvc `
+            --locked --workspace --lib
+          powershell -NoProfile -ExecutionPolicy Bypass -File tools/win-build/cargo-msvc.ps1 `
+            test --manifest-path rust/crates/dvda-android/Cargo.toml --target x86_64-pc-windows-msvc `
+            --locked --lib
+
+      - name: Build Windows Release binaries
+        if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.build_release)
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File tools/win-build/cargo-msvc.ps1 `
+            build --manifest-path rust/Cargo.toml --target x86_64-pc-windows-msvc `
+            --locked --release -p dvda-desktop -p dvda-cli
+
+      - name: Upload Windows x64 binaries
+        if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.build_release)
+        uses: actions/upload-artifact@v7
+        with:
+          name: dvda-win-x64-release
+          path: |
+            rust/target/x86_64-pc-windows-msvc/release/dvda-desktop.exe
+            rust/target/x86_64-pc-windows-msvc/release/dvda-cli.exe
+          retention-days: 14
+
+  win-arm64-cargo:
+    name: Windows ARM64 (clippy, cross-build)
+    needs: [changes]
+    if: needs.changes.outputs.win_arm64 == 'true'
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Ensure Visual Studio ARM64 C++ build tools
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $arm64Path = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
+          if (-not $arm64Path) {
+            Write-Host "VC.Tools.ARM64 not preinstalled; installing via Visual Studio Installer..."
+            $vsPath = & $vswhere -latest -products '*' -property installationPath
+            $installer = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vs_installer.exe"
+            $proc = Start-Process -FilePath $installer -ArgumentList @(
+              'modify', '--installPath', "`"$vsPath`"",
+              '--add', 'Microsoft.VisualStudio.Component.VC.Tools.ARM64',
+              '--quiet', '--norestart', '--nocache'
+            ) -Wait -PassThru
+            if ($proc.ExitCode -ne 0 -and $proc.ExitCode -ne 3010) {
+              throw "vs_installer failed with exit code $($proc.ExitCode)"
+            }
+          } else {
+            Write-Host "Found VC.Tools.ARM64 at: $arm64Path"
+          }
+
+      - name: Setup Rust toolchain (ARM64 target)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: aarch64-pc-windows-msvc
+
+      - name: Cache Rust build artifacts (win-arm64)
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust -> target
+          key: win-arm64
+          cache-on-failure: true
+
+      - name: Download prebuilt Windows ARM64 FFmpeg
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          New-Item -ItemType Directory -Path build\msvc-native\ffmpeg-arm64\install -Force | Out-Null
+          gh release download "$env:DEPS_TAG" `
+            --repo "${{ github.repository }}" `
+            --pattern "ffmpeg-win-arm64-static.zip" `
+            --dir "$env:RUNNER_TEMP"
+          Expand-Archive `
+            -Path "$env:RUNNER_TEMP\ffmpeg-win-arm64-static.zip" `
+            -DestinationPath build\msvc-native\ffmpeg-arm64\install `
+            -Force
+
+      - name: Clippy (Windows ARM64 workspace)
+        shell: pwsh
+        run: |
+          $msvc = (python -X utf8 tools/win-build/msvc_env.py --json --arch arm64) | ConvertFrom-Json
+          foreach ($p in $msvc.PSObject.Properties) { [Environment]::SetEnvironmentVariable($p.Name, [string]$p.Value, 'Process') }
+          $env:Path = (Join-Path $env:USERPROFILE '.cargo\bin') + ';' + $env:Path
+          $env:DVDA_FFMPEG_PREFIX = (Resolve-Path 'build\msvc-native\ffmpeg-arm64\install').Path
+          cargo clippy --manifest-path rust/Cargo.toml --target aarch64-pc-windows-msvc `
+            --locked --workspace --all-targets -- -D warnings
+
+      - name: Build Windows ARM64 Release binaries
+        if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.build_release)
+        shell: pwsh
+        run: |
+          $msvc = (python -X utf8 tools/win-build/msvc_env.py --json --arch arm64) | ConvertFrom-Json
+          foreach ($p in $msvc.PSObject.Properties) { [Environment]::SetEnvironmentVariable($p.Name, [string]$p.Value, 'Process') }
+          $env:Path = (Join-Path $env:USERPROFILE '.cargo\bin') + ';' + $env:Path
+          $env:DVDA_FFMPEG_PREFIX = (Resolve-Path 'build\msvc-native\ffmpeg-arm64\install').Path
+          cargo build --manifest-path rust/Cargo.toml --target aarch64-pc-windows-msvc `
+            --locked --release -p dvda-desktop -p dvda-cli
+
+      - name: Upload Windows ARM64 binaries
+        if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.build_release)
+        uses: actions/upload-artifact@v7
+        with:
+          name: dvda-win-arm64-release
+          path: |
+            rust/target/aarch64-pc-windows-msvc/release/dvda-desktop.exe
+            rust/target/aarch64-pc-windows-msvc/release/dvda-cli.exe
+          retention-days: 14
+
+  android-arm64:
+    name: Android ARM64 (Rust bridge + Flutter APK)
+    needs: [changes]
+    if: needs.changes.outputs.android == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: aarch64-linux-android
+
+      - name: Cache Rust build artifacts (dvda-android)
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust/crates/dvda-android -> target
+          key: android-arm64
+          cache-on-failure: true
+
+      - name: Download prebuilt Android ARM64 FFmpeg
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p deps/android-aarch64
+          gh release download "$DEPS_TAG" \
+            --repo "${{ github.repository }}" \
+            --pattern "ffmpeg-android-arm64-static.tar.gz" \
+            --dir "$RUNNER_TEMP"
+          tar -xzf "$RUNNER_TEMP/ffmpeg-android-arm64-static.tar.gz" -C deps/android-aarch64
+
+      - name: Configure Android NDK environment
+        run: |
+          set -euo pipefail
+          NDK_ROOT="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}}"
+          if [[ -z "$NDK_ROOT" || ! -d "$NDK_ROOT" ]]; then
+            echo "Android NDK not found on runner" >&2
+            exit 1
+          fi
+          TOOLCHAIN="$NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          {
+            echo "ANDROID_NDK_ROOT=$NDK_ROOT"
+            echo "ANDROID_NDK_HOME=$NDK_ROOT"
+            echo "DVDA_ANDROID_NDK=$NDK_ROOT"
+            echo "CC_aarch64_linux_android=$TOOLCHAIN/aarch64-linux-android24-clang"
+            echo "AR_aarch64_linux_android=$TOOLCHAIN/llvm-ar"
+            echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$TOOLCHAIN/aarch64-linux-android24-clang"
+            echo "DVDA_FFMPEG_PREFIX=$GITHUB_WORKSPACE/deps/android-aarch64"
+          } >> "$GITHUB_ENV"
+          echo "$TOOLCHAIN" >> "$GITHUB_PATH"
+
+      - name: Clippy (dvda-android aarch64-linux-android)
+        run: |
+          cargo clippy --manifest-path rust/crates/dvda-android/Cargo.toml \
+            --target aarch64-linux-android --all-targets --locked -- -D warnings
+
+      - name: Build libdvda_android.so (Release)
+        run: |
+          cargo build --manifest-path rust/crates/dvda-android/Cargo.toml \
+            --target aarch64-linux-android --release --locked
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK (compileSdk 37)
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}"
+          yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;37.0.0"
+          mkdir -p "$HOME/.gradle/init.d"
+          cp tools/android/android-sdk.init.gradle "$HOME/.gradle/init.d/android-sdk.gradle"
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.0'
+          channel: 'stable'
+          cache: true
+
+      - name: Flutter analyze & test
+        working-directory: apps/android
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test
+
+      - name: Stage native library & optional menu font
+        if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.build_release)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FONT_SHA256: 'b0668861fa47b917873a1e670062f64c0ea5708b7f9db6941c4ed79fb6525131'
+        run: |
+          set -euo pipefail
+          mkdir -p apps/android/android/app/src/main/jniLibs/arm64-v8a
+          cp rust/crates/dvda-android/target/aarch64-linux-android/release/libdvda_android.so \
+            apps/android/android/app/src/main/jniLibs/arm64-v8a/libdvda_android.so
+
+          # If DvdaNotoCJK-Regular.ttc has been uploaded to the prebuilt-deps release, pack it into APK assets.
+          if gh release download "$DEPS_TAG" \
+            --repo "${{ github.repository }}" \
+            --pattern "DvdaNotoCJK-Regular.ttc" \
+            --dir "$RUNNER_TEMP" >/dev/null 2>&1; then
+            mkdir -p apps/android/android/app/src/main/assets/fonts
+            python3 -X utf8 tools/android/pack-menu-font.py \
+              "$RUNNER_TEMP/DvdaNotoCJK-Regular.ttc" \
+              apps/android/android/app/src/main/assets/fonts/DvdaNotoCJK-Regular.ttc.xz \
+              "$FONT_SHA256"
+            echo "Bundled verified DvdaNotoCJK-Regular.ttc into APK assets."
+          else
+            echo "::warning::DvdaNotoCJK-Regular.ttc not found in release '$DEPS_TAG'; building APK without bundled menu font."
+          fi
+
+      - name: Build Android ARM64 Release APK
+        if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.build_release)
+        working-directory: apps/android
+        env:
+          DVDA_ALLOW_DEBUG_SIGNING: ${{ inputs.allow_debug_signing && '1' || '' }}
+          DVDA_KEYSTORE_BASE64: ${{ secrets.DVDA_KEYSTORE_BASE64 }}
+          DVDA_KEYSTORE_PASSWORD: ${{ secrets.DVDA_KEYSTORE_PASSWORD }}
+          DVDA_KEY_ALIAS: ${{ secrets.DVDA_KEY_ALIAS }}
+          DVDA_KEY_PASSWORD: ${{ secrets.DVDA_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${DVDA_KEYSTORE_BASE64:-}" ]]; then
+            echo "$DVDA_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            export DVDA_KEYSTORE_PATH="$RUNNER_TEMP/release.keystore"
+          fi
+          flutter build apk --release --target-platform android-arm64 --no-pub
+
+      - name: Upload Android APK artifact
+        if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.build_release)
+        uses: actions/upload-artifact@v7
+        with:
+          name: dvda-android-arm64-apk
+          path: apps/android/build/app/outputs/flutter-apk/app-release.apk
+          retention-days: 14

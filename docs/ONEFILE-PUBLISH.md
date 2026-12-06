@@ -55,6 +55,11 @@ python -X utf8 tools/win-build/test-rust-package.py <x64输出目录> <WoA输出
 
 `-OtherVolume` 指向另一可写卷，仅创建并清理测试自己的临时子目录；没有第二个卷时省略该参数会明确跳过跨卷替换专项，其余集成测试照常执行。
 
+## GitHub Actions 自动发布
+
+- **日常提交**：`.github/workflows/ci-build.yml`（`CI Build & Check`）在推送 `main` 与 PR 时自动运行 Windows x64 与 Android ARM64 的检查和编译。
+- **正式发版**：推送 `v*` 标签（如 `git tag v1.4.0 && git push origin v1.4.0`）自动触发 `.github/workflows/release.yml`，从 `prebuilt-deps` 草稿 Release 拉取预编译静态 FFmpeg、菜单素材与校验字体，调用 `build-rust-author.py`、`dvda-toolchain package --single-exe` 和 `test-rust-package.py` 生成并校验 `win-x64.exe` / `win-arm64.exe`，同时编译并验签 `android-arm64.apk`，三平台齐备后自动计算 SHA-256 并发布到 GitHub Releases（手动触发默认创建 Draft 草稿）。
+
 ## 发布门槛
 
 1. x64 EXE、WoA EXE 与 Android APK 三个产物全部构建完成，并分别计算 SHA-256。

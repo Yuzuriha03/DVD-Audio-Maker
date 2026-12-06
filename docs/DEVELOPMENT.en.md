@@ -114,6 +114,47 @@ under the Git-ignored `build` directory. Create the tag/Release only after the
 three-platform SHA-256 values are ready; when rebuilding, keep the previous
 release log and update the SHA-256 values.
 
+### GitHub Actions CI and Automated Releases
+
+Three workflows under `.github/workflows/` handle cloud builds, checks, and
+three-platform releases without requiring slow local Release compilations:
+
+- **Routine commits (`.github/workflows/ci-build.yml`, `CI Build & Check`)**:
+  Runs automatically on pushes to `main`, pull requests, and manual dispatch
+  (ignoring docs-only commits). A fast path-detection step runs only the
+  affected platform(s): Windows-only changes (`dvda-desktop`, `dvda-cli`,
+  `dvda-toolchain`, `tools/win-build`) run Windows x64 and Windows ARM64 in
+  parallel; Android-only changes (`apps/android`, `dvda-android`,
+  `tools/android`) run Android ARM64 only; shared crates (`dvda-core`,
+  `dvda-mlp`, `dvda-author`, etc.) run all three. Manual dispatch also offers a
+  `platform` selector (`all` / `windows` / `win-x64` / `win-arm64` /
+  `android`), with `Swatinem/rust-cache` enabled.
+- **Formal releases (`.github/workflows/release.yml`, `Release`)**: Pushing a
+  `v*` tag automatically builds, verifies, and publishes all three release
+  assets with a SHA-256 checksum table to GitHub Releases (no ZIPs). Manual
+  `workflow_dispatch` defaults to `draft = true` for pre-release inspection:
+
+```powershell
+git tag v1.4.0
+git push origin v1.4.0
+```
+
+  Published assets are `DVD-Audio-Maker-<version>-win-x64.exe`,
+  `DVD-Audio-Maker-<version>-win-arm64.exe` (built via `dvda-toolchain package
+  --single-exe` and validated with `test-rust-package.py`), and
+  `DVD-Audio-Maker-<version>-android-arm64.apk` (bundling the verified
+  `DvdaNotoCJK-Regular.ttc` menu font and validated with `zipalign -c -P 16 4`
+  and `apksigner verify`).
+- **Prebuilt native dependencies (`.github/workflows/build-deps.yml`,
+  `Build Prebuilt Native Deps`)**: Manually triggered to build the trimmed
+  static FFmpeg + soxr archives (Windows x64, Windows ARM64, Android ARM64) and
+  publish them to the `prebuilt-deps` draft release (hidden from public
+  Releases/Tags) alongside `DvdaNotoCJK-Regular.ttc` and `menu-assets.zip`.
+  Re-run only when updating FFmpeg, menu assets, or fonts.
+- **Android signing secrets**: Configure `DVDA_KEYSTORE_BASE64`,
+  `DVDA_KEYSTORE_PASSWORD`, `DVDA_KEY_ALIAS` (and optional `DVDA_KEY_PASSWORD`)
+  under **Settings → Secrets and variables → Actions**.
+
 Native manifests under `build/msvc-native` describe the third-party libraries
 and their hashes. Keep them with those libraries. After deleting them, rebuild
 FFmpeg for the current static Rust author; ImageMagick and the menu vendor are
