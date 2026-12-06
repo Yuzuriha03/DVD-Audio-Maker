@@ -3,8 +3,10 @@
 //! No orchestration or log rules live here: Flutter passes a desktop-compatible
 //! profile JSON and the binding calls the shared `dvda_core::gui` task sequence
 //! and `dvda_core::log_view` formatting, forwarding progress and cancellation.
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::fs::{self, OpenOptions};
+use std::io::{ErrorKind, Read, Write};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::Mutex;
 
 use dvda_core::app::AppOptions;
@@ -15,7 +17,12 @@ use flutter_rust_bridge::frb;
 static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// Monotonic counter starting at 1 so `last_revision == 0` always fetches the initial log.
 static LOG_REVISION: AtomicU64 = AtomicU64::new(1);
-static CANCEL: AtomicBool = AtomicBool::new(false);
+// Admission and cancellation share one atomic so starting a task cannot erase a
+// cancellation delivered before the asynchronous FRB worker was scheduled.
+static TASK_STATE: AtomicU8 = AtomicU8::new(0);
+const TASK_ACTIVE: u8 = 1;
+const CANCEL_REQUESTED: u8 = 2;
+static PRIVATE_ROOT: Mutex<Option<PathBuf>> = Mutex::new(None);
 static DONE: AtomicU64 = AtomicU64::new(0);
 static TOTAL: AtomicU64 = AtomicU64::new(PROGRESS_TOTAL);
 static TEXT: Mutex<String> = Mutex::new(String::new());
@@ -24,6 +31,36 @@ static TEXT: Mutex<String> = Mutex::new(String::new());
 const PROGRESS_TOTAL: u64 = 100;
 /// Build verification is done, but the SAF export has not delivered yet.
 const DELIVERY_PENDING_PROGRESS: u64 = 99;
+
+struct ProfileRun {
+    is_build: bool,
+}
+
+impl ProfileRun {
+    fn admit(is_build: bool) -> Option<Self> {
+        TASK_STATE
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |state| {
+                (state & TASK_ACTIVE == 0).then_some(state | TASK_ACTIVE)
+            })
+            .ok()?;
+        Some(Self { is_build })
+    }
+}
+
+impl Drop for ProfileRun {
+    fn drop(&mut self) {
+        let clear = if self.is_build {
+            TASK_ACTIVE | CANCEL_REQUESTED
+        } else {
+            TASK_ACTIVE
+        };
+        TASK_STATE.fetch_and(!clear, Ordering::Relaxed);
+    }
+}
+
+fn cancellation_requested() -> bool {
+    TASK_STATE.load(Ordering::Relaxed) & CANCEL_REQUESTED != 0
+}
 
 /// Verify and install the bundled font received from the Android asset reader.
 ///
@@ -44,16 +81,31 @@ pub fn install_runtime_font(
     static INSTALL: Mutex<()> = Mutex::new(());
 
     let _guard = INSTALL.lock().map_err(|e| e.to_string())?;
-    let directory = Path::new(&files_dir).join("runtime").join("fonts");
+    let root = fs::canonicalize(&files_dir).map_err(|error| error.to_string())?;
+    *PRIVATE_ROOT.lock().map_err(|error| error.to_string())? = Some(root.clone());
+    let directory = root.join("runtime").join("fonts");
     let target = directory.join(FONT_NAME);
     let marker = directory.join(format!(".{FONT_NAME}.sha256"));
     let stamp = format!("{package_stamp}:{}", FONT_SHA256.to_ascii_lowercase());
-    if target.is_file() && std::fs::read_to_string(&marker).is_ok_and(|value| value == stamp) {
+    let expected_size = u64::try_from(FONT_SIZE).map_err(|error| error.to_string())?;
+    if fs::read_to_string(&marker).is_ok_and(|value| value == stamp)
+        && target
+            .metadata()
+            .is_ok_and(|metadata| metadata.is_file() && metadata.len() == expected_size)
+        && fs::File::open(&target).is_ok_and(|file| {
+            let mut cached = Vec::with_capacity(FONT_SIZE);
+            file.take(expected_size + 1)
+                .read_to_end(&mut cached)
+                .is_ok()
+                && cached.len() == FONT_SIZE
+                && dvda_core::hash::hex_digest(&cached) == FONT_SHA256
+        })
+    {
         return Ok(target.to_string_lossy().into_owned());
     }
     let font =
         dvda_native::compression_xz::decompress(&asset, FONT_SIZE).map_err(|e| e.to_string())?;
-    if dvda_core::hash::hex_digest(&font) != FONT_SHA256 {
+    if font.len() != FONT_SIZE || dvda_core::hash::hex_digest(&font) != FONT_SHA256 {
         return Err("Bundled menu font SHA-256 mismatch".into());
     }
     dvda_core::preparation::state::write_bytes(&target, &font).map_err(|e| e.message)?;
@@ -157,7 +209,7 @@ impl Callbacks for Forward {
     }
 
     fn cancelled(&mut self) -> bool {
-        CANCEL.load(Ordering::Relaxed)
+        cancellation_requested()
     }
 
     fn progress(&mut self, completed: u64, total: u64) {
@@ -282,7 +334,31 @@ fn with_android_menu_runtime(profile_json: String) -> String {
     }
     serde_json::to_string(&profile).unwrap_or(profile_json)
 }
-fn temporary_profile_path(profile_json: &str) -> Result<PathBuf, String> {
+// Resolve existing ancestors before creating anything. A dangling symlink
+// must fail canonicalization rather than be treated as a missing directory.
+fn canonical_allow_missing(path: &Path) -> std::io::Result<PathBuf> {
+    let mut ancestor = path;
+    let mut missing = Vec::new();
+    loop {
+        match fs::symlink_metadata(ancestor) {
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                let Some((parent, name)) = ancestor.parent().zip(ancestor.file_name()) else {
+                    return Err(error);
+                };
+                missing.push(name);
+                ancestor = parent;
+            }
+            result => {
+                result?;
+                let mut canonical = fs::canonicalize(ancestor)?;
+                canonical.extend(missing.into_iter().rev());
+                return Ok(canonical);
+            }
+        }
+    }
+}
+
+fn bridge_directory(profile_json: &str) -> Result<PathBuf, String> {
     let value: serde_json::Value = serde_json::from_str(profile_json)
         .map_err(|error| format!("Cannot parse task profile: {error}"))?;
     let build = value
@@ -292,33 +368,117 @@ fn temporary_profile_path(profile_json: &str) -> Result<PathBuf, String> {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .ok_or("Task profile has no app-private DVDA_BUILD_DIR")?;
-    let build = PathBuf::from(build);
-    if !build.is_absolute() {
-        return Err(format!(
-            "Task build directory must be absolute: {}",
-            build.display()
-        ));
+    let build = Path::new(build);
+    let proc_fds = Path::new("/proc/self/fd");
+    if !build.is_absolute()
+        || build.components().any(|part| part == Component::ParentDir)
+        || build.starts_with(proc_fds)
+    {
+        return Err(format!("Invalid task build directory: {}", build.display()));
     }
-    let directory = build.join(".bridge");
-    std::fs::create_dir_all(&directory).map_err(|error| {
-        format!(
-            "Cannot create Android bridge directory {}: {error}",
-            directory.display()
-        )
-    })?;
-    Ok(directory.join(format!(
-        "profile-{}-{}.json",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos()
-    )))
+
+    let private_root = PRIVATE_ROOT
+        .lock()
+        .map_err(|error| error.to_string())?
+        .clone();
+    let private_root = match std::env::var_os("DVDA_ANDROID_PRIVATE_DIR") {
+        Some(root) => Some(
+            fs::canonicalize(root)
+                .map_err(|error| format!("Cannot resolve app-private directory: {error}"))?,
+        ),
+        None => private_root,
+    };
+    let directory = |path: &Path| {
+        canonical_allow_missing(path)
+            .map_err(|error| format!("Cannot resolve {}: {error}", path.display()))
+    };
+    let canonical_build = directory(build)?;
+    let bridge = directory(&canonical_build.join(".bridge"))?;
+    if private_root
+        .as_ref()
+        .is_some_and(|root| !canonical_build.starts_with(root) || !bridge.starts_with(root))
+    {
+        return Err(
+            "Task build and bridge directories must be inside the app-private directory".into(),
+        );
+    }
+    Ok(bridge)
+}
+
+#[derive(Debug)]
+struct TemporaryProfile(PathBuf);
+
+impl TemporaryProfile {
+    fn create(profile_json: &str) -> Result<Self, String> {
+        static NEXT_SUFFIX: AtomicU64 = AtomicU64::new(0);
+        let directory = bridge_directory(profile_json)?;
+        fs::create_dir_all(&directory).map_err(|error| {
+            format!(
+                "Cannot create Android bridge directory {}: {error}",
+                directory.display()
+            )
+        })?;
+        loop {
+            let suffix = NEXT_SUFFIX.fetch_add(1, Ordering::Relaxed);
+            let path = directory.join(format!("profile-{}-{suffix}.json", std::process::id()));
+            match OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(file) => {
+                    let profile = Self(path);
+                    // Close the file before the path guard removes it on error or unwind.
+                    let mut file = file;
+                    file.write_all(profile_json.as_bytes()).map_err(|error| {
+                        format!("Cannot write task profile {}: {error}", profile.0.display())
+                    })?;
+                    return Ok(profile);
+                }
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                Err(error) => {
+                    return Err(format!(
+                        "Cannot create task profile {}: {error}",
+                        path.display()
+                    ));
+                }
+            }
+        }
+    }
+}
+
+impl Drop for TemporaryProfile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
 }
 
 #[frb]
 pub fn run_profile(profile_json: String, action: String) -> String {
-    let profile_json = with_android_menu_runtime(profile_json);
+    let is_build = match action.as_str() {
+        "build" | "build_continue" | "build_restart" => true,
+        "status" | "discard" | "finish_delivery" => false,
+        _ => {
+            return outcome_with_log(
+                false,
+                false,
+                &format!("Unknown profile action: {action}"),
+                &serde_json::Value::Null,
+                "",
+                None,
+            );
+        }
+    };
+    let Some(_run) = ProfileRun::admit(is_build) else {
+        return outcome_with_log(
+            false,
+            false,
+            "Another profile action is already running",
+            &serde_json::Value::Null,
+            "",
+            None,
+        );
+    };
+    run_admitted_profile(profile_json, &action, is_build)
+}
+
+fn run_admitted_profile(profile_json: String, action: &str, is_build: bool) -> String {
     // Start from empty bridge state. Clearing after the profile is loaded let the
     // GUI poller read the previous run's errors for a moment, which showed a
     // short-lived error flash at task start.
@@ -326,13 +486,21 @@ pub fn run_profile(profile_json: String, action: String) -> String {
     if let Ok(mut text) = TEXT.lock() {
         text.clear();
     }
-    CANCEL.store(false, Ordering::Relaxed);
     DONE.store(0, Ordering::Relaxed);
     TOTAL.store(PROGRESS_TOTAL, Ordering::Relaxed);
     // A failure before the native pipeline starts must never leave the task
     // panel without a log line.
     push_log(&format!("[bridge] action={action}"));
-    let path = match temporary_profile_path(&profile_json) {
+    if is_build && cancellation_requested() {
+        let message = "Build cancelled before startup";
+        push_log(message);
+        let tail = LOG
+            .lock()
+            .map_or_else(|_| String::new(), |log| log.join("\n"));
+        return outcome_with_log(false, true, message, &serde_json::Value::Null, &tail, None);
+    }
+    let profile_json = with_android_menu_runtime(profile_json);
+    let profile = match TemporaryProfile::create(&profile_json) {
         Ok(path) => path,
         Err(error) => {
             push_log(&format!("[bridge] {error}"));
@@ -347,9 +515,7 @@ pub fn run_profile(profile_json: String, action: String) -> String {
     let mut source: Option<(PathBuf, PathBuf)> = None;
     let mut cancelled = false;
     let result = (|| -> Result<(bool, String, serde_json::Value), String> {
-        std::fs::write(&path, profile_json)
-            .map_err(|error| format!("Cannot write task profile {}: {error}", path.display()))?;
-        let options = AppOptions::load(Some(&path))?;
+        let options = AppOptions::load(Some(&profile.0))?;
         // Android packages its menu font under app-private `files/runtime`;
         // `with_android_menu_runtime` already supplied the shared property.
         let source_display = options.text("SourceDirectoryDisplay");
@@ -378,7 +544,7 @@ pub fn run_profile(profile_json: String, action: String) -> String {
             source_display,
             final_display
         ));
-        match action.as_str() {
+        match action {
             "status" => {
                 let value = serde_json::json!({
                     "Ok": true,
@@ -420,10 +586,14 @@ pub fn run_profile(profile_json: String, action: String) -> String {
                 };
                 Ok((outcome.succeeded, message, serde_json::Value::Null))
             }
-            _ => {
+            "build" | "build_continue" | "build_restart" => {
+                if cancellation_requested() {
+                    cancelled = true;
+                    return Err("Build cancelled before startup".into());
+                }
                 // Recovery policy stays a GUI decision; the shared sequence owns
                 // the prepare -> build -> verify -> finish stages and percentages.
-                let options = match action.as_str() {
+                let options = match action {
                     "build_continue" => options.recover_task(false)?,
                     "build_restart" => options.recover_task(true)?,
                     _ => options.clone(),
@@ -450,6 +620,7 @@ pub fn run_profile(profile_json: String, action: String) -> String {
                 delivery_directory = outcome.delivery_directory;
                 Ok((outcome.succeeded, message, diagnostics))
             }
+            _ => unreachable!("profile action was validated during admission"),
         }
     })();
     let elapsed = started.elapsed();
@@ -459,7 +630,6 @@ pub fn run_profile(profile_json: String, action: String) -> String {
         "[bridge] {action} finished in {:.1} s",
         elapsed.as_secs_f64()
     ));
-    let _ = std::fs::remove_file(&path);
     let tail = LOG
         .lock()
         .map_or_else(|_| String::new(), |log| log.join("\n"));
@@ -500,7 +670,7 @@ pub fn run_profile(profile_json: String, action: String) -> String {
 
 #[frb(sync)]
 pub fn cancel() {
-    CANCEL.store(true, Ordering::Relaxed);
+    TASK_STATE.fetch_or(CANCEL_REQUESTED, Ordering::Relaxed);
 }
 
 /// One formatted log view. Formatting and classification happen in the
@@ -543,13 +713,15 @@ pub fn profile_disc_bytes(capacity: i64, custom_bytes: String) -> i64 {
 #[frb(sync)]
 #[must_use]
 pub fn profile_validate(values_json: String, for_task: bool) -> Vec<ProfileIssue> {
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(&values_json) else {
-        return Vec::new();
+    let Ok(values) =
+        serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&values_json)
+    else {
+        return vec![ProfileIssue {
+            key: "profile".into(),
+            code: "invalid_json".into(),
+        }];
     };
-    let Some(values) = value.as_object() else {
-        return Vec::new();
-    };
-    dvda_core::profile::validate_values(values, for_task)
+    dvda_core::profile::validate_values(&values, for_task)
         .into_iter()
         .map(|issue| ProfileIssue {
             key: issue.key.to_owned(),
@@ -676,12 +848,17 @@ mod tests {
         ));
         let build = root.join("files").join("build");
         let profile = serde_json::json!({"Values":{"DVDA_BUILD_DIR":build}});
-        let path = temporary_profile_path(&profile.to_string()).unwrap();
-        assert!(path.starts_with(build.join(".bridge")));
+        let _guard = API_TEST_LOCK.lock().unwrap();
+        let profile = TemporaryProfile::create(&profile.to_string()).unwrap();
+        let path = profile.0.clone();
+        assert!(path.starts_with(build.join(".bridge").canonicalize().unwrap()));
         assert_eq!(
             path.extension().and_then(|value| value.to_str()),
             Some("json")
         );
+        assert!(path.is_file());
+        drop(profile);
+        assert!(!path.exists());
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -1064,13 +1241,15 @@ mod tests {
 
     #[test]
     fn bridge_profile_rejects_a_missing_build_directory() {
-        let error = temporary_profile_path("{\"Values\":{}}").unwrap_err();
+        let error = bridge_directory("{\"Values\":{}}").unwrap_err();
         assert!(error.contains("DVDA_BUILD_DIR"));
     }
 
     #[test]
     #[ignore = "requires the actual encoded menu font, DVDA_TEST_ANDROID_FONT_XZ"]
     fn xz_menu_font_install_preserves_ttc_and_rejects_corruption() {
+        let _guard = API_TEST_LOCK.lock().unwrap();
+        let previous_root = PRIVATE_ROOT.lock().unwrap().clone();
         let root = std::env::temp_dir().join(format!("dvda-xz-font-{}", std::process::id()));
         std::fs::create_dir(&root).unwrap();
         let files = root.to_string_lossy().into_owned();
@@ -1087,6 +1266,7 @@ mod tests {
         bad.pop();
         assert!(install_runtime_font(files, "2".into(), bad).is_err());
         assert_eq!(std::fs::read(installed).unwrap(), original);
+        *PRIVATE_ROOT.lock().unwrap() = previous_root;
         std::fs::remove_dir_all(root).unwrap();
     }
 

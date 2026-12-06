@@ -15,6 +15,10 @@ import android.os.Environment
 import android.os.StatFs
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
+import android.util.AtomicFile
 import android.view.Surface
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.android.FlutterSurfaceView
@@ -23,14 +27,19 @@ import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import java.net.URLConnection
 import java.security.DigestOutputStream
 import java.security.MessageDigest
+import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+import org.json.JSONArray
+import org.json.JSONObject
 
 /// Raised when the user cancels the SAF export adapter.
 private class SafOperationCancelled : Exception("Cancelled by the user")
@@ -69,7 +78,7 @@ class MainActivity : FlutterActivity() {
     private var pendingNotification: NotificationPayload? = null
     private var notificationPermissionRequested = false
     private var methodChannel: MethodChannel? = null
-    private val exportCancelled = AtomicBoolean(false)
+    private val activeExportCancellation = AtomicReference<AtomicBoolean?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -85,10 +94,13 @@ class MainActivity : FlutterActivity() {
         grantResults: IntArray,
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == REQUEST_NOTIFICATIONS && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
-            pendingNotification?.let { postStatusNotification(it) }
+        if (requestCode == REQUEST_NOTIFICATIONS) {
+            val payload = pendingNotification
+            pendingNotification = null
+            if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+                payload?.let { postStatusNotification(it) }
+            }
         }
-        pendingNotification = null
     }
 
     override fun onFlutterSurfaceViewCreated(flutterSurfaceView: FlutterSurfaceView) {
@@ -152,6 +164,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun handleCall(call: MethodCall, result: MethodChannel.Result) {
+        val arguments = call.arguments as? Map<*, *>
         when (call.method) {
             "pickDirectory" -> pickDirectory(call, result)
             "appPaths" -> {
@@ -175,13 +188,15 @@ class MainActivity : FlutterActivity() {
                 }
             }
             "validatePrivateDirectory" -> {
-                val path = call.argument<String>("path").orEmpty()
+                val path = arguments?.get("path") as? String
+                    ?: return result.error("INVALID_ARGUMENTS", "path must be a string", null)
                 val directory = if (path.isEmpty()) null else privateSource(path)
                 result.success(directory != null && directory.isDirectory && directory.canRead())
             }
             "linkDirectory", "ensureSourceLink" -> {
                 val rebuild = call.method == "linkDirectory"
-                val treeUri = call.argument<String>("treeUri").orEmpty()
+                val treeUri = arguments?.get("treeUri") as? String
+                    ?: return result.error("INVALID_ARGUMENTS", "treeUri must be a string", null)
                 safExecutor.execute {
                     val selection = runCatching {
                         if (treeUri.isEmpty()) null else linkDirectory(treeUri, rebuild)
@@ -204,22 +219,36 @@ class MainActivity : FlutterActivity() {
                 }
             }
             "exportDirectory" -> {
-                val sourcePath = call.argument<String>("sourcePath").orEmpty()
-                val treeUri = call.argument<String>("treeUri").orEmpty()
-                val cachePaths =
-                    call.argument<List<*>>("cachePaths")?.filterIsInstance<String>().orEmpty()
+                val sourcePath = arguments?.get("sourcePath") as? String
+                    ?: return result.error("INVALID_ARGUMENTS", "sourcePath must be a string", null)
+                val treeUri = arguments?.get("treeUri") as? String
+                    ?: return result.error("INVALID_ARGUMENTS", "treeUri must be a string", null)
+                val paths = arguments?.get("cachePaths")
+                if (paths != null && (paths !is List<*> || paths.any { it !is String })) {
+                    return result.error("INVALID_ARGUMENTS", "cachePaths must be a list of strings", null)
+                }
+                val cachePaths = (paths as? List<*>)?.filterIsInstance<String>().orEmpty()
+                val cancellation = AtomicBoolean(false)
+                if (!activeExportCancellation.compareAndSet(null, cancellation)) {
+                    return result.error("EXPORT_BUSY", "An export is already pending", null)
+                }
                 safExecutor.execute {
-                    result.success(
-                        if (sourcePath.isEmpty() || treeUri.isEmpty()) {
+                    val exported = try {
+                        if (cancellation.get()) {
+                            exportCancelledResult()
+                        } else if (sourcePath.isEmpty() || treeUri.isEmpty()) {
                             exportFailure("SOURCE_MISSING", "")
                         } else {
-                            exportDirectory(sourcePath, treeUri, cachePaths)
-                        },
-                    )
+                            exportDirectory(sourcePath, treeUri, cachePaths, cancellation)
+                        }
+                    } finally {
+                        activeExportCancellation.compareAndSet(cancellation, null)
+                    }
+                    result.success(exported)
                 }
             }
             "cancelExport" -> {
-                exportCancelled.set(true)
+                activeExportCancellation.get()?.set(true)
                 result.success(null)
             }
             "ensureRuntimeFonts" -> {
@@ -229,16 +258,29 @@ class MainActivity : FlutterActivity() {
                 safExecutor.execute { result.success(cleanupInternalCaches()) }
             }
             "openOutput" -> {
-                val treeUri = call.argument<String>("treeUri").orEmpty()
+                val treeUri = arguments?.get("treeUri") as? String
+                    ?: return result.error("INVALID_ARGUMENTS", "treeUri must be a string", null)
                 result.success(openOutput(treeUri))
             }
             "openProfile" -> pickProfile(result)
             "saveProfile", "saveTextFile" -> saveTextDocument(call, result)
             "pickFont" -> pickFont(result)
             "appVersion" -> appVersion(result)
-            "showUpdateNotification" -> showUpdateNotification(call, result)
+            "showUpdateNotification" -> {
+                if (arguments?.get("title") !is String || arguments?.get("text") !is String ||
+                    arguments?.get("downloadUrl") !is String
+                ) {
+                    return result.error("INVALID_ARGUMENTS", "title, text, and downloadUrl must be strings", null)
+                }
+                showUpdateNotification(call, result)
+            }
             "clearUpdateNotification" -> clearUpdateNotification(result)
-            "openUpdateUrl" -> openUpdateUrl(call, result)
+            "openUpdateUrl" -> {
+                if (arguments?.get("url") !is String) {
+                    return result.error("INVALID_ARGUMENTS", "url must be a string", null)
+                }
+                openUpdateUrl(call, result)
+            }
             "systemAccentColor" -> result.success(systemAccentColor())
             "openProjectHome" -> result.success(
                 runCatching {
@@ -249,16 +291,26 @@ class MainActivity : FlutterActivity() {
                 }.isSuccess,
             )
             "updateStatusNotification" -> {
+                val title = arguments?.get("title")
+                val text = arguments?.get("text")
+                val progress = arguments?.get("progress")
+                val ongoing = arguments?.get("ongoing")
+                if (title !is String || text !is String || ongoing !is Boolean ||
+                    (progress != null && progress !is Double)
+                ) {
+                    return result.error("INVALID_ARGUMENTS", "Invalid status notification arguments", null)
+                }
                 val payload = NotificationPayload(
-                    title = call.argument<String>("title").orEmpty(),
-                    text = call.argument<String>("text").orEmpty(),
-                    progress = call.argument<Double>("progress"),
-                    ongoing = call.argument<Boolean>("ongoing") ?: true,
+                    title = title,
+                    text = text,
+                    progress = progress as? Double,
+                    ongoing = ongoing,
                 )
                 updateStatusNotification(payload)
                 result.success(null)
             }
             "clearStatusNotification" -> {
+                pendingNotification = null
                 getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
                 result.success(null)
             }
@@ -267,66 +319,107 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun pickDirectory(call: MethodCall, result: MethodChannel.Result) {
-        directoryResult?.success(null)
-        directoryResult = result
-        directoryLinkForNative = call.argument<Boolean>("linkForNative") ?: false
+        val arguments = call.arguments as? Map<*, *>
+        val initial = arguments?.get("initial")
+        val linkForNative = arguments?.get("linkForNative")
+        if ((call.arguments != null && arguments == null) ||
+            (initial != null && initial !is String) || (linkForNative != null && linkForNative !is Boolean)
+        ) {
+            return result.error("INVALID_ARGUMENTS", "initial must be a string and linkForNative a boolean", null)
+        }
+        if (rejectBusyPicker(result)) return
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
             addFlags(
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or
                     Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
-                    if (directoryLinkForNative) 0 else Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                    if (linkForNative == true) 0 else Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
             )
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                treeUriForPath(call.argument<String>("initial"))?.let { uri ->
+                treeUriForPath(initial as? String)?.let { uri ->
                     putExtra(DocumentsContract.EXTRA_INITIAL_URI, uri)
                 }
             }
         }
+        directoryResult = result
+        directoryLinkForNative = linkForNative == true
         runCatching {
             startActivityForResult(intent, REQUEST_DIRECTORY)
         }.onFailure {
             directoryResult = null
+            directoryLinkForNative = false
             result.error("SAF_PICKER", it.message ?: "Cannot open the folder picker", null)
         }
     }
 
     private fun pickProfile(result: MethodChannel.Result) {
-        openProfileResult?.success(null)
-        openProfileResult = result
+        if (rejectBusyPicker(result)) return
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "application/json"
         }
-        startActivityForResult(intent, REQUEST_OPEN_PROFILE)
+        openProfileResult = result
+        runCatching {
+            startActivityForResult(intent, REQUEST_OPEN_PROFILE)
+        }.onFailure {
+            openProfileResult = null
+            result.error("SAF_PICKER", it.message ?: "Cannot open the profile picker", null)
+        }
     }
 
     private fun pickFont(result: MethodChannel.Result) {
-        pickFontResult?.success(null)
-        pickFontResult = result
+        if (rejectBusyPicker(result)) return
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "*/*"
             putExtra(Intent.EXTRA_MIME_TYPES, FONT_MIME_TYPES)
         }
-        startActivityForResult(intent, REQUEST_PICK_FONT)
+        pickFontResult = result
+        runCatching {
+            startActivityForResult(intent, REQUEST_PICK_FONT)
+        }.onFailure {
+            pickFontResult = null
+            result.error("SAF_PICKER", it.message ?: "Cannot open the font picker", null)
+        }
     }
 
     private fun saveTextDocument(call: MethodCall, result: MethodChannel.Result) {
+        val arguments = call.arguments as? Map<*, *>
+        val content = arguments?.get("content")
+        val suggestedName = arguments?.get("suggestedName")
+        val mimeType = arguments?.get("mimeType")
+        if (content !is String || (suggestedName != null && suggestedName !is String) ||
+            (mimeType != null && mimeType !is String)
+        ) {
+            return result.error("INVALID_ARGUMENTS", "content, suggestedName, and mimeType must be strings", null)
+        }
+        if (rejectBusyPicker(result)) return
         val profile = call.method == "saveProfile"
         val requestCode = if (profile) REQUEST_SAVE_PROFILE else REQUEST_SAVE_TEXT
-        pendingTextSaves[requestCode]?.result?.success(false)
-        pendingTextSaves[requestCode] = PendingTextSave(
-            result, call.argument<String>("content").orEmpty(),
-        )
-        val requested = call.argument<String>("suggestedName")?.trim()
+        val requested = (suggestedName as? String)?.trim()
         val defaultName = if (profile) DEFAULT_PROFILE_NAME else DEFAULT_TEXT_NAME
-        val requestedMime = if (profile) "application/json" else call.argument<String>("mimeType")?.trim()
+        val requestedMime = if (profile) "application/json" else (mimeType as? String)?.trim()
         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = if (requestedMime.isNullOrEmpty()) DEFAULT_TEXT_MIME else requestedMime
             putExtra(Intent.EXTRA_TITLE, if (requested.isNullOrEmpty()) defaultName else requested)
         }
-        startActivityForResult(intent, requestCode)
+        pendingTextSaves[requestCode] = PendingTextSave(result, content)
+        runCatching {
+            startActivityForResult(intent, requestCode)
+        }.onFailure {
+            pendingTextSaves.remove(requestCode)
+            result.error("SAF_PICKER", it.message ?: "Cannot open the save picker", null)
+        }
+    }
+
+    private fun rejectBusyPicker(result: MethodChannel.Result): Boolean {
+        if (directoryResult == null && openProfileResult == null &&
+            pickFontResult == null && pendingTextSaves.isEmpty()
+        ) {
+            return false
+        }
+        result.error("PICKER_BUSY", "A document or folder picker is already open", null)
+        return true
     }
 
     private fun openOutput(treeUriText: String): Boolean {
@@ -384,20 +477,17 @@ class MainActivity : FlutterActivity() {
     private fun linkDirectory(treeUriText: String, rebuild: Boolean): Map<String, String>? {
         val uri = contentUri(treeUriText) ?: return null
         val key = treeKey(uri)
-        if (!rebuild) {
-            val root = File(File(filesDir, SAF_MIRROR_DIRECTORY), key)
-            if (root.isDirectory && mirrorMarker(key).isFile) {
-                val nativePath = runCatching { root.canonicalPath }.getOrNull()
-                if (nativePath != null) return selectionOf(uri, nativePath)
-            }
+        val mirrorDirectory = privateChildDirectory(filesDir.canonicalFile, SAF_MIRROR_DIRECTORY)
+        val root = File(mirrorDirectory, key)
+        if (!rebuild && !isSymlink(root) && root.isDirectory && mirrorMarker(key).isFile) {
+            return selectionOf(uri, root.canonicalPath)
         }
         persistTreePermission(uri)
-        return selectionOf(uri, mirrorTree(uri, key))
+        return selectionOf(uri, mirrorTree(uri, root, key))
     }
 
-    private fun mirrorTree(treeUri: Uri, key: String): String {
-        val root = File(File(filesDir, SAF_MIRROR_DIRECTORY), key)
-        mirrorMarker(key).delete()
+    private fun mirrorTree(treeUri: Uri, root: File, key: String): String {
+        deleteTree(mirrorMarker(key))
         deleteTree(root)
         if (!root.mkdirs() && !root.isDirectory) {
             error("Cannot create the app-private folder mirror: $root")
@@ -499,40 +589,40 @@ class MainActivity : FlutterActivity() {
     private fun copyDocument(uri: Uri, target: File): Boolean {
         // Keep the app-private space margin before copying each mirror file.
         ensureMirrorSpace(uri)
-        val parent = target.parentFile ?: return false
-        parent.mkdirs()
-        val temporary = File(parent, target.name + ".part")
-        val copied = runCatching {
-            val input = contentResolver.openInputStream(uri) ?: return@runCatching false
-            input.use { raw ->
-                BufferedInputStream(raw).use { source ->
+        val staging = privateChildDirectory(filesDir.canonicalFile, MIRROR_STAGING_DIRECTORY)
+        return runCatching {
+            var temporary: File
+            do {
+                temporary = File(staging, UUID.randomUUID().toString())
+            } while (!temporary.createNewFile())
+            try {
+                val input = contentResolver.openInputStream(uri) ?: return@runCatching false
+                BufferedInputStream(input).use { source ->
                     BufferedOutputStream(temporary.outputStream()).use { sink ->
                         source.copyTo(sink, COPY_BUFFER_BYTES)
                     }
                 }
+                temporary.renameTo(target)
+            } finally {
+                deleteTree(temporary)
             }
-            true
         }.getOrDefault(false)
-        if (!copied) {
-            temporary.delete()
-            return false
-        }
-        target.delete()
-        if (!temporary.renameTo(target)) {
-            temporary.delete()
-            return false
-        }
-        return true
+    }
+
+    private fun isSymlink(file: File): Boolean = try {
+        OsConstants.S_ISLNK(Os.lstat(file.path).st_mode)
+    } catch (failure: ErrnoException) {
+        if (failure.errno != OsConstants.ENOENT) throw failure
+        false
     }
 
     private fun deleteTree(file: File) {
-        // Mirrors contain regular files/directories only. Legacy /proc links
-        // pointed at regular files, so isDirectory stays false and delete()
-        // removes the link itself without following it.
-        if (file.isDirectory) {
-            file.listFiles()?.forEach(::deleteTree)
+        val symlink = isSymlink(file)
+        if (!symlink && file.isDirectory) {
+            val children = file.listFiles() ?: error("Cannot list cache directory: $file")
+            children.forEach(::deleteTree)
         }
-        file.delete()
+        if ((symlink || file.exists()) && !file.delete()) error("Cannot delete cache path: $file")
     }
 
     private fun treeKey(uri: Uri): String {
@@ -568,7 +658,7 @@ class MainActivity : FlutterActivity() {
             error("App directory is not readable/writable: $child")
         }
         val canonical = child.canonicalFile
-        if (canonical.parentFile != parent) {
+        if (canonical != child || isSymlink(child)) {
             error("App directory escapes filesDir: $canonical")
         }
         return canonical
@@ -600,22 +690,77 @@ class MainActivity : FlutterActivity() {
         return candidate
     }
 
-    private data class ExportEntry(
-        val source: File,
+    private class ExportEntry(
         val name: String,
-        val temporary: Uri,
-        var backup: Uri? = null,
-        var finalDocument: Uri? = null,
-        var committed: Boolean = false,
+        var productId: String? = null,
+        var backupId: String? = null,
+        var originalName: String? = null,
+        var pendingRenameId: String? = null,
     )
 
-    /// Exports the task-local product into the granted SAF folder with the same
-    /// temporary → verify → backup → commit transaction Windows publication uses.
-    ///
-    /// A failure never truncates the previously exported ISO: the visible file is
-    /// only replaced after the whole set was copied and verified, and the
-    /// rollback restores every backup. The task workspace is not touched here, so
-    /// the shared finish still decides its retention on failure.
+    private class ExportJournal(
+        private val file: AtomicFile,
+        val treeUri: Uri,
+        val entries: List<ExportEntry>,
+        var committed: Boolean = false,
+    ) {
+        fun save() {
+            val items = JSONArray()
+            for (entry in entries) {
+                items.put(JSONObject()
+                    .put("name", entry.name)
+                    .put("productId", entry.productId)
+                    .put("backupId", entry.backupId)
+                    .put("originalName", entry.originalName)
+                    .put("pendingRenameId", entry.pendingRenameId))
+            }
+            val bytes = JSONObject()
+                .put("tree", treeUri.toString())
+                .put("committed", committed)
+                .put("entries", items)
+                .toString().toByteArray(Charsets.UTF_8)
+            val output = file.startWrite()
+            try {
+                output.write(bytes)
+                output.fd.sync()
+            } catch (failure: Throwable) {
+                file.failWrite(output)
+                throw failure
+            }
+            file.finishWrite(output)
+            check(file.readFully().contentEquals(bytes)) { "Cannot persist the export journal" }
+        }
+
+        fun remove() {
+            // AtomicFile.delete() does not return a status.
+            file.delete()
+            check(!file.baseFile.exists()) { "Cannot remove the export journal" }
+        }
+    }
+
+    private fun loadExportJournal(file: AtomicFile, treeUri: Uri): ExportJournal? {
+        val contents = try {
+            file.readFully()
+        } catch (failure: java.io.FileNotFoundException) {
+            if (file.baseFile.exists()) throw failure
+            return null
+        }
+        val data = JSONObject(contents.toString(Charsets.UTF_8))
+        check(data.getString("tree") == treeUri.toString())
+        val items = data.getJSONArray("entries")
+        val entries = (0 until items.length()).map { index ->
+            val item = items.getJSONObject(index)
+            ExportEntry(
+                item.getString("name"),
+                if (item.has("productId")) item.getString("productId") else null,
+                if (item.has("backupId")) item.getString("backupId") else null,
+                if (item.has("originalName")) item.getString("originalName") else null,
+                if (item.has("pendingRenameId")) item.getString("pendingRenameId") else null,
+            )
+        }
+        return ExportJournal(file, treeUri, entries, data.getBoolean("committed"))
+    }
+
     private fun exportDirectory(
         sourcePath: String,
         treeUriText: String,
@@ -645,60 +790,77 @@ class MainActivity : FlutterActivity() {
                 DocumentsContract.getTreeDocumentId(treeUri),
             )
         }.getOrNull() ?: return exportFailure("TREE_URI_INVALID", "")
+        val journalFile = try {
+            val directory = privateChildDirectory(filesDir.canonicalFile, EXPORT_JOURNAL_DIRECTORY)
+            AtomicFile(File(directory, "${treeKey(treeUri)}.json"))
+        } catch (_: Exception) {
+            return exportFailure("EXPORT_FAILED", "")
+        }
+        try {
+            loadExportJournal(journalFile, treeUri)?.let { recoverExport(it, parent) }
+        } catch (failure: Exception) {
+            return recoveryFailure(failure)
+        }
+
         val token = exportToken()
-        val prepared = mutableListOf<ExportEntry>()
+        val journal = ExportJournal(journalFile, treeUri, names.map { ExportEntry(it) })
         return try {
-            // Recover documents left by a crash inside a previous transaction
-            // before starting a new one; the visible product must never stay
-            // only under a .backup name.
-            recoverInterruptedExport(treeUri, parent)
-            val existing = childEntries(treeUri, parent)
-                ?: throw ExportFailure("LIST_FOLDER", "")
-            // Phase 1: copy every product into a temporary SAF document and
-            // verify the stored length and SHA-256. A short write only deletes
-            // the temporary document; the visible ISO is untouched.
-            children.forEachIndexed { index, child ->
+            val existing = childEntries(treeUri, parent).groupBy { it.name.lowercase() }
+            val previous = names.map { name ->
+                val matches = existing[name.lowercase()].orEmpty()
+                if (matches.size > 1) throw ExportFailure("AMBIGUOUS_TARGET", name)
+                matches.singleOrNull()?.also {
+                    if (it.isDirectory) throw ExportFailure("TARGET_IS_FOLDER", name)
+                }
+            }
+            journal.save()
+            for ((index, entry) in journal.entries.withIndex()) {
                 if (exportCancelled.get()) throw SafOperationCancelled()
-                val name = names[index]
-                val temporaryName = exportTemporaryName(name, token, index)
+                val temporaryName = exportTemporaryName(entry.name, token, index)
                 val temporary = createDocument(parent, mimeTypeFor(temporaryName), temporaryName)
-                    ?: throw ExportFailure("CREATE_TEMPORARY", name)
-                val entry = ExportEntry(child, name, temporary)
-                prepared.add(entry)
-                copyExportTemporary(entry)
+                    ?: throw ExportFailure("CREATE_TEMPORARY", entry.name)
+                entry.productId = DocumentsContract.getDocumentId(temporary)
+                journal.save()
+                copyExportTemporary(children[index], entry.name, temporary)
                 postIoProgress(
                     "exportProgress",
-                    mapOf("done" to index + 1, "total" to children.size, "name" to name),
+                    mapOf("done" to index + 1, "total" to children.size, "name" to entry.name),
                 )
             }
-            if (exportCancelled.get()) throw SafOperationCancelled()
-            // Phase 2: move the old ISO to a backup, then move the verified
-            // temporary document into place. Any failure rolls the completed
-            // steps back so an interrupted export keeps the old product.
-            for ((index, entry) in prepared.withIndex()) {
+            for ((index, entry) in journal.entries.withIndex()) {
                 if (exportCancelled.get()) throw SafOperationCancelled()
-                val previous = existing[entry.name.lowercase()]
-                if (previous != null && previous.isDirectory) {
-                    throw ExportFailure("TARGET_IS_FOLDER", entry.name)
+                previous[index]?.let { old ->
+                    entry.originalName = old.name
+                    entry.backupId = DocumentsContract.getDocumentId(old.uri)
+                    renameExportDocument(
+                        journal, entry, backup = true,
+                        name = exportBackupName(entry.name, token, index),
+                        failureCode = "RENAME_BACKUP",
+                    )
                 }
-                if (previous != null) {
-                    val backupName = exportBackupName(entry.name, token, index)
-                    val backup = renameDocument(previous.uri, backupName)
-                        ?: throw ExportFailure("RENAME_BACKUP", entry.name)
-                    entry.backup = backup
-                }
-                val target = renameDocument(entry.temporary, entry.name)
-                    ?: throw ExportFailure("RENAME_FINAL", entry.name)
-                entry.finalDocument = target
-                entry.committed = true
+                renameExportDocument(
+                    journal, entry, backup = false, name = entry.name, failureCode = "RENAME_FINAL",
+                )
             }
-            for (entry in prepared) {
-                entry.backup?.let(::deleteDocument)
-            }
+            journal.committed = true
+            journal.save()
+            recoverExport(journal, parent)
             releaseTaskCaches(cachePaths)
-            exportSuccess(prepared.map { it.name })
+            exportSuccess(names)
         } catch (failure: Throwable) {
-            rollbackExport(prepared)
+            // Reload the durable marker. A failed marker write can leave either version.
+            try {
+                val saved = loadExportJournal(journalFile, treeUri)
+                if (saved != null) {
+                    recoverExport(saved, parent)
+                    if (saved.committed) {
+                        releaseTaskCaches(cachePaths)
+                        return exportSuccess(names)
+                    }
+                }
+            } catch (recovery: Exception) {
+                return recoveryFailure(recovery)
+            }
             when (failure) {
                 is SafOperationCancelled -> exportCancelledResult()
                 is ExportFailure -> exportFailure(failure.code, failure.file)
@@ -706,6 +868,10 @@ class MainActivity : FlutterActivity() {
             }
         }
     }
+
+    private fun recoveryFailure(failure: Exception): Map<String, Any?> =
+        if (failure is ExportFailure) exportFailure(failure.code, failure.file)
+        else exportFailure("ROLLBACK_FAILED", "")
 
     private inline fun readExportChunks(input: InputStream, consume: (ByteArray, Int) -> Unit) {
         val buffer = ByteArray(COPY_BUFFER_BYTES)
@@ -717,112 +883,111 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun copyExportTemporary(entry: ExportEntry) {
-        val expectedSize = entry.source.length()
+    private fun copyExportTemporary(source: File, name: String, temporary: Uri) {
+        val expectedSize = source.length()
         val digest = MessageDigest.getInstance("SHA-256")
         var written = 0L
-        val stream = contentResolver.openOutputStream(entry.temporary, "w")
-            ?: contentResolver.openOutputStream(entry.temporary, "wt")
-            ?: throw ExportFailure("OPEN_TEMPORARY", entry.name)
-        try {
-            BufferedInputStream(entry.source.inputStream()).use { input ->
-                DigestOutputStream(BufferedOutputStream(stream), digest).use { output ->
-                    readExportChunks(input) { buffer, size ->
-                        output.write(buffer, 0, size)
-                        written += size
-                    }
+        val stream = contentResolver.openOutputStream(temporary, "w")
+            ?: contentResolver.openOutputStream(temporary, "wt")
+            ?: throw ExportFailure("OPEN_TEMPORARY", name)
+        DigestOutputStream(BufferedOutputStream(stream), digest).use { output ->
+            BufferedInputStream(source.inputStream()).use { input ->
+                readExportChunks(input) { buffer, size ->
+                    output.write(buffer, 0, size)
+                    written += size
                 }
             }
-        } catch (failure: Throwable) {
-            deleteDocument(entry.temporary)
-            throw failure
         }
-        if (written != expectedSize) {
-            deleteDocument(entry.temporary)
-            throw ExportFailure("SHORT_WRITE", entry.name)
-        }
-        // The provider may not report COLUMN_SIZE for a fresh document; the
-        // stored SHA-256 check below still proves the exact length and content.
-        val reportedSize = documentSize(entry.temporary)
+        if (written != expectedSize) throw ExportFailure("SHORT_WRITE", name)
+        val reportedSize = documentSize(temporary)
         if (reportedSize != null && reportedSize != expectedSize) {
-            deleteDocument(entry.temporary)
-            throw ExportFailure("SIZE_MISMATCH", entry.name)
+            throw ExportFailure("SIZE_MISMATCH", name)
         }
-        val stored = documentDigest(entry.temporary)
+        val stored = documentDigest(temporary)
         if (stored == null || !stored.contentEquals(digest.digest())) {
-            deleteDocument(entry.temporary)
-            throw ExportFailure("HASH_MISMATCH", entry.name)
+            throw ExportFailure("HASH_MISMATCH", name)
         }
     }
 
-    private fun rollbackExport(prepared: List<ExportEntry>) {
-        for (entry in prepared.asReversed()) {
-            if (entry.committed) {
-                entry.finalDocument?.let(::deleteDocument)
-                entry.backup?.let { backup ->
-                    runCatching { renameDocument(backup, entry.name) }
-                }
-            } else {
-                entry.backup?.let { backup ->
-                    runCatching { renameDocument(backup, entry.name) }
-                }
-                deleteDocument(entry.temporary)
-            }
+    private fun journalDocument(journal: ExportJournal, id: String): Uri =
+        DocumentsContract.buildDocumentUriUsingTree(journal.treeUri, id)
+
+    private fun renameExportDocument(
+        journal: ExportJournal,
+        entry: ExportEntry,
+        backup: Boolean,
+        name: String,
+        failureCode: String,
+    ) {
+        val id = checkNotNull(if (backup) entry.backupId else entry.productId)
+        entry.pendingRenameId = id
+        journal.save()
+        val renamed = renameDocument(journalDocument(journal, id), name)
+            ?: throw ExportFailure(failureCode, entry.name)
+        val renamedId = DocumentsContract.getDocumentId(renamed)
+        if (backup) entry.backupId = renamedId else entry.productId = renamedId
+        entry.pendingRenameId = null
+        journal.save()
+        if (displayName(journalDocument(journal, renamedId)) != name) {
+            throw ExportFailure(failureCode, entry.name)
         }
     }
 
-    /// Recovers SAF documents left behind by a crash inside an earlier export
-    /// transaction.
-    ///
-    /// Written transaction documents carry our exact token pattern:
-    /// "<product>.backup-<index>-<pid>-<nanos>-<seq>" and the equivalent
-    /// "publishing" temporary. If the visible product name is missing the
-    /// backup is restored; if the visible product exists the backup is a stale
-    /// duplicate of a committed replacement and is removed. Interrupted
-    /// temporaries are deleted after backups were restored. This is export I/O
-    /// crash recovery only and never touches unrelated user documents.
-    private fun recoverInterruptedExport(treeUri: Uri, parent: Uri) {
-        val snapshot = childEntries(treeUri, parent) ?: throw ExportFailure("LIST_FOLDER", "")
-        val staleBackups = mutableListOf<Uri>()
-        for (child in snapshot.values) {
-            if (child.isDirectory) continue
-            val match = TRANSACTION_BACKUP_PATTERN.matchEntire(child.name) ?: continue
-            val base = match.groupValues[1]
-            val visible = snapshot[base.lowercase()]
-            if (visible != null && visible.isDirectory) {
-                throw ExportFailure("RECOVER_CONFLICT", base)
+    private fun recoverExport(journal: ExportJournal, parent: Uri) {
+        val children = childEntries(journal.treeUri, parent)
+            .associateBy { DocumentsContract.getDocumentId(it.uri) }
+        val failureCode = if (journal.committed) "EXPORT_CLEANUP_FAILED" else "ROLLBACK_FAILED"
+        for (entry in journal.entries.asReversed()) {
+            // Some providers assign a new ID on rename. If a crash lost the
+            // returned ID, there is no safe way to infer it from a filename.
+            val pendingId = entry.pendingRenameId
+            if (pendingId != null && pendingId !in children) {
+                throw ExportFailure(failureCode, entry.name)
             }
-            if (visible != null) {
-                staleBackups.add(child.uri)
-            } else if (renameDocument(child.uri, base) == null) {
-                throw ExportFailure("RECOVER_BACKUP", base)
-            }
-        }
-        staleBackups.forEach(::deleteDocument)
-        val restored = childEntries(treeUri, parent) ?: snapshot
-        for (child in restored.values) {
-            if (!child.isDirectory && TRANSACTION_PUBLISHING_PATTERN.matches(child.name)) {
-                deleteDocument(child.uri)
-            }
-        }
-    }
-
-    /// Releases the app-private SAF mirrors consumed by the delivered task.
-    ///
-    /// Only directories owned by this adapter are removed; user-granted SAF
-    /// folders, the unfinished workspace and the exported product are untouched.
-    private fun releaseTaskCaches(cachePaths: List<String>) {
-        for (path in cachePaths) {
-            val directory = privateSource(path) ?: continue
-            val parent = directory.parentFile?.name ?: continue
-            if (parent != SAF_MIRROR_DIRECTORY && parent != LEGACY_LINK_DIRECTORY) {
+            if (journal.committed) {
+                deleteExportDocument(entry.backupId?.let { children[it] }, failureCode, entry.name)
                 continue
             }
+            deleteExportDocument(entry.productId?.let { children[it] }, failureCode, entry.name)
+            entry.productId = null
+            entry.pendingRenameId = null
+            val backupId = entry.backupId
+            if (backupId != null) {
+                val backup = children[backupId] ?: throw ExportFailure(failureCode, entry.name)
+                val originalName = checkNotNull(entry.originalName)
+                if (backup.name != originalName) {
+                    renameExportDocument(journal, entry, backup = true, name = originalName, failureCode = failureCode)
+                }
+                entry.backupId = null
+            }
+            journal.save()
+        }
+        journal.remove()
+    }
+
+    private fun deleteExportDocument(child: SafChild?, code: String, name: String) {
+        if (child == null) return
+        if (child.isDirectory || !runCatching {
+                DocumentsContract.deleteDocument(contentResolver, child.uri)
+            }.getOrDefault(false)
+        ) {
+            throw ExportFailure(code, name)
+        }
+    }
+
+    private fun releaseTaskCaches(cachePaths: List<String>) {
+        val filesRoot = filesDir.canonicalFile
+        val roots = setOf(File(filesRoot, SAF_MIRROR_DIRECTORY), File(filesRoot, LEGACY_LINK_DIRECTORY))
+        for (path in cachePaths) {
+            val requested = File(path)
+            val parent = requested.parentFile ?: continue
+            val root = parent.canonicalFile
+            if (root !in roots || isSymlink(root)) continue
+            val directory = File(root, requested.name)
+            if (directory.name == "." || directory.name == "..") continue
+            if (!isSymlink(directory) && directory.canonicalFile.parentFile != root) continue
             deleteTree(directory)
-            // The source mirror marks a complete copy with a sibling
-            // "<key>.complete"; remove it with the cache so a stale marker
-            // cannot claim a removed mirror.
-            File(directory.parentFile, directory.name + ".complete").delete()
+            deleteTree(File(root, directory.name + ".complete"))
         }
     }
 
@@ -846,8 +1011,7 @@ class MainActivity : FlutterActivity() {
 
     /// SAF display-name sanitizer for the user-visible product name.
     ///
-    /// Unlike local mirror names it never truncates: the recovery pattern must
-    /// be able to restore the exact product name after a crash.
+    /// Unlike local mirror names it preserves the full product name.
     private fun safeSafDocumentName(raw: String?, fallback: String): String {
         val cleaned = raw.orEmpty()
             .map { character ->
@@ -898,10 +1062,6 @@ class MainActivity : FlutterActivity() {
 
     private fun renameDocument(uri: Uri, name: String): Uri? =
         runCatching { DocumentsContract.renameDocument(contentResolver, uri, name) }.getOrNull()
-
-    private fun deleteDocument(uri: Uri) {
-        runCatching { DocumentsContract.deleteDocument(contentResolver, uri) }
-    }
 
     private fun documentSize(uri: Uri): Long? = runCatching {
         contentResolver.query(
@@ -967,8 +1127,11 @@ class MainActivity : FlutterActivity() {
         var freed = 0L
         val deleted = mutableListOf<String>()
         for (name in INTERNAL_CACHE_DIRECTORIES) {
-            val directory = File(filesDir, name)
-            if (!directory.exists()) continue
+            val directory = File(filesDir.canonicalFile, name)
+            if (!isSymlink(directory)) {
+                if (!directory.exists()) continue
+                check(directory.canonicalFile == directory) { "Cache path escapes filesDir: $directory" }
+            }
             freed += treeBytes(directory)
             deleteTree(directory)
             deleted.add(name)
@@ -984,6 +1147,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun treeBytes(file: File): Long {
+        if (isSymlink(file)) return 0L
         if (!file.isDirectory) {
             return if (file.isFile) file.length() else 0L
         }
@@ -997,10 +1161,10 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun childEntries(treeUri: Uri, parent: Uri): MutableMap<String, SafChild>? = runCatching {
+    private fun childEntries(treeUri: Uri, parent: Uri): List<SafChild> {
         val parentId = DocumentsContract.getDocumentId(parent)
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentId)
-        val entries = mutableMapOf<String, SafChild>()
+        val entries = mutableListOf<SafChild>()
         val cursor = contentResolver.query(
             childrenUri,
             arrayOf(
@@ -1018,16 +1182,16 @@ class MainActivity : FlutterActivity() {
                 val displayName = cursor.getString(1)
                 if (documentId != null && displayName != null) {
                     val uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, documentId)
-                    entries[displayName.lowercase()] = SafChild(
+                    entries.add(SafChild(
                         uri,
                         displayName,
                         cursor.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR,
-                    )
+                    ))
                 }
             }
         }
-        entries
-    }.getOrNull()
+        return entries
+    }
 
     private fun createDocument(parent: Uri, mimeType: String, name: String): Uri? =
         runCatching {
@@ -1480,17 +1644,12 @@ class MainActivity : FlutterActivity() {
         private const val RUNTIME_FONT_NAME = "DvdaNotoCJK-Regular.ttc"
         private const val COPY_BUFFER_BYTES = 256 * 1024
         private const val MIRROR_SPACE_MARGIN_BYTES = 64L * 1024 * 1024
-        private val TRANSACTION_BACKUP_PATTERN = Regex(
-            "^(.+)\\.backup-\\d+-[0-9a-f]+-[0-9a-f]+-[0-9a-f]+$",
-            RegexOption.IGNORE_CASE,
-        )
-        private val TRANSACTION_PUBLISHING_PATTERN = Regex(
-            "^(.+)\\.publishing-\\d+-[0-9a-f]+-[0-9a-f]+-[0-9a-f]+$",
-            RegexOption.IGNORE_CASE,
-        )
+        private const val EXPORT_JOURNAL_DIRECTORY = "saf-export-journals"
+        private const val MIRROR_STAGING_DIRECTORY = "saf-mirror-staging"
         private val INTERNAL_CACHE_DIRECTORIES = listOf(
             SAF_MIRROR_DIRECTORY,
             LEGACY_LINK_DIRECTORY,
+            MIRROR_STAGING_DIRECTORY,
             "output",
         )
         private val FONT_EXTENSIONS = setOf("ttf", "otf", "ttc")
