@@ -1,8 +1,31 @@
 # Windows 单 EXE 发布
 
-标准发布资产只有两个单文件 EXE：`DVD-Audio-Maker-<版本>-win-x64.exe`（Intel/AMD）与 `DVD-Audio-Maker-<版本>-win-arm64.exe`（Windows on ARM）。`dvda-toolchain package --single-exe` 直接产出可上传的 EXE；不生成、不手工打包、也不上传 ZIP。输出目录中的 `MANIFEST.txt` 与 `release-build.json` 是开发核对记录，不作为发布资产。
+Windows 标准发布资产为两个单文件 EXE：`DVD-Audio-Maker-<版本>-win-x64.exe`（Intel/AMD）与 `DVD-Audio-Maker-<版本>-win-arm64.exe`（Windows on ARM）。`dvda-toolchain package --single-exe` 直接产出可上传的 EXE；不生成、不手工打包、也不上传 ZIP。输出目录中的 `MANIFEST.txt` 与 `release-build.json` 是开发核对记录，不作为发布资产。
 
-## 组件布局
+## GitHub Actions 自动发布（默认发布流程）
+
+项目默认通过 GitHub Actions 的 `Release` 工作流发布 Windows x64、Windows ARM64 和 Android ARM64 三个平台。
+
+1. 更新 `apps/android/pubspec.yaml` 中的版本（如 `1.3.1+5`）。这是 Android 与 Windows 开发构建读取的唯一版本来源。同步 `rust/crates/dvda-desktop/ui/app.slint` 中的 `version` 属性默认预览值（如 `v1.3.1`），并在 `UPDATELOG.md` 顶部标题下新增 `## vX.Y.Z (YYYY-MM-DD)` 段落，包含 `中文`、`English`、`日本語` 三节，保留历史段落。
+2. 推送到 `main`，确认受影响的平台（`win-x64`、`win-arm64`、`android-arm64`）均通过 **CI Build & Check**。版本更新同时涉及 Android 和 Windows 时，三平台均须通过。 [ci-build.yml](../.github/workflows/ci-build.yml)
+3. 为通过 CI 的提交推送 `v*` 版本标签，运行 `git tag vX.Y.Z && git push origin vX.Y.Z`，触发 `Release` 正式发版。首次发布该版本时，工作流会创建公开的 GitHub Release。发版前也可在 Actions 手动运行 `workflow_dispatch`，输入 `version = vX.Y.Z` 并保留默认的 `draft = true`，生成草稿 Release 供验收。若同版本草稿已存在，标签触发的运行会更新草稿的资产与说明，验收后需在 GitHub Releases 中手动发布。 [release.yml](../.github/workflows/release.yml)
+
+### Release 工作流的自动构建、校验与发布
+
+- 从隐藏的 `prebuilt-deps` 草稿 Release 下载预编译静态 FFmpeg、`menu-assets.zip` 和 `DvdaNotoCJK-Regular.ttc`。解压前按固定的 SHA-256 校验值验证各归档，打包前按固定的 SHA-256 校验值验证字体，任一校验失败都会中止构建。解压后还按 `build-manifest.json` 核对 Windows `.lib` 的字节数和 SHA-256。
+- 用 `build-rust-author.py`、`dvda-toolchain package --single-exe` 和 `test-rust-package.py` 构建并校验 Windows x64 与 Windows ARM64 单 EXE。
+- 构建未签名的 Android ARM64 Release APK，内置已校验的菜单字体，并用 `zipalign -c -P 16 4` 验证对齐。Flutter/Gradle 执行期间不接触签名密钥库或签名 secrets。独立的 `sign-android-release` 任务使用 `apksigner sign` 签名，再用 `apksigner verify` 验签。仓库的 **Settings → Secrets and variables → Actions** 中配置 `DVDA_KEYSTORE_BASE64`、`DVDA_KEYSTORE_PASSWORD`、`DVDA_KEY_ALIAS` 和可选的 `DVDA_KEY_PASSWORD`。
+- 校验推送的标签解析到 `GITHUB_SHA`，并拒绝用草稿运行覆盖已公开发布的 Release。发布任务从 `UPDATELOG.md` 提取对应版本的中文、English、日本語更新说明并附加三平台 SHA-256 校验表，将 `DVD-Audio-Maker-vX.Y.Z-win-x64.exe`、`DVD-Audio-Maker-vX.Y.Z-win-arm64.exe` 和 `DVD-Audio-Maker-vX.Y.Z-android-arm64.apk` 一并上传至 GitHub Releases。
+
+### 维护预编译依赖
+
+手动运行 `Build Prebuilt Native Deps` 可重新构建 Windows x64、Windows ARM64 和 Android ARM64 的裁剪版静态 FFmpeg + soxr 归档并上传到隐藏的 `prebuilt-deps` 草稿 Release。菜单素材和字体也存放在该草稿中。每次刷新 `prebuilt-deps` 资产时，必须同步更新 `ci-build.yml` 和 `release.yml` 中对应的固定 `*_SHA256` 常量。 [build-deps.yml](../.github/workflows/build-deps.yml)
+
+## 本地离线打包（备用）
+
+以下是 Windows 单 EXE 的本地离线构建与验收步骤。
+
+### 组件布局
 
 必要的 C ABI DLL、共享 FFmpeg 库、制盘组件、菜单素材和一份中日韩字体集合内嵌到 Rust EXE。许可证、FFmpeg LGPL、第三方与图像/菜单声明也内嵌到 GUI「关于」窗口；仓库内同时保留文本。打包器在平铺运行目录时比较同名组件的内容；相同文件只保留一份，内容不同则报错，不能按文件名盲目删除。
 
@@ -12,7 +35,7 @@
 
 制盘和 ISO writer 静态编入 GUI，通过 Rust 进程内接口调用；独立开发 author EXE 不进入内嵌运行时。媒体解码、转换、MLP 编码和图像处理通过 Rust 接口与第三方库完成。单 EXE 是交付形式，运行时释放所需第三方库、字体和菜单素材。
 
-## 构建
+### 构建
 
 无参数运行 `tools\win-build\build-all.cmd` 可直接完成当前版本的 Windows GUI-only 打包：脚本读取 `apps/android/pubspec.yaml` 的版本，先构建 x64 工具链，再依次生成 x64 与 ARM64 单 EXE 到 `build/gui-only-release/<架构>`。可用 `DVDA_PACKAGE_VERSION` 覆盖版本；带参数时仍按原有方式透传自定义 `package` 参数。脚本不替代下面的结构与实机验收。
 
@@ -39,9 +62,9 @@ rust/target/x86_64-pc-windows-msvc/release/dvda-toolchain.exe package --repo . -
 - `--source` 必须指向包含 `menu/` 的 data 目录；`--prebuilt` 必须指向包含 `fonts/` 的架构目录；x64 与 WoA 的 target、构建目录和输出目录必须一一对应，禁止混用。
 - 官方 static 媒体运行时不需要 `--ffmpeg-prefix`；使用 shared/legacy 媒体运行时必须显式追加 `--ffmpeg-prefix <已验证的 shared FFmpeg 前缀>`（static 运行时会拒绝与之不同的 prefix）。
 - 两个架构都必须使用 `--single-exe`；不要手工复制 EXE、不要手工 `Compress-Archive`，也不要另写打包流程。
-- Android 发布唯一入口为 `powershell -ExecutionPolicy Bypass -File tools/android/build-flutter.ps1`，不进入 Windows 打包流程。
+- 本地 Android 打包入口为 `powershell -ExecutionPolicy Bypass -File tools/android/build-flutter.ps1`，不进入 Windows 打包流程。
 
-## 验证
+### 验证
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File tools/win-build/test-rust-workflow.ps1 -OtherVolume D:\
@@ -55,15 +78,10 @@ python -X utf8 tools/win-build/test-rust-package.py <x64输出目录> <WoA输出
 
 `-OtherVolume` 指向另一可写卷，仅创建并清理测试自己的临时子目录；没有第二个卷时省略该参数会明确跳过跨卷替换专项，其余集成测试照常执行。
 
-## GitHub Actions 自动发布
-
-- **日常提交**：`.github/workflows/ci-build.yml`（`CI Build & Check`）在推送 `main` 与 PR 时自动运行 Windows x64 与 Android ARM64 的检查和编译。
-- **正式发版**：推送 `v*` 标签（如 `git tag v1.4.0 && git push origin v1.4.0`）自动触发 `.github/workflows/release.yml`，从 `prebuilt-deps` 草稿 Release 拉取预编译静态 FFmpeg、菜单素材与校验字体，调用 `build-rust-author.py`、`dvda-toolchain package --single-exe` 和 `test-rust-package.py` 生成并校验 `win-x64.exe` / `win-arm64.exe`，同时编译并验签 `android-arm64.apk`，三平台齐备后自动计算 SHA-256 并发布到 GitHub Releases（手动触发默认创建 Draft 草稿）。
-
-## 发布门槛
+### 手动发布前的验收
 
 1. x64 EXE、WoA EXE 与 Android APK 三个产物全部构建完成，并分别计算 SHA-256。
 2. 保留上一份 release log（`UPDATELOG.md` 的历史段落）与既有 Release 说明，再追加本版本与三平台 SHA-256；重新打包时必须更新对应 SHA-256，不得用半成品覆盖已发布资产。
-3. 三平台产物与 SHA-256 全部就绪后再更新标签与 Release。Windows Release 只上传两个单 EXE（x64 与 WoA），不上传 ZIP；Android 只上传 APK。
+3. 三平台产物与 SHA-256 全部就绪后再手动上传到 GitHub Releases。推送版本标签仍会触发自动发布。Windows Release 只上传两个单 EXE（x64 与 WoA），不上传 ZIP；Android 只上传 APK。
 
 发布产物只留在 Git 忽略目录中；上传 GitHub Release 是单独的发布操作。工具链的旧 ZIP 模式仅用于历史核对，不进入当前发布流程。

@@ -58,11 +58,77 @@ comparison harness have been removed.
 
 Use Rust Analyzer and CodeLLDB (or WinDbg) for `dvda-desktop` and `dvda-cli`.
 `.vscode/tasks.json` contains workspace build, test and release tasks (it no
-longer has a packaging task that could produce a ZIP; release steps live in
+longer has a packaging task that could produce a ZIP; local packaging steps are in
 [the single-EXE release guide](ONEFILE-PUBLISH.md)); `.vscode/launch.json`
 contains x64 GUI and CLI debug entries.
 
 ## Release
+
+### GitHub Actions CI and Automated Releases (Default Release Process)
+
+Use GitHub Actions for official Windows x64, Windows ARM64, and Android ARM64
+releases.
+
+1. Bump the version in `apps/android/pubspec.yaml` (for example, `1.3.1+5`) and
+   keep the default preview value of the `version` property in
+   `rust/crates/dvda-desktop/ui/app.slint` in sync (for example, `v1.3.1`). Prepend
+   a `## vX.Y.Z (YYYY-MM-DD)` entry under the title in `UPDATELOG.md` with
+   `中文`, `English`, and `日本語` sections.
+2. Push to `main` and confirm **CI Build & Check** passes on all affected
+   platforms. A version bump affecting both Android and Windows requires
+   Windows x64, Windows ARM64, and Android ARM64 to pass.
+   [ci-build.yml](../.github/workflows/ci-build.yml)
+3. On the commit that passed CI, push a `v*` tag with
+   `git tag vX.Y.Z && git push origin vX.Y.Z` to trigger the release workflow.
+   For pre-release inspection, run it via `workflow_dispatch` with
+   `version = vX.Y.Z` and the default `draft = true`. If a draft already exists
+   for that version, the tag run refreshes its assets and notes. Publish the
+   draft manually after inspection. [release.yml](../.github/workflows/release.yml)
+
+#### Dependency verification
+
+Both `ci-build.yml` and `release.yml` verify the pinned SHA-256 checksums of the
+`prebuilt-deps` FFmpeg archives before extraction. The release workflow also
+verifies `menu-assets.zip` before extraction and checks the menu font before
+bundling it. After extraction, both workflows check Windows `.lib` sizes and
+hashes against `build-manifest.json`.
+
+Manually run **Build Prebuilt Native Deps** to rebuild and upload the static
+FFmpeg and soxr archives for all three platforms to the `prebuilt-deps` draft
+release. When `build-deps.yml` refreshes those archives, update the corresponding
+pinned `*_SHA256` constants in both `ci-build.yml` and `release.yml`.
+[build-deps.yml](../.github/workflows/build-deps.yml)
+
+#### Release builds and publication
+
+- The Windows jobs build and validate the x64 and ARM64 single EXEs with
+  `build-rust-author.py`, `dvda-toolchain package --single-exe`, and
+  `test-rust-package.py`.
+- The Android build job produces an unsigned ARM64 release APK and checks its
+  alignment with `zipalign -c -P 16 4`. Flutter and Gradle run without access to
+  the keystore or signing secrets. The isolated `sign-android-release` job
+  signs the APK with `apksigner sign` and checks it with `apksigner verify`.
+  Configure `DVDA_KEYSTORE_BASE64`, `DVDA_KEYSTORE_PASSWORD`, `DVDA_KEY_ALIAS`,
+  and optional `DVDA_KEY_PASSWORD` under repository
+  **Settings → Secrets and variables → Actions**.
+- The publish job verifies that the pushed tag resolves to `GITHUB_SHA` and
+  refuses draft runs that would overwrite a published release. It extracts the
+  matching version notes from `UPDATELOG.md`, appends the three-platform
+  SHA-256 table, and uploads all three assets to GitHub Releases:
+  `DVD-Audio-Maker-vX.Y.Z-win-x64.exe`, `DVD-Audio-Maker-vX.Y.Z-win-arm64.exe`,
+  and `DVD-Audio-Maker-vX.Y.Z-android-arm64.apk`.
+
+#### Routine CI checks
+
+`CI Build & Check` runs the affected platforms on pushes to `main` and pull
+requests. Windows-only changes (`dvda-desktop`, `dvda-cli`, `dvda-toolchain`,
+`tools/win-build`) run Windows x64 and ARM64 in parallel. Android-only changes
+(`apps/android`, `dvda-android`, `tools/android`) run Android ARM64. Shared crate
+changes (`dvda-core`, `dvda-mlp`, `dvda-author`, etc.) run all three. Automatic
+runs skip docs-only changes. Manual dispatch offers `all`, `windows`, `win-x64`,
+`win-arm64`, or `android`. The workflow caches dependencies with `Swatinem/rust-cache`.
+
+### Local Offline Packaging (Fallback)
 
 Windows releases publish one single EXE per architecture (x64 and WoA); no ZIP
 is generated or uploaded. Build the x64 packaging tool first (x64 and WoA share
@@ -91,8 +157,8 @@ must point to the architecture directory containing `fonts/`. Target triples,
 input trees and output directories must match per architecture and must not be
 mixed. Official static media runtimes need no `--ffmpeg-prefix`; shared/legacy
 media runtimes require an explicit `--ffmpeg-prefix <validated shared FFmpeg
-prefix>` (a static runtime rejects a different prefix). Android releases use
-only `tools/android/build-flutter.ps1`.
+prefix>` (a static runtime rejects a different prefix). For local Android
+packaging, use `tools/android/build-flutter.ps1`.
 
 The default GUI links the Rust MLP encoder into the application and ships no
 encoder DLL. The retired `--encoder-runtime` external comparison validation option has been
@@ -104,54 +170,13 @@ The standalone developer author is excluded from the GUI's embedded runtime
 and built separately by the workflow tests. Missing, tampered or mismatched
 inputs are rejected before release staging, preserving existing files.
 
-Release assets are `DVD-Audio-Maker-<version>-win-x64.exe` and
+Windows release assets are `DVD-Audio-Maker-<version>-win-x64.exe` and
 `-win-arm64.exe`. They exclude the .NET runtime, developer CLI, PDBs,
 build-provenance JSON, `config.env` and personal profiles; licenses and
 third-party notices are embedded in the GUI About window. Build outputs remain
-under the Git-ignored `build` directory. Create the tag/Release only after the
-three-platform SHA-256 values are ready; when rebuilding, keep the previous
-release log and update the SHA-256 values.
-
-### GitHub Actions CI and Automated Releases
-
-Three workflows under `.github/workflows/` handle cloud builds, checks, and
-three-platform releases without requiring slow local Release compilations:
-
-- **Routine commits (`.github/workflows/ci-build.yml`, `CI Build & Check`)**:
-  Runs automatically on pushes to `main`, pull requests, and manual dispatch
-  (ignoring docs-only commits). A fast path-detection step runs only the
-  affected platform(s): Windows-only changes (`dvda-desktop`, `dvda-cli`,
-  `dvda-toolchain`, `tools/win-build`) run Windows x64 and Windows ARM64 in
-  parallel; Android-only changes (`apps/android`, `dvda-android`,
-  `tools/android`) run Android ARM64 only; shared crates (`dvda-core`,
-  `dvda-mlp`, `dvda-author`, etc.) run all three. Manual dispatch also offers a
-  `platform` selector (`all` / `windows` / `win-x64` / `win-arm64` /
-  `android`), with `Swatinem/rust-cache` enabled.
-- **Formal releases (`.github/workflows/release.yml`, `Release`)**: Pushing a
-  `v*` tag automatically builds, verifies, and publishes all three release
-  assets with a SHA-256 checksum table to GitHub Releases (no ZIPs). Manual
-  `workflow_dispatch` defaults to `draft = true` for pre-release inspection:
-
-```powershell
-git tag v1.4.0
-git push origin v1.4.0
-```
-
-  Published assets are `DVD-Audio-Maker-<version>-win-x64.exe`,
-  `DVD-Audio-Maker-<version>-win-arm64.exe` (built via `dvda-toolchain package
-  --single-exe` and validated with `test-rust-package.py`), and
-  `DVD-Audio-Maker-<version>-android-arm64.apk` (bundling the verified
-  `DvdaNotoCJK-Regular.ttc` menu font and validated with `zipalign -c -P 16 4`
-  and `apksigner verify`).
-- **Prebuilt native dependencies (`.github/workflows/build-deps.yml`,
-  `Build Prebuilt Native Deps`)**: Manually triggered to build the trimmed
-  static FFmpeg + soxr archives (Windows x64, Windows ARM64, Android ARM64) and
-  publish them to the `prebuilt-deps` draft release (hidden from public
-  Releases/Tags) alongside `DvdaNotoCJK-Regular.ttc` and `menu-assets.zip`.
-  Re-run only when updating FFmpeg, menu assets, or fonts.
-- **Android signing secrets**: Configure `DVDA_KEYSTORE_BASE64`,
-  `DVDA_KEYSTORE_PASSWORD`, `DVDA_KEY_ALIAS` (and optional `DVDA_KEY_PASSWORD`)
-  under **Settings → Secrets and variables → Actions**.
+under the Git-ignored `build` directory. Prepare the three platform artifacts and
+their SHA-256 values before uploading manually. When rebuilding, keep the
+previous release log and update the SHA-256 values.
 
 Native manifests under `build/msvc-native` describe the third-party libraries
 and their hashes. Keep them with those libraries. After deleting them, rebuild

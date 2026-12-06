@@ -1,5 +1,76 @@
 # Update log
 
+## v1.3.1 (2026-12-06)
+
+### 中文
+
+**Windows 版**
+
+- 修复拖动主窗口边缘调整大小时的回调重入问题，并改进回调异常处理，使缩放和关闭窗口更稳定。改进日志复制到剪贴板的可靠性，修复打开含特殊字符的路径时的编码问题。
+- 重构后台任务事件队列，日志达到上限时不再阻塞，并合并进度更新。大量日志输出时仍可取消任务，任务完成状态也能正常显示。检查更新增加总超时上限，避免慢速网络导致长时间卡住。
+- 加强单文件 EXE 的运行时解压校验、只读句柄锁定和退出清理，防止重解析点或进程 ID 复用导致误操作，并改进跨卷移动文件时的原子性。
+
+**Android 版**
+
+- 通过系统文件选择器（SAF）导出成品时，会将事务日志写入磁盘，整批提交 ISO。崩溃恢复时仅按日志中的文档 ID 操作，未提交的批次整批回滚，避免误动无关文件或混留新旧 ISO。镜像临时文件使用独立暂存目录，避免覆盖同名 `.part` 文件。
+- 只读状态查询独立处理，避免干扰或清空正在制作的任务日志和进度。修复任务刚启动时取消请求丢失的问题，并防止同时打开多个文件或文件夹选择器。
+- 将方案导入和导出、字体导入的 SAF 读写移到后台线程，并限制文件大小，避免大文件导致界面卡顿或内存耗尽。字体缓存同时校验文件大小和 SHA-256。
+
+**底层媒体与构建发布**
+
+- 修复 FFmpeg 菜单帧缓冲区的内存安全问题、转码失败时的资源泄漏，以及多线程日志回调的竞态问题。
+- Windows x64、Windows ARM64 和 Android ARM64 发布包改用 GitHub Actions 自动构建，按固定的 SHA-256 值校验依赖，并将 Android 签名放在独立任务中。
+
+**升级提示**
+
+- Windows 版和 Android 版均可从 v1.3.0 直接覆盖升级。Android 版沿用 v1.3.0 的正式发布签名密钥。原有设置、方案与未完成的进度均会自动保留。
+
+### English
+
+**Windows**
+
+- Fixed callback re-entry when dragging to resize the main window and improved error handling in callbacks, making resizing and closing more stable. Copying logs to the clipboard is more reliable, and paths with special characters now open correctly.
+- Reworked the background task queue to handle the log limit without blocking and combine progress updates. Heavy log output no longer blocks cancellation or hides task completion. Update checks now have an overall timeout on slow connections.
+- The single-file EXE now verifies extracted runtime files more thoroughly, locks them with read-only handles, and cleans up more safely on exit. It guards against reparse points and reused process IDs and improves the atomicity of moves across volumes.
+
+**Android**
+
+- Exports through the system file picker (SAF) now save a transaction journal to disk and commit the whole batch of ISOs together. Crash recovery uses the exact document IDs in the journal and rolls back any uncommitted batch, protecting unrelated files and preventing a mix of old and new ISOs. Temporary images use a separate staging directory to avoid overwriting same-named `.part` files.
+- Read-only status checks run separately so they no longer interfere with or clear the active build’s logs and progress. Cancellation works as soon as a task starts, and only one file or folder picker can be open at a time.
+- Profile imports and exports and font imports now use background threads for SAF file access and enforce file size limits, to prevent large files from freezing the interface or exhausting memory. Font cache checks verify both file size and SHA-256.
+
+**Media & Release Pipeline**
+
+- Fixed memory safety issues in FFmpeg menu frame buffers, resource leaks on transcoding errors, and a race in multithreaded log callbacks.
+- GitHub Actions now builds the Windows x64, Windows ARM64, and Android ARM64 release packages automatically, verifies dependencies against pinned SHA-256 hashes, and signs the Android package in a separate job.
+
+**Upgrade notes**
+
+- Both Windows and Android support upgrading directly from v1.3.0. The Android app uses the same release signing key as v1.3.0. Existing settings, profiles and unfinished progress are kept automatically.
+
+### 日本語
+
+**Windows 版**
+
+- メインウィンドウの端をドラッグしてサイズを変えるときにコールバックが再入する問題を修正し、コールバックの例外処理を見直しました。サイズ変更やウィンドウを閉じる操作がより安定しました。ログのクリップボードへのコピーを改善し、特殊な文字を含むパスを開く際の文字コードの問題を修正しました。
+- バックグラウンドのタスクキューを見直し、ログが上限に達しても処理を止めず、進捗の更新もまとめるようにしました。ログが大量に出ても作業を中止でき、完了状態が正しく表示されます。更新の確認には全体の制限時間を設け、通信が遅いときも長時間待たされません。
+- 単一 EXE の実行時に展開するファイルの検証、読み取り専用ハンドルによるロック、終了時の後片付けを強化しました。再解析ポイントやプロセス ID の再利用による誤操作を防ぎ、別ボリュームへのファイル移動の原子性も改善しました。
+
+**Android 版**
+
+- システムのファイル選択機能（SAF）で完成品を書き出すときは、処理記録をディスクに保存し、すべての ISO を一括で確定します。異常終了からの復旧では、記録された文書 ID だけを使い、未確定の書き出しは一括で取り消します。無関係なファイルへの影響や、新旧の ISO が混在する状態を防ぎます。一時イメージは専用フォルダーに置くため、同名の `.part` ファイルを上書きしません。
+- 状態の参照を独立した処理にし、制作中のログや進捗に影響したり、それらを消去したりしないようにしました。開始直後の中止操作が取りこぼされる問題を修正し、ファイルやフォルダーの選択画面が同時に開かないようにしました。
+- プロファイルの読み込み・書き出しとフォントの取り込みに伴う SAF の読み書きをバックグラウンドに移し、ファイルサイズに上限を設けました。大きなファイルによる画面の停止やメモリ不足を防ぎます。フォントのキャッシュは、ファイルサイズと SHA-256 の両方で検証します。
+
+**基盤・リリース**
+
+- FFmpeg のメニューフレーム用バッファーのメモリ安全性に関する問題、変換エラー時のリソースリーク、複数スレッドからのログコールバックで起きる競合を修正しました。
+- Windows x64、Windows ARM64、Android ARM64 の配布パッケージは GitHub Actions で自動ビルドします。依存ファイルは固定の SHA-256 ハッシュで検証し、Android パッケージの署名は独立したジョブで行います。
+
+**アップグレードについて**
+
+- Windows 版と Android 版は、どちらも v1.3.0 から上書きでアップグレードできます。Android 版は v1.3.0 と同じ正式リリース用の署名鍵を使います。既存の設定、プロファイル、未完了の進行状況は自動で引き継がれます。
+
 ## v1.3.0 (2026-12-02)
 
 ### 中文

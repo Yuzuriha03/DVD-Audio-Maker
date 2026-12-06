@@ -33,9 +33,34 @@ Windows GUI 使用 Slint 1.19、WGPU/D3D 和系统原生文件对话框，不再
 
 ## VS Code
 
-使用 Rust Analyzer 和 CodeLLDB（或 WinDbg）调试 `dvda-desktop`、`dvda-cli`。`.vscode/tasks.json` 提供 workspace 构建、测试和 release 构建任务（不再提供会产出 ZIP 的打包任务；发布按 [单 EXE 发布](ONEFILE-PUBLISH.md) 执行）；`.vscode/launch.json` 提供 GUI/CLI x64 调试入口。
+使用 Rust Analyzer 和 CodeLLDB（或 WinDbg）调试 `dvda-desktop`、`dvda-cli`。`.vscode/tasks.json` 提供 workspace 构建、测试和 release 构建任务（不再提供会产出 ZIP 的打包任务；本地打包参见 [单 EXE 发布](ONEFILE-PUBLISH.md)）；`.vscode/launch.json` 提供 GUI/CLI x64 调试入口。
 
 ## 发布
+
+### GitHub Actions 云端构建与自动发版（默认发布流程）
+
+项目默认通过 GitHub Actions 的 `Release` 工作流发布 Windows x64、Windows ARM64 和 Android ARM64 三个平台。
+
+1. 更新 `apps/android/pubspec.yaml` 中的版本（如 `1.3.1+5`）。这是 Android 与 Windows 开发构建读取的唯一版本来源。同步 `rust/crates/dvda-desktop/ui/app.slint` 中的 `version` 属性默认预览值（如 `v1.3.1`），并在 `UPDATELOG.md` 顶部标题下新增 `## vX.Y.Z (YYYY-MM-DD)` 段落，包含 `中文`、`English`、`日本語` 三节，保留历史段落。
+2. 推送到 `main`，确认 `.github/workflows/ci-build.yml` 中受影响的平台（`win-x64`、`win-arm64`、`android-arm64`）均通过 **CI Build & Check**。版本更新同时涉及 Android 和 Windows 时，三平台均须通过。 [ci-build.yml](../.github/workflows/ci-build.yml)
+3. 在通过 CI 的提交上运行 `git tag vX.Y.Z && git push origin vX.Y.Z`，由 `.github/workflows/release.yml` 自动构建、签名并发布三平台产物。发版前也可手动运行 `workflow_dispatch`，输入 `version = vX.Y.Z` 并保留默认的 `draft = true`，生成草稿 Release 供验收。若同版本草稿已存在，标签触发的运行会更新草稿的资产与说明，验收后需在 GitHub Releases 中手动发布。 [release.yml](../.github/workflows/release.yml)
+
+#### CI/CD 构建与校验
+
+- `ci-build.yml` 和 `release.yml` 都会在解压 `prebuilt-deps` 中的依赖归档前强制比对固定 SHA-256，校验失败即终止作业。发布工作流从隐藏的 `prebuilt-deps` 草稿 Release 下载预编译静态 FFmpeg、`menu-assets.zip` 和 `DvdaNotoCJK-Regular.ttc`。字体在打包前也会按固定 SHA-256 校验。解压后还按 `build-manifest.json` 核对 Windows `.lib` 的字节数和 SHA-256。
+- 用 `build-rust-author.py`、`dvda-toolchain package --single-exe` 和 `test-rust-package.py` 构建并校验 Windows x64 与 Windows ARM64 单 EXE。
+- 构建未签名的 Android ARM64 Release APK，内置已校验的菜单字体，并用 `zipalign -c -P 16 4` 验证对齐。Flutter/Gradle 执行期间不接触签名密钥库或签名 secrets。独立的 `sign-android-release` 任务使用 `apksigner sign` 签名，再用 `apksigner verify` 验签。仓库的 **Settings → Secrets and variables → Actions** 中配置 `DVDA_KEYSTORE_BASE64`、`DVDA_KEYSTORE_PASSWORD`、`DVDA_KEY_ALIAS` 和可选的 `DVDA_KEY_PASSWORD`。
+- `publish-release` 在标签推送触发时校验标签指向当前 `GITHUB_SHA`，并拒绝草稿运行覆盖正式 Release。该作业从 `UPDATELOG.md` 提取匹配的版本段落并附加三平台 SHA-256 校验表，将 `DVD-Audio-Maker-vX.Y.Z-win-x64.exe`、`DVD-Audio-Maker-vX.Y.Z-win-arm64.exe` 和 `DVD-Audio-Maker-vX.Y.Z-android-arm64.apk` 一并上传至 GitHub Releases。
+
+#### 维护预编译依赖
+
+手动运行 `Build Prebuilt Native Deps` 可重新构建 Windows x64、Windows ARM64 和 Android ARM64 的裁剪版静态 FFmpeg + soxr 归档并上传到隐藏的 `prebuilt-deps` 草稿 Release。菜单素材和字体也存放在该草稿中。刷新任何 `prebuilt-deps` 资产时，同步更新 `ci-build.yml` 和 `release.yml` 中对应的固定 `*_SHA256` 常量。 [build-deps.yml](../.github/workflows/build-deps.yml)
+
+#### 日常 CI 检查
+
+`CI Build & Check` 在推送 `main` 和提 PR 时按变更路径运行受影响的平台。Windows 专属代码（如 `dvda-desktop`、`dvda-cli`、`dvda-toolchain`、`tools/win-build`）触发 Windows x64 和 ARM64 并行检查，Android 专属代码（如 `apps/android`、`dvda-android`、`tools/android`）触发 Android ARM64 检查，共享 crate（如 `dvda-core`）触发三平台检查。自动触发跳过纯文档改动。手动触发支持选择 `all`、`windows`、`win-x64`、`win-arm64` 或 `android`。工作流使用 `Swatinem/rust-cache` 缓存依赖。
+
+### 本地离线打包（备用）
 
 Windows 发布只产出单 EXE（x64 与 WoA 各一个），不生成也不上传 ZIP。先构建 x64 工具链（x64 与 WoA 共用同一个 x64 构建工具）：
 
@@ -57,29 +82,13 @@ WoA（ARM64，使用同一个 x64 工具）：
 rust/target/x86_64-pc-windows-msvc/release/dvda-toolchain.exe package --repo . --output <输出目录> --version <版本> --target aarch64-pc-windows-msvc --media-runtime build/msvc-native/ffmpeg-arm64/install --image-author build/gui-only-author-v1.2/arm64 --prebuilt build/gui-only-author-v1.2/arm64 --source build/gui-only-author-v1.2/arm64/data --single-exe
 ```
 
-`--source` 指向含 `menu/` 的 data 目录，`--prebuilt` 指向含 `fonts/` 的架构目录；三平台路径、target 与输出目录不得混用。官方 static 媒体运行时不需要 `--ffmpeg-prefix`；使用 shared/legacy 媒体运行时必须显式追加 `--ffmpeg-prefix <已验证的 shared FFmpeg 前缀>`（static 运行时会拒绝与之不同的 prefix）。Android 发布只使用 `tools/android/build-flutter.ps1`。
+`--source` 指向含 `menu/` 的 data 目录，`--prebuilt` 指向含 `fonts/` 的架构目录；三平台路径、target 与输出目录不得混用。官方 static 媒体运行时不需要 `--ffmpeg-prefix`；使用 shared/legacy 媒体运行时必须显式追加 `--ffmpeg-prefix <已验证的 shared FFmpeg 前缀>`（static 运行时会拒绝与之不同的 prefix）。本地 Android 打包使用 `tools/android/build-flutter.ps1`。
 
 默认 GUI 将 Rust MLP 编码器静态链接到主程序，不装配编码器 DLL。旧 `--encoder-runtime` 外部对照产物验证入口已移除，打包器只接受当前发布输入。
 
 打包器验证 Rust author 的 `author-build.json`、源码及运行资源，不再要求 `menu-build.json` 或静态菜单 vendor。开发 author EXE 不进入 GUI 的内嵌运行时；工作流测试单独构建它。缺失、清单篡改或文件不一致都在创建发布候选目录前拒绝，保留已有发行文件。
 
-发布资产为 `DVD-Audio-Maker-<版本>-win-x64.exe` 与 `-win-arm64.exe`，不包含 .NET runtime、开发 CLI、PDB、构建来源 JSON、`config.env` 或个人 profile；许可证与第三方声明内嵌在 GUI「关于」窗口。构建产物留在被 Git 忽略的 `build` 目录。三平台 SHA-256 全部就绪后才创建 tag/Release；重打包时保留原 release log 并更新 SHA-256。
-
-### GitHub Actions 云端构建与自动发版
-
-仓库在 `.github/workflows/` 下配置了三套工作流，无需在本地运行耗时的 Release 编译即可完成日常检查与三平台正式出包：
-
-- **日常提交（`.github/workflows/ci-build.yml`，`CI Build & Check`）**：每次推送到 `main`、提 PR 或手动触发时，先按变更路径判断受影响的平台（只改 Windows 专属代码如 `dvda-desktop` / `dvda-cli` / `dvda-toolchain` / `tools/win-build` 只并行跑 Windows x64 + Windows ARM64；只改 Android 专属代码如 `apps/android` / `dvda-android` / `tools/android` 只跑 Android ARM64；改共享 crate 如 `dvda-core` 等再跑三端；纯文档改动跳过），手动触发也支持单独选择 `all` / `windows` / `win-x64` / `win-arm64` / `android`，并通过 `Swatinem/rust-cache` 缓存依赖。
-- **正式发版（`.github/workflows/release.yml`，`Release`）**：推送 `v*` 标签即可全自动产出三平台成品、校验并发布到 GitHub Releases（附带三平台 SHA-256 校验表，不上传 ZIP）；也可在 Actions 页面手动 `workflow_dispatch`（默认 `draft = true` 生成草稿 Release 供验收）：
-
-```powershell
-git tag v1.4.0
-git push origin v1.4.0
-```
-
-  自动产出的三个发布资产为 `DVD-Audio-Maker-<版本>-win-x64.exe`、`DVD-Audio-Maker-<版本>-win-arm64.exe`（经 `dvda-toolchain package --single-exe` 与 `test-rust-package.py` 双架构校验）以及 `DVD-Audio-Maker-<版本>-android-arm64.apk`（内置已校验的 `DvdaNotoCJK-Regular.ttc` 菜单字体，经 `zipalign -c -P 16 4` 与 `apksigner verify` 验收）。
-- **预编译原生依赖（`.github/workflows/build-deps.yml`，`Build Prebuilt Native Deps`）**：手动触发，在 CI 上编译裁剪版静态 FFmpeg + soxr（Windows x64、Windows ARM64、Android ARM64）并发布到 `prebuilt-deps` 草稿 Release（对外不可见、不占 Git Tag）；该草稿同时存放 `DvdaNotoCJK-Regular.ttc` 与 `menu-assets.zip`，仅在升级 FFmpeg 或更新菜单素材/字体时需要重新维护。
-- **Android 签名 Secrets**：在仓库 **Settings → Secrets and variables → Actions** 配置 `DVDA_KEYSTORE_BASE64`、`DVDA_KEYSTORE_PASSWORD`、`DVDA_KEY_ALIAS`（以及可选的 `DVDA_KEY_PASSWORD`）。
+Windows 发布资产为 `DVD-Audio-Maker-<版本>-win-x64.exe` 与 `-win-arm64.exe`，不包含 .NET runtime、开发 CLI、PDB、构建来源 JSON、`config.env` 或个人 profile；许可证与第三方声明内嵌在 GUI「关于」窗口。构建产物留在被 Git 忽略的 `build` 目录。手动上传前先准备三平台产物及其 SHA-256。重打包时保留原 release log 并更新 SHA-256。
 
 ## 验收
 
