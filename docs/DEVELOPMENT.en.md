@@ -78,12 +78,26 @@ releases.
    platforms. A version bump affecting both Android and Windows requires
    Windows x64, Windows ARM64, and Android ARM64 to pass.
    [ci-build.yml](../.github/workflows/ci-build.yml)
-3. On the commit that passed CI, push a `v*` tag with
-   `git tag vX.Y.Z && git push origin vX.Y.Z` to trigger the release workflow.
-   For pre-release inspection, run it via `workflow_dispatch` with
-   `version = vX.Y.Z` and the default `draft = true`. If a draft already exists
-   for that version, the tag run refreshes its assets and notes. Publish the
-   draft manually after inspection. [release.yml](../.github/workflows/release.yml)
+3. Use `workflow_dispatch` on `main` after CI passes. This is the recommended
+   release trigger.
+
+   ```powershell
+   gh workflow run release.yml --ref main -f version=v1.3.1 -f draft=false
+   ```
+
+   You can also run **Release** from the GitHub Actions UI. The `draft` input
+   defaults to `true` so you can inspect the release before publishing it
+   manually. Set `draft=false` to publish directly.
+
+   After all three platform assets are built and validated and APK signing
+   passes, `publish-release` runs
+   `gh release create "$RELEASE_VERSION" --target "$GITHUB_SHA"`. For direct
+   publication, GitHub creates the tag as part of publishing the release, so a
+   failed build leaves no dangling tag. [release.yml](../.github/workflows/release.yml)
+
+   As an alternative, push a `v*` tag from the commit that passed CI with
+   `git tag vX.Y.Z && git push origin vX.Y.Z`. If a draft already exists for that
+   version, the tag run refreshes its assets and notes.
 
 #### Dependency verification
 

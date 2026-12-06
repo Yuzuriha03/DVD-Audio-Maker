@@ -8,7 +8,17 @@ Windows 标准发布资产为两个单文件 EXE：`DVD-Audio-Maker-<版本>-win
 
 1. 更新 `apps/android/pubspec.yaml` 中的版本（如 `1.3.1+5`）。这是 Android 与 Windows 开发构建读取的唯一版本来源。同步 `rust/crates/dvda-desktop/ui/app.slint` 中的 `version` 属性默认预览值（如 `v1.3.1`），并在 `UPDATELOG.md` 顶部标题下新增 `## vX.Y.Z (YYYY-MM-DD)` 段落，包含 `中文`、`English`、`日本語` 三节，保留历史段落。
 2. 推送到 `main`，确认受影响的平台（`win-x64`、`win-arm64`、`android-arm64`）均通过 **CI Build & Check**。版本更新同时涉及 Android 和 Windows 时，三平台均须通过。 [ci-build.yml](../.github/workflows/ci-build.yml)
-3. 为通过 CI 的提交推送 `v*` 版本标签，运行 `git tag vX.Y.Z && git push origin vX.Y.Z`，触发 `Release` 正式发版。首次发布该版本时，工作流会创建公开的 GitHub Release。发版前也可在 Actions 手动运行 `workflow_dispatch`，输入 `version = vX.Y.Z` 并保留默认的 `draft = true`，生成草稿 Release 供验收。若同版本草稿已存在，标签触发的运行会更新草稿的资产与说明，验收后需在 GitHub Releases 中手动发布。 [release.yml](../.github/workflows/release.yml)
+3. 推荐对通过 CI 的 `main` 提交使用 **`workflow_dispatch`（由工作流自动创建标签）** 触发 `Release`。
+
+   ```powershell
+   gh workflow run release.yml --ref main -f version=v1.3.1 -f draft=false
+   ```
+
+   也可在 GitHub Actions 页面选择 `Release` 工作流并在 `main` 上手动运行。`draft` 默认为 `true`，用于生成草稿 Release 供发版前验收。设置 `draft=false` 会直接公开发布。
+
+   三个平台的发布资产全部通过构建、校验和签名流程后，`publish-release` 才会执行 `gh release create "$RELEASE_VERSION" --target "$GITHUB_SHA"`。Git 标签在发布时与 Release 一并原子创建，构建失败不会留下悬空标签。
+
+   也支持推送 `v*` 标签触发发布。可用 `git tag vX.Y.Z && git push origin vX.Y.Z` 创建并推送标签。若标签已在本地创建，直接运行 `git push origin vX.Y.Z` 即可。首次发布该版本时，工作流会创建公开的 GitHub Release。若同版本草稿已存在，标签触发的运行会更新草稿的资产与说明，验收后需在 GitHub Releases 中手动发布。 [release.yml](../.github/workflows/release.yml)
 
 ### Release 工作流的自动构建、校验与发布
 

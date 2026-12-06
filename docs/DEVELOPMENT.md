@@ -43,7 +43,17 @@ Windows GUI 使用 Slint 1.19、WGPU/D3D 和系统原生文件对话框，不再
 
 1. 更新 `apps/android/pubspec.yaml` 中的版本（如 `1.3.1+5`）。这是 Android 与 Windows 开发构建读取的唯一版本来源。同步 `rust/crates/dvda-desktop/ui/app.slint` 中的 `version` 属性默认预览值（如 `v1.3.1`），并在 `UPDATELOG.md` 顶部标题下新增 `## vX.Y.Z (YYYY-MM-DD)` 段落，包含 `中文`、`English`、`日本語` 三节，保留历史段落。
 2. 推送到 `main`，确认 `.github/workflows/ci-build.yml` 中受影响的平台（`win-x64`、`win-arm64`、`android-arm64`）均通过 **CI Build & Check**。版本更新同时涉及 Android 和 Windows 时，三平台均须通过。 [ci-build.yml](../.github/workflows/ci-build.yml)
-3. 在通过 CI 的提交上运行 `git tag vX.Y.Z && git push origin vX.Y.Z`，由 `.github/workflows/release.yml` 自动构建、签名并发布三平台产物。发版前也可手动运行 `workflow_dispatch`，输入 `version = vX.Y.Z` 并保留默认的 `draft = true`，生成草稿 Release 供验收。若同版本草稿已存在，标签触发的运行会更新草稿的资产与说明，验收后需在 GitHub Releases 中手动发布。 [release.yml](../.github/workflows/release.yml)
+3. **推荐使用 `workflow_dispatch`（由工作流自动创建标签）**。在 `main` 通过 CI 后运行：
+
+   ```powershell
+   gh workflow run release.yml --ref main -f version=v1.3.1 -f draft=false
+   ```
+
+   也可在 GitHub Actions 页面手动运行 `Release`，选择 `main` 并填写版本号。`draft` 默认为 `true`，生成草稿 Release 供试运行验收；设置 `draft=false` 则直接发布正式 Release。
+
+   三个平台的产物全部完成构建、校验和签名后，`publish-release` 才会以 `--target "$GITHUB_SHA"` 指定本次运行的提交，创建 Git 标签和 Release。这样即使构建中途失败，也不会留下对应的发布标签。 [release.yml](../.github/workflows/release.yml)
+
+   **备用触发方式**：也支持在通过 CI 的提交上推送 `v*` 标签（`git tag vX.Y.Z && git push origin vX.Y.Z`）。若同版本草稿已存在，标签触发的运行会更新草稿的资产与说明，验收后需在 GitHub Releases 中手动发布。
 
 #### CI/CD 构建与校验
 
