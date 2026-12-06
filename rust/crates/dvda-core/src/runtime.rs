@@ -223,7 +223,7 @@ for ($i = 0; $i -lt 30; $i++) {
         for path in ancestors.into_iter().rev() {
             // A bare Windows drive or UNC prefix is not a directory.
             if path.as_os_str().is_empty()
-                || matches!(path.components().last(), Some(Component::Prefix(_)))
+                || matches!(path.components().next_back(), Some(Component::Prefix(_)))
             {
                 continue;
             }
