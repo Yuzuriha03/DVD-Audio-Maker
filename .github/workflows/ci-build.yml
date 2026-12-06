@@ -52,6 +52,9 @@ permissions:
 
 env:
   DEPS_TAG: ${{ inputs.deps_tag || 'prebuilt-deps' }}
+  FFMPEG_WIN_X64_SHA256: '2c3e3773df32cba27be02bdd8316cbee606e94ad01163de4fc15c1eb25740696'
+  FFMPEG_WIN_ARM64_SHA256: '3806473a16179bd65b1b1a9ebd434ec09e6a9a2ac830783f6dd52aca4705c4ea'
+  FFMPEG_ANDROID_ARM64_SHA256: 'fb5bf5d7c5367f5f382484e4647016fa61e827270edf0bf1f118f25710108cf3'
   CARGO_TERM_COLOR: always
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
@@ -171,6 +174,9 @@ jobs:
             --pattern "ffmpeg-win-x64-static.zip" `
             --dir "$env:RUNNER_TEMP"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Get-FileHash -LiteralPath "$env:RUNNER_TEMP\ffmpeg-win-x64-static.zip" -Algorithm SHA256).Hash.ToLowerInvariant() -ne $env:FFMPEG_WIN_X64_SHA256) {
+            throw "ffmpeg-win-x64-static.zip SHA-256 mismatch"
+          }
           Expand-Archive `
             -Path "$env:RUNNER_TEMP\ffmpeg-win-x64-static.zip" `
             -DestinationPath $prefix `
@@ -291,6 +297,9 @@ jobs:
             --pattern "ffmpeg-win-arm64-static.zip" `
             --dir "$env:RUNNER_TEMP"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Get-FileHash -LiteralPath "$env:RUNNER_TEMP\ffmpeg-win-arm64-static.zip" -Algorithm SHA256).Hash.ToLowerInvariant() -ne $env:FFMPEG_WIN_ARM64_SHA256) {
+            throw "ffmpeg-win-arm64-static.zip SHA-256 mismatch"
+          }
           Expand-Archive `
             -Path "$env:RUNNER_TEMP\ffmpeg-win-arm64-static.zip" `
             -DestinationPath $prefix `
@@ -376,6 +385,7 @@ jobs:
             --repo "$GH_REPO" \
             --pattern "ffmpeg-android-arm64-static.tar.gz" \
             --dir "$RUNNER_TEMP"
+          echo "${FFMPEG_ANDROID_ARM64_SHA256}  ${RUNNER_TEMP}/ffmpeg-android-arm64-static.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/ffmpeg-android-arm64-static.tar.gz" -C deps/android-aarch64
 
       - name: Configure Android NDK environment

@@ -146,6 +146,11 @@ fn push_log(text: &str) {
     }
 }
 
+fn task_log() -> String {
+    LOG.lock()
+        .map_or_else(|_| String::new(), |log| log.join("\n"))
+}
+
 fn set_text(text: &str) {
     if let Ok(mut slot) = TEXT.lock() {
         // Keep the complete structured event: truncating it produced invalid
@@ -251,7 +256,46 @@ fn outcome_with_log(
     message: &str,
     diagnostics: &serde_json::Value,
     log: &str,
-    delivery_directory: Option<&std::path::Path>,
+    delivery_directory: Option<&Path>,
+) -> String {
+    serialize_outcome(
+        ok,
+        cancelled,
+        message,
+        diagnostics,
+        log,
+        delivery_directory,
+        (0, PROGRESS_TOTAL),
+    )
+}
+
+fn task_outcome_with_log(
+    ok: bool,
+    cancelled: bool,
+    message: &str,
+    diagnostics: &serde_json::Value,
+    log: &str,
+    delivery_directory: Option<&Path>,
+) -> String {
+    serialize_outcome(
+        ok,
+        cancelled,
+        message,
+        diagnostics,
+        log,
+        delivery_directory,
+        (DONE.load(Ordering::Relaxed), TOTAL.load(Ordering::Relaxed)),
+    )
+}
+
+fn serialize_outcome(
+    ok: bool,
+    cancelled: bool,
+    message: &str,
+    diagnostics: &serde_json::Value,
+    log: &str,
+    delivery_directory: Option<&Path>,
+    (progress_done, progress_total): (u64, u64),
 ) -> String {
     serde_json::json!({
         "Ok": ok,
@@ -259,8 +303,8 @@ fn outcome_with_log(
         "Message": message,
         "Diagnostics": diagnostics,
         "Log": log,
-        "ProgressDone": DONE.load(Ordering::Relaxed),
-        "ProgressTotal": TOTAL.load(Ordering::Relaxed),
+        "ProgressDone": progress_done,
+        "ProgressTotal": progress_total,
         // Present only while the platform still has to export the product;
         // Flutter exports exactly this task-local folder before finishing.
         "FinalDirectory": delivery_directory.map(|path| path.to_string_lossy().into_owned()),
@@ -452,10 +496,11 @@ impl Drop for TemporaryProfile {
 #[frb]
 pub fn run_profile(profile_json: String, action: String) -> String {
     let is_build = match action.as_str() {
+        "status" => return run_readonly_status(&profile_json),
         "build" | "build_continue" | "build_restart" => true,
-        "status" | "discard" | "finish_delivery" => false,
+        "discard" | "finish_delivery" => false,
         _ => {
-            return outcome_with_log(
+            return task_outcome_with_log(
                 false,
                 false,
                 &format!("Unknown profile action: {action}"),
@@ -466,7 +511,7 @@ pub fn run_profile(profile_json: String, action: String) -> String {
         }
     };
     let Some(_run) = ProfileRun::admit(is_build) else {
-        return outcome_with_log(
+        return task_outcome_with_log(
             false,
             false,
             "Another profile action is already running",
@@ -478,21 +523,29 @@ pub fn run_profile(profile_json: String, action: String) -> String {
     run_admitted_profile(profile_json, &action, is_build)
 }
 
-fn execute_admitted_action(
-    profile_path: &Path,
-    action: &str,
-    delivery_directory: &mut Option<PathBuf>,
-    source: &mut Option<(PathBuf, PathBuf)>,
-    cancelled: &mut bool,
-) -> Result<(bool, String, serde_json::Value), String> {
-    let options = AppOptions::load(Some(profile_path))?;
-    // Android packages its menu font under app-private `files/runtime`;
-    // `with_android_menu_runtime` already supplied the shared property.
+fn run_readonly_status(profile_json: &str) -> String {
+    let result = TemporaryProfile::create(profile_json).and_then(|profile| {
+        AppOptions::load(Some(&profile.0)).map(|options| options.has_unfinished_task())
+    });
+    match result {
+        Ok(unfinished) => {
+            let value = serde_json::json!({"Ok": true, "Unfinished": unfinished});
+            outcome_with_log(
+                true,
+                false,
+                &value.to_string(),
+                &serde_json::Value::Null,
+                "",
+                None,
+            )
+        }
+        Err(error) => outcome_with_log(false, false, &error, &serde_json::Value::Null, "", None),
+    }
+}
+
+fn log_admitted_paths(options: &AppOptions) -> Option<(PathBuf, PathBuf)> {
     let source_display = options.text("SourceDirectoryDisplay");
     let source_actual = options.path("SourceDirectory");
-    if !source_display.is_empty() && !source_actual.as_os_str().is_empty() {
-        *source = Some((source_actual, PathBuf::from(source_display)));
-    }
     // The user's product lives in the SAF-selected folder. The task profile
     // carries that user-visible location only for logs; the shared build
     // sequence publishes into its task-owned transport folder internally.
@@ -502,26 +555,30 @@ fn execute_admitted_action(
     } else {
         final_display
     };
-    let source_display = options.text("SourceDirectoryDisplay");
-    let source_display = if source_display.is_empty() {
-        options.path("SourceDirectory").display().to_string()
-    } else {
-        source_display
-    };
     push_log(&format!(
         "[bridge] build={} src={} final={}",
         options.path("BuildDirectory").display(),
-        source_display,
+        if source_display.is_empty() {
+            source_actual.display().to_string()
+        } else {
+            source_display.clone()
+        },
         final_display
     ));
+    (!source_display.is_empty() && !source_actual.as_os_str().is_empty())
+        .then(|| (source_actual, PathBuf::from(source_display)))
+}
+
+fn execute_admitted_action(
+    profile_path: &Path,
+    action: &str,
+    delivery_directory: &mut Option<PathBuf>,
+    source: &mut Option<(PathBuf, PathBuf)>,
+    cancelled: &mut bool,
+) -> Result<(bool, String, serde_json::Value), String> {
+    let options = AppOptions::load(Some(profile_path))?;
+    *source = log_admitted_paths(&options);
     match action {
-        "status" => {
-            let value = serde_json::json!({
-                "Ok": true,
-                "Unfinished": options.has_unfinished_task(),
-            });
-            Ok((true, value.to_string(), serde_json::Value::Null))
-        }
         "discard" => {
             // The GUI discards progress before binding a task workspace, so
             // the bridge removes the unfinished task directory directly.
@@ -566,7 +623,7 @@ fn execute_admitted_action(
             let options = match action {
                 "build_continue" => options.recover_task(false)?,
                 "build_restart" => options.recover_task(true)?,
-                _ => options.clone(),
+                _ => options,
             };
             let mut forward = Forward::stage(0, PROGRESS_TOTAL).with_source_display(&options);
             let outcome = gui::run_command(&options, &mut forward);
@@ -610,20 +667,28 @@ fn run_admitted_profile(profile_json: String, action: &str, is_build: bool) -> S
     if is_build && cancellation_requested() {
         let message = "Build cancelled before startup";
         push_log(message);
-        let tail = LOG
-            .lock()
-            .map_or_else(|_| String::new(), |log| log.join("\n"));
-        return outcome_with_log(false, true, message, &serde_json::Value::Null, &tail, None);
+        return task_outcome_with_log(
+            false,
+            true,
+            message,
+            &serde_json::Value::Null,
+            &task_log(),
+            None,
+        );
     }
     let profile_json = with_android_menu_runtime(profile_json);
     let profile = match TemporaryProfile::create(&profile_json) {
         Ok(path) => path,
         Err(error) => {
             push_log(&format!("[bridge] {error}"));
-            let tail = LOG
-                .lock()
-                .map_or_else(|_| String::new(), |log| log.join("\n"));
-            return outcome_with_log(false, false, &error, &serde_json::Value::Null, &tail, None);
+            return task_outcome_with_log(
+                false,
+                false,
+                &error,
+                &serde_json::Value::Null,
+                &task_log(),
+                None,
+            );
         }
     };
     let started = std::time::Instant::now();
@@ -644,42 +709,15 @@ fn run_admitted_profile(profile_json: String, action: &str, is_build: bool) -> S
         "[bridge] {action} finished in {:.1} s",
         elapsed.as_secs_f64()
     ));
-    let tail = LOG
-        .lock()
-        .map_or_else(|_| String::new(), |log| log.join("\n"));
-    let result = result.map(|(ok, mut message, mut diagnostics)| {
-        if let Some((actual, display)) = &source {
-            message = dvda_core::gui::display_product_message(actual, Some(display), &message);
-            map_display_paths(&mut diagnostics, actual, display);
-        }
-        (ok, message, diagnostics)
-    });
-    match result {
-        Ok((ok, message, diagnostics)) => outcome_with_log(
-            ok,
-            cancelled,
-            &message,
-            &diagnostics,
-            &tail,
-            delivery_directory.as_deref(),
-        ),
-        Err(error) => {
-            let error = match &source {
-                Some((actual, display)) => {
-                    dvda_core::gui::display_product_message(actual, Some(display), &error)
-                }
-                None => error,
-            };
-            outcome_with_log(
-                false,
-                cancelled,
-                &error,
-                &serde_json::Value::Null,
-                &tail,
-                None,
-            )
-        }
+    let (ok, mut message, mut diagnostics, delivery) = match result {
+        Ok((ok, message, diagnostics)) => (ok, message, diagnostics, delivery_directory.as_deref()),
+        Err(error) => (false, error, serde_json::Value::Null, None),
+    };
+    if let Some((actual, display)) = &source {
+        message = dvda_core::gui::display_product_message(actual, Some(display), &message);
+        map_display_paths(&mut diagnostics, actual, display);
     }
+    task_outcome_with_log(ok, cancelled, &message, &diagnostics, &task_log(), delivery)
 }
 
 #[frb(sync)]
@@ -902,6 +940,15 @@ mod tests {
     }
 
     #[test]
+    fn profile_validate_reports_invalid_json() {
+        let _guard = API_TEST_LOCK.lock().unwrap();
+        let issues = profile_validate("{not json".into(), false);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].key, "profile");
+        assert_eq!(issues[0].code, "invalid_json");
+    }
+
+    #[test]
     fn progress_snapshot_skips_unchanged_log_and_advances_revision() {
         let _guard = API_TEST_LOCK.lock().unwrap();
         clear_log();
@@ -924,7 +971,7 @@ mod tests {
         assert!(updated.log.contains("third line"));
 
         // Starting a new profile run clears the ring and still advances the revision monotonically.
-        let _ = run_profile("not-a-profile".into(), "status".into());
+        let _ = run_profile("not-a-profile".into(), "discard".into());
         let reset = progress_snapshot(updated.log_revision);
         assert!(reset.log_revision > updated.log_revision);
         assert!(!reset.log.contains("third line"));
@@ -1023,8 +1070,8 @@ mod tests {
     #[test]
     fn bridge_state_resets_before_the_previous_error_can_flash() {
         let _guard = API_TEST_LOCK.lock().unwrap();
-        // First run fails before the pipeline starts and leaves an error log.
-        let first = run_profile("not-a-profile".into(), "status".into());
+        // An invalid profile leaves an error in the task log.
+        let first = run_profile("not-a-profile".into(), "discard".into());
         let (first_value, first_log) = outcome_log(&first);
         assert_eq!(first_value["Ok"], false);
         assert!(!first_log.trim().is_empty(), "{first}");
@@ -1049,10 +1096,10 @@ mod tests {
             }
         })
         .to_string();
-        let second = run_profile(profile.clone(), "status".into());
+        let second = run_profile(profile, "discard".into());
         let (second_value, second_log) = outcome_log(&second);
         assert_eq!(second_value["Ok"], true, "{second}");
-        assert!(second_log.contains("[bridge] action=status"), "{second}");
+        assert!(second_log.contains("[bridge] action=discard"), "{second}");
         assert!(
             !second_log.contains("not-a-profile"),
             "stale log leaked: {second}"
@@ -1065,6 +1112,147 @@ mod tests {
             snapshot.text
         );
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn status_reads_unfinished_task_without_changing_active_build_state() {
+        let _guard = API_TEST_LOCK.lock().unwrap();
+        let _build = ProfileRun::admit(true).unwrap();
+        let root = std::env::temp_dir().join(format!(
+            "dvda-android-status-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let build = root.join("build");
+        let task = build.join("unfinished-task");
+        fs::create_dir_all(&task).unwrap();
+        fs::write(task.join(".owner"), b"dvda-task-v1").unwrap();
+        let profile = serde_json::json!({
+            "Version": 1,
+            "Language": "en",
+            "Values": {"DVDA_BUILD_DIR": build},
+        })
+        .to_string();
+        push_log("[bridge] active build log");
+        set_text("active build progress");
+        DONE.store(37, Ordering::Relaxed);
+        TOTAL.store(97, Ordering::Relaxed);
+        let state = TASK_STATE.load(Ordering::Relaxed);
+        let before = progress_snapshot(0);
+
+        let payload = std::thread::spawn(move || run_profile(profile, "status".into()))
+            .join()
+            .unwrap();
+        let (value, log) = outcome_log(&payload);
+        assert_eq!(value["Ok"], true, "{payload}");
+        assert_eq!(log, "");
+        assert_eq!(value["ProgressDone"], 0);
+        assert_eq!(value["ProgressTotal"], PROGRESS_TOTAL);
+        let status: serde_json::Value =
+            serde_json::from_str(value["Message"].as_str().unwrap()).unwrap();
+        assert_eq!(status["Unfinished"], true);
+        assert!(fs::read_dir(build.join(".bridge"))
+            .unwrap()
+            .next()
+            .is_none());
+
+        let failed = run_profile("not-a-profile".into(), "status".into());
+        let (value, log) = outcome_log(&failed);
+        assert_eq!(value["Ok"], false, "{failed}");
+        assert_eq!(log, "");
+        let after = progress_snapshot(0);
+        assert_eq!(after.log, before.log);
+        assert_eq!(after.log_revision, before.log_revision);
+        assert_eq!(after.text, before.text);
+        assert_eq!(after.done, before.done);
+        assert_eq!(after.total, before.total);
+        assert_eq!(TASK_STATE.load(Ordering::Relaxed), state);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn readonly_status_runs_while_task_is_active_without_clearing_state() {
+        const SENTINEL: &str = "[bridge] active task sentinel";
+        const PROGRESS_DONE: u64 = 37;
+
+        let _guard = API_TEST_LOCK.lock().unwrap();
+        let _active = ProfileRun::admit(true).unwrap();
+        let root = std::env::temp_dir().join(format!(
+            "dvda-android-empty-status-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let build = root.join("build");
+        let profile_json = serde_json::json!({
+            "Version": 1,
+            "Language": "en",
+            "Values": {"DVDA_BUILD_DIR": build},
+        })
+        .to_string();
+
+        let previous_root = PRIVATE_ROOT
+            .lock()
+            .unwrap()
+            .replace(root.canonicalize().unwrap());
+        let previous_log = std::mem::take(&mut *LOG.lock().unwrap());
+        push_log(SENTINEL);
+        let previous_done = DONE.swap(PROGRESS_DONE, Ordering::Relaxed);
+
+        let payload = run_profile(profile_json, "status".into());
+
+        let done = DONE.swap(previous_done, Ordering::Relaxed);
+        let log = std::mem::replace(&mut *LOG.lock().unwrap(), previous_log);
+        *PRIVATE_ROOT.lock().unwrap() = previous_root;
+        fs::remove_dir_all(root).unwrap();
+
+        let (value, _) = outcome_log(&payload);
+        assert_eq!(value["Ok"], true, "{payload}");
+        let status: serde_json::Value =
+            serde_json::from_str(value["Message"].as_str().unwrap()).unwrap();
+        assert_eq!(status["Ok"], true);
+        assert_eq!(status["Unfinished"], false);
+        assert!(log.iter().any(|line| line == SENTINEL));
+        assert_eq!(done, PROGRESS_DONE);
+    }
+
+    #[test]
+    fn mutating_actions_are_rejected_while_task_is_active() {
+        let _guard = API_TEST_LOCK.lock().unwrap();
+        let _active = ProfileRun::admit(true).unwrap();
+        for action in [
+            "discard",
+            "build",
+            "build_continue",
+            "build_restart",
+            "finish_delivery",
+        ] {
+            let payload = run_profile("not-a-profile".into(), action.into());
+            let (value, _) = outcome_log(&payload);
+            assert_eq!(value["Ok"], false, "{payload}");
+            assert_eq!(
+                value["Message"],
+                "Another profile action is already running"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_profile_action_is_rejected() {
+        let _guard = API_TEST_LOCK.lock().unwrap();
+        let payload = run_profile("{}".into(), "bogus_action".into());
+        let (value, _) = outcome_log(&payload);
+        assert_eq!(value["Ok"], false, "{payload}");
+        assert!(value["Message"]
+            .as_str()
+            .unwrap()
+            .contains("Unknown profile action"));
     }
 
     #[test]
@@ -1257,6 +1445,28 @@ mod tests {
     fn bridge_profile_rejects_a_missing_build_directory() {
         let error = bridge_directory("{\"Values\":{}}").unwrap_err();
         assert!(error.contains("DVDA_BUILD_DIR"));
+    }
+
+    #[test]
+    fn bridge_profiles_are_anchored_to_the_installed_private_root() {
+        let _guard = API_TEST_LOCK.lock().unwrap();
+        let root = std::env::temp_dir().join(format!("dvda-private-root-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let private_root = fs::canonicalize(&root).unwrap();
+        let previous_root = PRIVATE_ROOT.lock().unwrap().replace(private_root.clone());
+        let resolve = |build: &Path| {
+            let profile = serde_json::json!({"Values": {"DVDA_BUILD_DIR": build}});
+            bridge_directory(&profile.to_string())
+        };
+        let inside = resolve(&root.join("build"));
+        let outside = resolve(&root.with_extension("outside").join("build"));
+        *PRIVATE_ROOT.lock().unwrap() = previous_root;
+        fs::remove_dir(root).unwrap();
+
+        assert_eq!(inside.unwrap(), private_root.join("build").join(".bridge"));
+        assert!(outside
+            .unwrap_err()
+            .contains("inside the app-private directory"));
     }
 
     #[test]

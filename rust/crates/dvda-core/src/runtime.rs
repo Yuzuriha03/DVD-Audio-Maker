@@ -63,6 +63,7 @@ mod windows {
     };
 
     static DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
+    static LOCKED_FILES: OnceLock<Vec<fs::File>> = OnceLock::new();
     pub use dvda_native::compression::ARCHIVE_MAGIC;
     const MAX_FILE: usize = 128 * 1024 * 1024;
     const REPARSE_POINT: u32 = 0x400;
@@ -86,7 +87,16 @@ function Remove-CleanupItem($item) {
     }
 }
 
-Wait-Process -Id ([int]$env:DVDA_CLEANUP_PID) -ErrorAction SilentlyContinue
+try {
+    $parentProcess = Get-Process -Id ([int]$env:DVDA_CLEANUP_PID) -ErrorAction Stop
+    # Hold the handle so the identity check and wait use the same process.
+    $null = $parentProcess.Handle
+    if ($parentProcess.StartTime.ToFileTimeUtc() -eq [int64]$env:DVDA_CLEANUP_START_TIME) {
+        $parentProcess.WaitForExit()
+    }
+} catch {
+    # The parent can exit before its handle is opened.
+}
 $expectedParent = [IO.Path]::GetFullPath($env:DVDA_CLEANUP_ROOT)
 for ($i = 0; $i -lt 30; $i++) {
     try {
@@ -285,6 +295,10 @@ for ($i = 0; $i -lt 30; $i++) {
     /// The header conversion requires exactly four bytes; the checked `8..12`
     /// slice enforces that invariant before conversion.
     pub fn extract(archive: &[u8], cache: &Path) -> Result<PathBuf, String> {
+        extract_locked(archive, cache).map(|(root, _locked)| root)
+    }
+
+    fn extract_locked(archive: &[u8], cache: &Path) -> Result<(PathBuf, Vec<fs::File>), String> {
         if archive.get(..8) != Some(ARCHIVE_MAGIC.as_slice()) {
             return Err("Invalid runtime archive header".into());
         }
@@ -333,11 +347,15 @@ for ($i = 0; $i -lt 30; $i++) {
             }
         };
         let root = safe_target(&cache, Path::new(&digest))?;
-        extract_entries(entries, payload, &root)?;
-        Ok(root)
+        let locked_files = extract_entries(entries, payload, &root)?;
+        Ok((root, locked_files))
     }
 
-    fn extract_entries(entries: Vec<Entry>, payload: &[u8], root: &Path) -> Result<(), String> {
+    fn extract_entries(
+        entries: Vec<Entry>,
+        payload: &[u8],
+        root: &Path,
+    ) -> Result<Vec<fs::File>, String> {
         let mut names = HashSet::new();
         let paths = entries
             .iter()
@@ -353,6 +371,7 @@ for ($i = 0; $i -lt 30; $i++) {
         safe_target(root, Path::new(""))?;
         let canonical_root = fs::canonicalize(root).map_err(|e| e.to_string())?;
         let mut targets = HashSet::new();
+        let mut locked_files = Vec::with_capacity(entries.len());
         for (entry, path) in entries.into_iter().zip(paths) {
             let target = safe_target(root, &path)?;
             let parent = target.parent().ok_or("Runtime target has no parent")?;
@@ -379,44 +398,68 @@ for ($i = 0; $i -lt 30; $i++) {
             let compressed = payload
                 .get(entry.offset..end)
                 .ok_or("Truncated runtime payload")?;
-            let intact = existing
-                .as_ref()
-                .is_some_and(|m| m.len() == entry.size as u64)
-                && fs::File::open(&target)
-                    .and_then(hash::reader_digest)
-                    .is_ok_and(|hash| hash == entry.sha256);
-            if !intact {
-                let data = dvda_native::compression::decompress(compressed, entry.size)
-                    .map_err(|e| e.to_string())?;
-                if hash::hex_digest(&data) != entry.sha256 {
-                    return Err(format!("Runtime checksum mismatch: {}", entry.path));
-                }
-                if let Some(metadata) = &existing {
-                    set_readonly(&target, metadata.permissions(), false)
-                        .map_err(|e| e.to_string())?;
-                }
-                if let Err(error) = state::write_bytes(&target, &data) {
-                    if let Some(metadata) = &existing {
-                        let _ = fs::set_permissions(&target, metadata.permissions());
-                    }
-                    return Err(format!(
-                        "Cannot write runtime file {}: {}",
-                        target.display(),
-                        error.message
-                    ));
-                }
-                if existing.is_none()
-                    && !targets.insert(canonical_inside(&target, &canonical_root)?)
-                {
-                    return Err("Invalid runtime target".into());
-                }
+            let file = extract_entry(&entry, compressed, &target, existing.as_ref())?;
+            if existing.is_none() && !targets.insert(canonical_inside(&target, &canonical_root)?) {
+                return Err("Invalid runtime target".into());
             }
-            let metadata = fs::symlink_metadata(&target).map_err(|e| e.to_string())?;
-            check_reparse_point(&metadata)?;
-            set_readonly(&target, metadata.permissions(), true).map_err(|e| e.to_string())?;
+            locked_files.push(file);
         }
         safe_target(root, Path::new(""))?;
-        verify_tree(root, &mut names)
+        verify_tree(root, &mut names)?;
+        Ok(locked_files)
+    }
+
+    fn extract_entry(
+        entry: &Entry,
+        compressed: &[u8],
+        target: &Path,
+        existing: Option<&fs::Metadata>,
+    ) -> Result<fs::File, String> {
+        if existing.is_none() || open_locked_entry(target, entry)?.is_none() {
+            let data = dvda_native::compression::decompress(compressed, entry.size)
+                .map_err(|e| e.to_string())?;
+            if hash::hex_digest(&data) != entry.sha256 {
+                return Err(format!("Runtime checksum mismatch: {}", entry.path));
+            }
+            if let Some(metadata) = existing {
+                set_readonly(target, metadata.permissions(), false).map_err(|e| e.to_string())?;
+            }
+            if let Err(error) = state::write_bytes(target, &data) {
+                if let Some(metadata) = existing {
+                    let _ = fs::set_permissions(target, metadata.permissions());
+                }
+                return Err(format!(
+                    "Cannot write runtime file {}: {}",
+                    target.display(),
+                    error.message
+                ));
+            }
+        }
+        let metadata = fs::symlink_metadata(target).map_err(|e| e.to_string())?;
+        check_reparse_point(&metadata)?;
+        set_readonly(target, metadata.permissions(), true).map_err(|e| e.to_string())?;
+        open_locked_entry(target, entry)?
+            .ok_or_else(|| format!("Runtime checksum mismatch: {}", entry.path))
+    }
+
+    fn open_locked_entry(target: &Path, entry: &Entry) -> Result<Option<fs::File>, String> {
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1) // FILE_SHARE_READ (deny write/delete while loaded)
+            .custom_flags(0x0020_0000) // FILE_FLAG_OPEN_REPARSE_POINT
+            .open(target)
+            .map_err(|e| format!("Cannot lock runtime file {}: {e}", target.display()))?;
+        let metadata = file.metadata().map_err(|e| e.to_string())?;
+        check_reparse_point(&metadata)?;
+        if !metadata.is_file() {
+            return Err("Invalid runtime target".into());
+        }
+        if metadata.len() != entry.size as u64
+            || hash::reader_digest(&file).map_err(|e| e.to_string())? != entry.sha256
+        {
+            return Ok(None);
+        }
+        Ok(Some(file))
     }
 
     fn set_readonly(
@@ -444,6 +487,7 @@ for ($i = 0; $i -lt 30; $i++) {
         }
         // Keep the verified runtime directory registered for the process lifetime.
         // Search only this directory and System32, not the current directory or PATH.
+        // SAFETY: the flags are valid and the UTF-16 path is NUL-terminated and live.
         unsafe {
             if SetDefaultDllDirectories(0x400 | 0x800) == 0 {
                 return Err(format!(
@@ -461,12 +505,59 @@ for ($i = 0; $i -lt 30; $i++) {
         Ok(())
     }
 
+    fn current_process_start_time() -> Result<u64, String> {
+        use std::ffi::c_void;
+
+        #[derive(Default)]
+        #[repr(C)]
+        struct FileTime {
+            low: u32,
+            high: u32,
+        }
+
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentProcess() -> *mut c_void;
+            fn GetProcessTimes(
+                process: *mut c_void,
+                creation: *mut FileTime,
+                exit: *mut FileTime,
+                kernel: *mut FileTime,
+                user: *mut FileTime,
+            ) -> i32;
+        }
+
+        let mut creation = FileTime::default();
+        let mut exit = FileTime::default();
+        let mut kernel = FileTime::default();
+        let mut user = FileTime::default();
+        // SAFETY: the current-process pseudo-handle is valid and each output is
+        // a separate, writable FILETIME with the C layout.
+        if unsafe {
+            GetProcessTimes(
+                GetCurrentProcess(),
+                &raw mut creation,
+                &raw mut exit,
+                &raw mut kernel,
+                &raw mut user,
+            )
+        } == 0
+        {
+            return Err(format!(
+                "Cannot get runtime process creation time: {}",
+                io::Error::last_os_error()
+            ));
+        }
+        Ok((u64::from(creation.high) << 32) | u64::from(creation.low))
+    }
+
     /// Initialize embedded components.
     ///
     /// # Errors
     /// Returns an error if workspace creation or archive extraction fails,
-    /// `SystemRoot` is unavailable, the cleanup process cannot start, DLL search
-    /// configuration fails, or a nonempty runtime has already been initialized.
+    /// the process creation time or `SystemRoot` is unavailable, the cleanup process
+    /// cannot start, DLL search configuration fails, or a nonempty runtime has
+    /// already been initialized.
     /// An empty archive is a no-op.
     ///
     /// # Safety
@@ -475,9 +566,12 @@ for ($i = 0; $i -lt 30; $i++) {
         if archive.is_empty() {
             return Ok(());
         }
+        if LOCKED_FILES.get().is_some() {
+            return Err("Runtime already initialized".into());
+        }
         let workspace = crate::workspace::Workspace::create(Path::new(""), false)?;
         let cache = workspace.path().join("runtime");
-        let root = extract(archive, &cache)?;
+        let (root, locked) = extract_locked(archive, &cache)?;
         // Loaded Windows DLLs cannot be removed before the owning process exits.
         // The helper owns only this uniquely allocated directory, never a shared cache.
         let workspace_parent = workspace
@@ -492,12 +586,19 @@ for ($i = 0; $i -lt 30; $i++) {
             .args(["-NoProfile", "-NonInteractive", "-Command", CLEANUP_SCRIPT])
             .env("DVDA_CLEANUP_DIR", workspace.path())
             .env("DVDA_CLEANUP_PID", std::process::id().to_string())
+            .env(
+                "DVDA_CLEANUP_START_TIME",
+                current_process_start_time()?.to_string(),
+            )
             .env("DVDA_CLEANUP_ROOT", workspace_parent)
             .creation_flags(0x0800_0000)
             .spawn()
             .map_err(|e| format!("Cannot start runtime cleanup: {e}"))?;
         // Keep the exclusive lease until process teardown; the helper then removes it.
         std::mem::forget(workspace);
+        LOCKED_FILES
+            .set(locked)
+            .map_err(|_| "Runtime already initialized".to_owned())?;
         configure_library_search(&root)?;
         // SAFETY: this startup-only call precedes all threads and native library loading.
         unsafe {

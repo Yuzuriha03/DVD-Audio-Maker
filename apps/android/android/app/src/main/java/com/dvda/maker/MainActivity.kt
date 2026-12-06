@@ -30,6 +30,7 @@ import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
+import java.io.OutputStream
 import java.net.URLConnection
 import java.security.DigestOutputStream
 import java.security.MessageDigest
@@ -1248,6 +1249,18 @@ class MainActivity : FlutterActivity() {
         return candidate
     }
 
+    private fun copyWithinByteLimit(input: InputStream, output: OutputStream, maxBytes: Int): Boolean {
+        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+        var remaining = maxBytes
+        while (true) {
+            val size = input.read(buffer, 0, minOf(buffer.size, remaining + 1))
+            if (size == -1) return true
+            if (size > remaining) return false
+            output.write(buffer, 0, size)
+            remaining -= size
+        }
+    }
+
     private fun importFont(uri: Uri): String? {
         val fallbackName = runCatching {
             uri.lastPathSegment?.let { Uri.decode(it) }
@@ -1261,8 +1274,10 @@ class MainActivity : FlutterActivity() {
         val temporary = File(directory, "${target.name}.part")
         val copied = runCatching {
             contentResolver.openInputStream(uri)?.use { input ->
-                temporary.outputStream().use { output -> input.copyTo(output) }
-            } != null
+                temporary.outputStream().use { output ->
+                    copyWithinByteLimit(input, output, MAX_FONT_BYTES)
+                }
+            } == true
         }.getOrDefault(false)
         if (!copied || temporary.length() == 0L) {
             temporary.delete()
@@ -1303,10 +1318,16 @@ class MainActivity : FlutterActivity() {
                     result.success(null)
                     return
                 }
-                val text = runCatching {
-                    contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-                }.getOrNull()
-                result.success(text)
+                safExecutor.execute {
+                    val text = runCatching {
+                        contentResolver.openInputStream(uri)?.use { input ->
+                            val bytes = ByteArrayOutputStream()
+                            if (!copyWithinByteLimit(input, bytes, MAX_PROFILE_BYTES)) return@use null
+                            bytes.toString(Charsets.UTF_8.name())
+                        }
+                    }.getOrNull()
+                    runOnUiThread { result.success(text) }
+                }
             }
             REQUEST_SAVE_PROFILE, REQUEST_SAVE_TEXT -> {
                 val pending = pendingTextSaves.remove(requestCode) ?: return
@@ -1315,12 +1336,14 @@ class MainActivity : FlutterActivity() {
                     pending.result.success(false)
                     return
                 }
-                val saved = runCatching {
-                    contentResolver.openOutputStream(uri)?.use { stream ->
-                        stream.write(pending.content.toByteArray(Charsets.UTF_8))
-                    } != null
-                }.getOrDefault(false)
-                pending.result.success(saved)
+                safExecutor.execute {
+                    val saved = runCatching {
+                        contentResolver.openOutputStream(uri)?.use { stream ->
+                            stream.write(pending.content.toByteArray(Charsets.UTF_8))
+                        } != null
+                    }.getOrDefault(false)
+                    runOnUiThread { pending.result.success(saved) }
+                }
             }
             REQUEST_PICK_FONT -> {
                 val result = pickFontResult ?: return
@@ -1330,7 +1353,10 @@ class MainActivity : FlutterActivity() {
                     result.success(null)
                     return
                 }
-                result.success(importFont(uri))
+                safExecutor.execute {
+                    val imported = runCatching { importFont(uri) }.getOrNull()
+                    runOnUiThread { result.success(imported) }
+                }
             }
         }
     }
@@ -1627,6 +1653,7 @@ class MainActivity : FlutterActivity() {
         private const val REQUEST_UPDATE_LINK = 43
         private const val REQUEST_NOTIFICATIONS = 16
         private const val DEFAULT_PROFILE_NAME = "dvda-profile.json"
+        private const val MAX_PROFILE_BYTES = 2 * 1024 * 1024
         private const val DEFAULT_TEXT_NAME = "dvda-log.txt"
         private const val DEFAULT_TEXT_MIME = "text/plain"
         private const val EXTERNAL_STORAGE_AUTHORITY = "com.android.externalstorage.documents"
@@ -1637,6 +1664,7 @@ class MainActivity : FlutterActivity() {
         private const val REQUEST_PICK_FONT = 15
         private const val FONT_DIRECTORY = "fonts"
         private const val MAX_FONT_STEM = 64
+        private const val MAX_FONT_BYTES = 32 * 1024 * 1024
         private const val SAF_MIRROR_DIRECTORY = "saf-mirror"
         private const val LEGACY_LINK_DIRECTORY = "saf-links"
         private const val TREE_KEY_BYTES = 12

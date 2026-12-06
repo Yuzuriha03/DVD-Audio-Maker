@@ -31,6 +31,10 @@ permissions:
 
 env:
   DEPS_TAG: ${{ inputs.deps_tag || 'prebuilt-deps' }}
+  FFMPEG_WIN_X64_SHA256: '2c3e3773df32cba27be02bdd8316cbee606e94ad01163de4fc15c1eb25740696'
+  FFMPEG_WIN_ARM64_SHA256: '3806473a16179bd65b1b1a9ebd434ec09e6a9a2ac830783f6dd52aca4705c4ea'
+  FFMPEG_ANDROID_ARM64_SHA256: 'fb5bf5d7c5367f5f382484e4647016fa61e827270edf0bf1f118f25710108cf3'
+  MENU_ASSETS_SHA256: '40fb4f2d154664ba2e31aaee8eeedf2aebabff0deac055a4c1cfb9e8f292a690'
   FONT_SHA256: 'b0668861fa47b917873a1e670062f64c0ea5708b7f9db6941c4ed79fb6525131'
   CARGO_TERM_COLOR: always
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -140,6 +144,15 @@ jobs:
             --pattern "DvdaNotoCJK-Regular.ttc" `
             --dir "$env:RUNNER_TEMP\deps"
 
+          if ((Get-FileHash -LiteralPath "$env:RUNNER_TEMP\deps\ffmpeg-win-x64-static.zip" -Algorithm SHA256).Hash.ToLowerInvariant() -ne $env:FFMPEG_WIN_X64_SHA256) {
+            throw "ffmpeg-win-x64-static.zip SHA-256 mismatch"
+          }
+          if ((Get-FileHash -LiteralPath "$env:RUNNER_TEMP\deps\ffmpeg-win-arm64-static.zip" -Algorithm SHA256).Hash.ToLowerInvariant() -ne $env:FFMPEG_WIN_ARM64_SHA256) {
+            throw "ffmpeg-win-arm64-static.zip SHA-256 mismatch"
+          }
+          if ((Get-FileHash -LiteralPath "$env:RUNNER_TEMP\deps\menu-assets.zip" -Algorithm SHA256).Hash.ToLowerInvariant() -ne $env:MENU_ASSETS_SHA256) {
+            throw "menu-assets.zip SHA-256 mismatch"
+          }
           Expand-Archive -Path "$env:RUNNER_TEMP\deps\ffmpeg-win-x64-static.zip" -DestinationPath build\msvc-native\ffmpeg-static\install -Force
           Expand-Archive -Path "$env:RUNNER_TEMP\deps\ffmpeg-win-arm64-static.zip" -DestinationPath build\msvc-native\ffmpeg-arm64\install -Force
           foreach ($prefix in 'build\msvc-native\ffmpeg-static\install', 'build\msvc-native\ffmpeg-arm64\install') {
@@ -281,6 +294,7 @@ jobs:
             --pattern "ffmpeg-android-arm64-static.tar.gz" \
             --pattern "DvdaNotoCJK-Regular.ttc" \
             --dir "$RUNNER_TEMP/deps"
+          echo "${FFMPEG_ANDROID_ARM64_SHA256}  ${RUNNER_TEMP}/deps/ffmpeg-android-arm64-static.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/deps/ffmpeg-android-arm64-static.tar.gz" -C deps/android-aarch64
           echo "${FONT_SHA256}  $RUNNER_TEMP/deps/DvdaNotoCJK-Regular.ttc" | sha256sum -c -
 
