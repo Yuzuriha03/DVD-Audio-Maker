@@ -39,7 +39,7 @@ struct ProfileRun {
 impl ProfileRun {
     fn admit(is_build: bool) -> Option<Self> {
         TASK_STATE
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |state| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |state| {
                 (state & TASK_ACTIVE == 0).then_some(state | TASK_ACTIVE)
             })
             .ok()?;
@@ -478,6 +478,122 @@ pub fn run_profile(profile_json: String, action: String) -> String {
     run_admitted_profile(profile_json, &action, is_build)
 }
 
+fn execute_admitted_action(
+    profile_path: &Path,
+    action: &str,
+    delivery_directory: &mut Option<PathBuf>,
+    source: &mut Option<(PathBuf, PathBuf)>,
+    cancelled: &mut bool,
+) -> Result<(bool, String, serde_json::Value), String> {
+    let options = AppOptions::load(Some(profile_path))?;
+    // Android packages its menu font under app-private `files/runtime`;
+    // `with_android_menu_runtime` already supplied the shared property.
+    let source_display = options.text("SourceDirectoryDisplay");
+    let source_actual = options.path("SourceDirectory");
+    if !source_display.is_empty() && !source_actual.as_os_str().is_empty() {
+        *source = Some((source_actual, PathBuf::from(source_display)));
+    }
+    // The user's product lives in the SAF-selected folder. The task profile
+    // carries that user-visible location only for logs; the shared build
+    // sequence publishes into its task-owned transport folder internally.
+    let final_display = options.text("FinalDirectoryDisplay");
+    let final_display = if final_display.is_empty() {
+        options.path("FinalDirectory").display().to_string()
+    } else {
+        final_display
+    };
+    let source_display = options.text("SourceDirectoryDisplay");
+    let source_display = if source_display.is_empty() {
+        options.path("SourceDirectory").display().to_string()
+    } else {
+        source_display
+    };
+    push_log(&format!(
+        "[bridge] build={} src={} final={}",
+        options.path("BuildDirectory").display(),
+        source_display,
+        final_display
+    ));
+    match action {
+        "status" => {
+            let value = serde_json::json!({
+                "Ok": true,
+                "Unfinished": options.has_unfinished_task(),
+            });
+            Ok((true, value.to_string(), serde_json::Value::Null))
+        }
+        "discard" => {
+            // The GUI discards progress before binding a task workspace, so
+            // the bridge removes the unfinished task directory directly.
+            let discarded = options.discard_progress()?;
+            Ok((
+                true,
+                serde_json::json!({"Ok": true, "Discarded": discarded}).to_string(),
+                serde_json::Value::Null,
+            ))
+        }
+        "finish_delivery" => {
+            // Called only after the SAF adapter exported the task-local
+            // product successfully. The shared tail adopts the unfinished
+            // task and runs the same finish lifecycle as Windows, so the
+            // exported transport copy is removed by the workspace drop
+            // instead of any Android-specific cleanup pass.
+            let outcome = gui::finish_after_delivery(&options, true);
+            // Only a successful shared finish may show 100%; a failed finish
+            // keeps the pending-delivery value and the workspace for retry.
+            DONE.store(
+                if outcome.finished {
+                    PROGRESS_TOTAL
+                } else {
+                    DELIVERY_PENDING_PROGRESS
+                },
+                Ordering::Relaxed,
+            );
+            let message = if outcome.finished {
+                gui::status_text(&options.language, true).to_owned()
+            } else {
+                String::new()
+            };
+            Ok((outcome.succeeded, message, serde_json::Value::Null))
+        }
+        "build" | "build_continue" | "build_restart" => {
+            if cancellation_requested() {
+                *cancelled = true;
+                return Err("Build cancelled before startup".into());
+            }
+            // Recovery policy stays a GUI decision; the shared sequence owns
+            // the prepare -> build -> verify -> finish stages and percentages.
+            let options = match action {
+                "build_continue" => options.recover_task(false)?,
+                "build_restart" => options.recover_task(true)?,
+                _ => options.clone(),
+            };
+            let mut forward = Forward::stage(0, PROGRESS_TOTAL).with_source_display(&options);
+            let outcome = gui::run_command(&options, &mut forward);
+            *cancelled = outcome.cancelled;
+            if outcome.succeeded {
+                // Pending SAF delivery is not a finished task yet.
+                DONE.store(
+                    if outcome.pending_delivery {
+                        DELIVERY_PENDING_PROGRESS
+                    } else {
+                        PROGRESS_TOTAL
+                    },
+                    Ordering::Relaxed,
+                );
+            }
+            let diagnostics =
+                serde_json::to_value(&outcome.diagnostics).unwrap_or(serde_json::Value::Null);
+            let message = outcome.failure.unwrap_or_else(|| {
+                gui::status_text(&options.language, outcome.succeeded).to_owned()
+            });
+            *delivery_directory = outcome.delivery_directory;
+            Ok((outcome.succeeded, message, diagnostics))
+        }
+        _ => unreachable!("profile action was validated during admission"),
+    }
+}
+
 fn run_admitted_profile(profile_json: String, action: &str, is_build: bool) -> String {
     // Start from empty bridge state. Clearing after the profile is loaded let the
     // GUI poller read the previous run's errors for a moment, which showed a
@@ -514,115 +630,13 @@ fn run_admitted_profile(profile_json: String, action: &str, is_build: bool) -> S
     let mut delivery_directory: Option<PathBuf> = None;
     let mut source: Option<(PathBuf, PathBuf)> = None;
     let mut cancelled = false;
-    let result = (|| -> Result<(bool, String, serde_json::Value), String> {
-        let options = AppOptions::load(Some(&profile.0))?;
-        // Android packages its menu font under app-private `files/runtime`;
-        // `with_android_menu_runtime` already supplied the shared property.
-        let source_display = options.text("SourceDirectoryDisplay");
-        let source_actual = options.path("SourceDirectory");
-        if !source_display.is_empty() && !source_actual.as_os_str().is_empty() {
-            source = Some((source_actual, PathBuf::from(source_display)));
-        }
-        // The user's product lives in the SAF-selected folder. The task profile
-        // carries that user-visible location only for logs; the shared build
-        // sequence publishes into its task-owned transport folder internally.
-        let final_display = options.text("FinalDirectoryDisplay");
-        let final_display = if final_display.is_empty() {
-            options.path("FinalDirectory").display().to_string()
-        } else {
-            final_display
-        };
-        let source_display = options.text("SourceDirectoryDisplay");
-        let source_display = if source_display.is_empty() {
-            options.path("SourceDirectory").display().to_string()
-        } else {
-            source_display
-        };
-        push_log(&format!(
-            "[bridge] build={} src={} final={}",
-            options.path("BuildDirectory").display(),
-            source_display,
-            final_display
-        ));
-        match action {
-            "status" => {
-                let value = serde_json::json!({
-                    "Ok": true,
-                    "Unfinished": options.has_unfinished_task(),
-                });
-                Ok((true, value.to_string(), serde_json::Value::Null))
-            }
-            "discard" => {
-                // The GUI discards progress before binding a task workspace, so
-                // the bridge removes the unfinished task directory directly.
-                let discarded = options.discard_progress()?;
-                Ok((
-                    true,
-                    serde_json::json!({"Ok": true, "Discarded": discarded}).to_string(),
-                    serde_json::Value::Null,
-                ))
-            }
-            "finish_delivery" => {
-                // Called only after the SAF adapter exported the task-local
-                // product successfully. The shared tail adopts the unfinished
-                // task and runs the same finish lifecycle as Windows, so the
-                // exported transport copy is removed by the workspace drop
-                // instead of any Android-specific cleanup pass.
-                let outcome = gui::finish_after_delivery(&options, true);
-                // Only a successful shared finish may show 100%; a failed finish
-                // keeps the pending-delivery value and the workspace for retry.
-                DONE.store(
-                    if outcome.finished {
-                        PROGRESS_TOTAL
-                    } else {
-                        DELIVERY_PENDING_PROGRESS
-                    },
-                    Ordering::Relaxed,
-                );
-                let message = if outcome.finished {
-                    gui::status_text(&options.language, true).to_owned()
-                } else {
-                    String::new()
-                };
-                Ok((outcome.succeeded, message, serde_json::Value::Null))
-            }
-            "build" | "build_continue" | "build_restart" => {
-                if cancellation_requested() {
-                    cancelled = true;
-                    return Err("Build cancelled before startup".into());
-                }
-                // Recovery policy stays a GUI decision; the shared sequence owns
-                // the prepare -> build -> verify -> finish stages and percentages.
-                let options = match action {
-                    "build_continue" => options.recover_task(false)?,
-                    "build_restart" => options.recover_task(true)?,
-                    _ => options.clone(),
-                };
-                let mut forward = Forward::stage(0, PROGRESS_TOTAL).with_source_display(&options);
-                let outcome = gui::run_command(&options, &mut forward);
-                cancelled = outcome.cancelled;
-                if outcome.succeeded {
-                    // Pending SAF delivery is not a finished task yet.
-                    DONE.store(
-                        if outcome.pending_delivery {
-                            DELIVERY_PENDING_PROGRESS
-                        } else {
-                            PROGRESS_TOTAL
-                        },
-                        Ordering::Relaxed,
-                    );
-                }
-                let diagnostics =
-                    serde_json::to_value(&outcome.diagnostics).unwrap_or(serde_json::Value::Null);
-                let message = outcome.failure.unwrap_or_else(|| {
-                    gui::status_text(&options.language, outcome.succeeded).to_owned()
-                });
-                delivery_directory = outcome.delivery_directory;
-                Ok((outcome.succeeded, message, diagnostics))
-            }
-            _ => unreachable!("profile action was validated during admission"),
-        }
-    })();
+    let result = execute_admitted_action(
+        &profile.0,
+        action,
+        &mut delivery_directory,
+        &mut source,
+        &mut cancelled,
+    );
     let elapsed = started.elapsed();
     // Visible stage timing: the Windows client shows the same numbers in its log
     // and both platforms must be comparable when reporting speed.

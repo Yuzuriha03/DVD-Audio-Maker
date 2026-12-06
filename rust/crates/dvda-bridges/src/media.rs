@@ -362,7 +362,7 @@ unsafe fn run(
         } else {
             ptr::null()
         };
-        let result = (|| {
+        (|| {
             if let Some(reader) = wave_reader {
                 use dvda_audio::pcm::Encoding;
                 let spec = reader.format;
@@ -490,8 +490,7 @@ unsafe fn run(
                 5 => cover(request, format),
                 _ => Err(EINVAL),
             }
-        })();
-        result
+        })()
     }
 }
 #[unsafe(no_mangle)]

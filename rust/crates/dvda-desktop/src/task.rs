@@ -59,7 +59,7 @@ impl WorkerEventSender {
         // Bound logs while keeping space for terminal events in the same FIFO.
         if self
             .queued_logs
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
                 (count < LOG_QUEUE_CAPACITY).then_some(count + 1)
             })
             .is_ok()
