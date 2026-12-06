@@ -14,6 +14,8 @@ mod ordinal_case;
 unsafe extern "system" {
     fn MoveFileExW(source: *const u16, destination: *const u16, flags: u32) -> i32;
     fn CopyFileW(source: *const u16, destination: *const u16, fail_if_exists: i32) -> i32;
+    fn GetFileAttributesW(path: *const u16) -> u32;
+    fn SetFileAttributesW(path: *const u16, attributes: u32) -> i32;
 }
 
 #[cfg(windows)]
@@ -131,11 +133,16 @@ fn publish_cross_device_copy(source: &Path, destination: &Path, replace: bool) -
     });
     if result.is_err() {
         #[cfg(windows)]
-        if let Ok(metadata) = fs::metadata(&stage) {
-            let mut permissions = metadata.permissions();
-            if permissions.readonly() {
-                permissions.set_readonly(false);
-                let _ = fs::set_permissions(&stage, permissions);
+        if let Ok(path) = wide(stage.as_os_str()) {
+            const INVALID_FILE_ATTRIBUTES: u32 = u32::MAX;
+            const FILE_ATTRIBUTE_READONLY: u32 = 0x1;
+            // SAFETY: the NUL-terminated path remains valid for the synchronous call.
+            let attributes = unsafe { GetFileAttributesW(path.as_ptr()) };
+            if attributes != INVALID_FILE_ATTRIBUTES && attributes & FILE_ATTRIBUTE_READONLY != 0 {
+                // SAFETY: the NUL-terminated path remains valid for the synchronous call.
+                let _ = unsafe {
+                    SetFileAttributesW(path.as_ptr(), attributes & !FILE_ATTRIBUTE_READONLY)
+                };
             }
         }
         let _ = fs::remove_file(&stage);

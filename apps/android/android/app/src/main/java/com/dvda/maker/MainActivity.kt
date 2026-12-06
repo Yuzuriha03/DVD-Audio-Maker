@@ -765,8 +765,8 @@ class MainActivity : FlutterActivity() {
         sourcePath: String,
         treeUriText: String,
         cachePaths: List<String>,
+        cancellation: AtomicBoolean,
     ): Map<String, Any?> {
-        exportCancelled.set(false)
         val source = privateSource(sourcePath) ?: return exportFailure("SOURCE_MISSING", "")
         if (!source.isDirectory) return exportFailure("SOURCE_MISSING", "")
         val treeUri = contentUri(treeUriText) ?: return exportFailure("TREE_URI_INVALID", "")
@@ -815,20 +815,20 @@ class MainActivity : FlutterActivity() {
             }
             journal.save()
             for ((index, entry) in journal.entries.withIndex()) {
-                if (exportCancelled.get()) throw SafOperationCancelled()
+                if (cancellation.get()) throw SafOperationCancelled()
                 val temporaryName = exportTemporaryName(entry.name, token, index)
                 val temporary = createDocument(parent, mimeTypeFor(temporaryName), temporaryName)
                     ?: throw ExportFailure("CREATE_TEMPORARY", entry.name)
                 entry.productId = DocumentsContract.getDocumentId(temporary)
                 journal.save()
-                copyExportTemporary(children[index], entry.name, temporary)
+                copyExportTemporary(children[index], entry.name, temporary, cancellation)
                 postIoProgress(
                     "exportProgress",
                     mapOf("done" to index + 1, "total" to children.size, "name" to entry.name),
                 )
             }
             for ((index, entry) in journal.entries.withIndex()) {
-                if (exportCancelled.get()) throw SafOperationCancelled()
+                if (cancellation.get()) throw SafOperationCancelled()
                 previous[index]?.let { old ->
                     entry.originalName = old.name
                     entry.backupId = DocumentsContract.getDocumentId(old.uri)
@@ -873,17 +873,21 @@ class MainActivity : FlutterActivity() {
         if (failure is ExportFailure) exportFailure(failure.code, failure.file)
         else exportFailure("ROLLBACK_FAILED", "")
 
-    private inline fun readExportChunks(input: InputStream, consume: (ByteArray, Int) -> Unit) {
+    private inline fun readExportChunks(
+        input: InputStream,
+        cancellation: AtomicBoolean,
+        consume: (ByteArray, Int) -> Unit,
+    ) {
         val buffer = ByteArray(COPY_BUFFER_BYTES)
         while (true) {
-            if (exportCancelled.get()) throw SafOperationCancelled()
+            if (cancellation.get()) throw SafOperationCancelled()
             val size = input.read(buffer)
             if (size < 0) return
             consume(buffer, size)
         }
     }
 
-    private fun copyExportTemporary(source: File, name: String, temporary: Uri) {
+    private fun copyExportTemporary(source: File, name: String, temporary: Uri, cancellation: AtomicBoolean) {
         val expectedSize = source.length()
         val digest = MessageDigest.getInstance("SHA-256")
         var written = 0L
@@ -892,7 +896,7 @@ class MainActivity : FlutterActivity() {
             ?: throw ExportFailure("OPEN_TEMPORARY", name)
         DigestOutputStream(BufferedOutputStream(stream), digest).use { output ->
             BufferedInputStream(source.inputStream()).use { input ->
-                readExportChunks(input) { buffer, size ->
+                readExportChunks(input, cancellation) { buffer, size ->
                     output.write(buffer, 0, size)
                     written += size
                 }
@@ -903,7 +907,7 @@ class MainActivity : FlutterActivity() {
         if (reportedSize != null && reportedSize != expectedSize) {
             throw ExportFailure("SIZE_MISMATCH", name)
         }
-        val stored = documentDigest(temporary)
+        val stored = documentDigest(temporary, cancellation)
         if (stored == null || !stored.contentEquals(digest.digest())) {
             throw ExportFailure("HASH_MISMATCH", name)
         }
@@ -1075,13 +1079,13 @@ class MainActivity : FlutterActivity() {
         }
     }.getOrNull()
 
-    private fun documentDigest(uri: Uri): ByteArray? {
+    private fun documentDigest(uri: Uri, cancellation: AtomicBoolean): ByteArray? {
         val digest = MessageDigest.getInstance("SHA-256")
         val input = runCatching { contentResolver.openInputStream(uri) }.getOrNull()
             ?: return null
         try {
             BufferedInputStream(input).use { stream ->
-                readExportChunks(stream) { buffer, size -> digest.update(buffer, 0, size) }
+                readExportChunks(stream, cancellation) { buffer, size -> digest.update(buffer, 0, size) }
             }
         } catch (failure: SafOperationCancelled) {
             throw failure
