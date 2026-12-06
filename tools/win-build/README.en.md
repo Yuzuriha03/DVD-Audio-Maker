@@ -15,7 +15,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\win-build\cargo-msvc.p
 
 `gui.cmd`, `gui-debug.cmd`, `cli.cmd` and `build.cmd` invoke the Rust workspace. Profiles are JSON files selected with `--profile`; `config.env`, `DVDA_CONFIG` and `--config` are unsupported.
 
-The complete author runs in Rust through a shared application/CLI entry. `build-image-author.py` delegates to `build-rust-author.py`; the retired C producer, sources and frozen binaries have been removed. Historical golden-fixture source hashes are retained. AOB, table, menu/still and ISO acceptance records are kept in the local source working copy.
+The complete author runs in Rust through a shared application/CLI entry; the retired C producer, sources and frozen binaries have been removed. Historical golden-fixture source hashes are retained. AOB, table, menu/still and ISO acceptance records are kept in the local source working copy.
 
 ## Native inputs
 

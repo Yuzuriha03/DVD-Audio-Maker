@@ -134,15 +134,5 @@ docs/*
 !docs/LICENSING.ja.md
 !docs/DEVELOPMENT.md
 !docs/DEVELOPMENT.en.md
-!docs/RUST-AUTHOR-MIGRATION.md
-!docs/RUST-MENU-SESSION-MIGRATION.md
-!docs/C17-FORMATS.md
-!docs/RUST-CLEANUP.md
 !docs/ONEFILE-PUBLISH.md
-!docs/dvda-android-port-notes.md
-!docs/dvda-parity-audit.md
 !docs/dvda-android-codebase.md
-!docs/BENCHMARKS.md
-!docs/PERFORMANCE_VERIFICATION.md
-!docs/IMAGE-MIGRATION-CLOSEOUT.md
-!docs/MLP-PARITY.md

@@ -172,8 +172,7 @@ comparison is no longer a migration or release gate, now or for future releases.
 Historical explicit-metadata comparisons still report byte-for-byte and raw
 SHA256 equality; default-metadata comparisons may use the documented
 `mlp-coded-v1-no-auxiliary-stamp` scheme after validating original header parity.
-This is coded-stream equality, not raw-file equality. See
-[MLP parity documentation](../../../docs/MLP-PARITY.md). The native-float results
+This is coded-stream equality, not raw-file equality. The native-float results
 below do not establish historical C equality.
 
 The encoder no longer saves, changes or restores x87/MXCSR control state. Callers
@@ -251,8 +250,7 @@ inputs, memory savings or physical-player compatibility.
 
 FFmpeg must be on PATH. The test does not certify physical DVD players or all
 mixed-rate layouts. Historical oracle test entrypoints have been removed; complete frozen C
-comparison is not a migration or release gate;
-see [MLP-PARITY](../../../docs/MLP-PARITY.md).
+comparison is not a migration or release gate.
 
 ## Building and using the encoder
 

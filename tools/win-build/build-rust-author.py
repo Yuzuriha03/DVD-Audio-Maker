@@ -37,7 +37,7 @@ def rust_sources(repo):
                 result[path.relative_to(repo).as_posix()] = sha(path)
     for path in [repo/'rust/Cargo.toml', repo/'rust/Cargo.lock', repo/'rust/.cargo/config.toml',
                  repo/'.cargo/config.toml', repo/'rust/rust-toolchain.toml', Path(__file__),
-                 Path(__file__).with_name('build-image-author.py'), Path(__file__).with_name('msvc_env.py')]:
+                 Path(__file__).with_name('msvc_env.py')]:
         result[path.relative_to(repo).as_posix()] = sha(path)
     return result
 

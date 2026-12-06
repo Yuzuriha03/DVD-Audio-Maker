@@ -109,15 +109,11 @@ Windows host 无法链接 `dl`。
 
 ## 当前状态与验证边界
 
-- 历史：早期 JNI/proot 阶段曾在 aarch64 Android 环境验证过 dvda-core 完整流程
-  （prepare → MLP/LPCM 编码 → 规划 → author → staging 发布 → 自动验证），
-  见 `docs/dvda-android-port-notes.md`；该文是历史实测，数字与结论不作现行基准。
 - 当前 Flutter/FRB 入口只产出编译结果与 `release-build.json`；构建成功只代表
   编译通过，不等于 ARM64 真机运行通过。
 - 当前只发布 ARM64；x86/x86_64 未构建。正式发布签名与真机安装回归以实际构建
   结果为准。
-- 旧 JNI/Compose/手打包流程（`build-apk.sh`、手写 CMake 工具链）已不再存在；
-  历史演进仅保留在 port notes 中。
+- 旧 JNI/Compose/手打包流程（`build-apk.sh`、手写 CMake 工具链）已不再存在。
 
 ## 许可
 

@@ -169,8 +169,6 @@ prepare → 编码 → author → verify 链路需要单独在设备上执行。
 
 ## 验证范围
 
-- 历史记录：早期 JNI/proot 阶段曾在 aarch64 Android 环境跑通完整链路，见
-  `docs/dvda-android-port-notes.md`（该文是历史实测记录，不代表当前 Flutter+FRB 构建）。
 - 当前 Flutter+FRB 入口产出的是编译结果与 `release-build.json`；构建成功只代表
   编译通过，不等于 ARM64 真机运行通过，也不代表业务链路已验证。
 - 当前只发布/支持 ARM64；发布签名、安装包体积与真机 UI 回归以实际构建结果为准。

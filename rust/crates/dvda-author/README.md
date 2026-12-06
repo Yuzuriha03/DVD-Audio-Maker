@@ -18,8 +18,7 @@ cargo test --manifest-path rust/Cargo.toml -p dvda-author --offline
 cargo clippy --manifest-path rust/Cargo.toml -p dvda-author --all-targets --offline -- -D warnings
 ```
 
-The production builder is `tools/win-build/build-rust-author.py`.
-`build-image-author.py` is a compatibility entry that delegates to it. The retired
+The production builder is `tools/win-build/build-rust-author.py`. The retired
 C producer and its sources have been removed; frozen test data retains source
 hashes and the historical Git revision. Python and pycdlib are development
 acceptance tools only.

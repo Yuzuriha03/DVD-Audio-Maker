@@ -27,9 +27,9 @@ Windows GUI 使用 Slint 1.19、WGPU/D3D 和系统原生文件对话框，不再
 
 默认生产 MLP 编码入口使用静态链接的 `dvda-mlp`，旧 C 编码器及冻结 DLL 已清理。独立开发 ABI 适配器可由 Rust 构建到 `build/mlp-encoder`；历史 C 对照与 `external-oracle` 验收入口已移除。格式解析、MLP CRC/奇偶校验、PCM 比较和 AOB 成品校验由 `dvda-native` 中的 Rust 实现完成，不依赖格式或成品校验 DLL。
 
-完整制盘现由 `dvda-author` 提供：AOB、ATSI/SAMG/AMG/ASVS、菜单/静图编排及 ISO9660/UDF writer 都是 Rust 实现，GUI/CLI 经 `dvda-core::author_runtime` 进程内调用。项目旧 C author 源码、构建入口和产物已清理；保留的第三方图像、视频库经 Rust bridge 调用。接口、构建与独立制盘验收见 [Rust author 迁移记录](RUST-AUTHOR-MIGRATION.md)。
+完整制盘现由 `dvda-author` 提供：AOB、ATSI/SAMG/AMG/ASVS、菜单/静图编排及 ISO9660/UDF writer 都是 Rust 实现，GUI/CLI 经 `dvda-core::author_runtime` 进程内调用。项目旧 C author 源码、构建入口和产物已清理；保留的第三方图像、视频库经 Rust bridge 调用。
 
-自有菜单会话、SPU、导航和资源管理现由进程内 `dvda-menu` Rust 实现；不再构建菜单 vendor 或 C 跳转桥。保留的第三方库为图像/视频依赖，另有构建期 ABI 探针；历史阶段见 [菜单会话迁移记录](RUST-MENU-SESSION-MIGRATION.md)。
+自有菜单会话、SPU、导航和资源管理现由进程内 `dvda-menu` Rust 实现；不再构建菜单 vendor 或 C 跳转桥。保留的第三方库为图像/视频依赖，另有构建期 ABI 探针。
 
 ## VS Code
 
@@ -104,7 +104,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/win-build/test-rust-wo
 
 工作流默认 `-Mode Functional`：通过 `cargo-msvc.ps1` 构建当前源码的 `dvda-author-dev`，从 Cargo JSON 获取真实产物路径，将 EXE 与运行库 DLL 装配到独占的 `build/rust-workflow/author-*`，结束后清理。不再读取生产目录遗留的 author EXE。媒体/图像 runtime 和菜单素材必须提前准备，默认分别为 `build/rust-author-production` 及其 `data`；脚本不重建第三方依赖。
 
-使用 `-Mode Benchmarks` 单独以 Release 编译、按完整测试名执行七项手动基准，不运行功能测试。缺少可选条件会逐项输出 `NOT RUN`，不计为通过。固定输入的三轮基线 JSON、输入/输出哈希及测量边界见 [P0 性能基线报告](BENCHMARKS.md)：
+使用 `-Mode Benchmarks` 单独以 Release 编译、按完整测试名执行七项手动基准，不运行功能测试。缺少可选条件会逐项输出 `NOT RUN`，不计为通过：
 
 - 跨卷：`-OtherVolume` 或 `DVDA_TEST_OTHER_VOLUME`，必须可写且与临时目录不同卷；显式传入无效目录时报错。
 - 浮点无损矩阵：PATH 中需有 `ffmpeg`，该项属于功能测试而非性能基准。
@@ -135,7 +135,7 @@ cargo test --manifest-path rust\Cargo.toml --target x86_64-pc-windows-msvc --off
 cargo test --manifest-path rust\Cargo.toml --target x86_64-pc-windows-msvc --offline -p dvda-core --lib mlp_workflow -- --include-ignored --skip real_cached --skip another_volume
 ```
 
-Rust 测试覆盖完整扫描、CRC 边界、对齐输出和 PCM 比较。历史外部 DLL 差分入口已移除；格式回归只使用当前 Rust 实现和保留的 golden 数据，详见[格式处理说明](C17-FORMATS.md)。
+Rust 测试覆盖完整扫描、CRC 边界、对齐输出和 PCM 比较。历史外部 DLL 差分入口已移除；格式回归只使用当前 Rust 实现和保留的 golden 数据。
 
 设置 `DVDA_TEST_AUTHOR` 为项目构建的 author EXE，执行 `cargo test --manifest-path rust\Cargo.toml --target x86_64-pc-windows-msvc --offline -p dvda-native --test authored_lpcm` 可运行完整 LPCM 制盘矩阵；不要设置 `DVDA_TEST_AUTHOR_QUICK`，以覆盖 gapless/分 title、短音轨、奇数采样、音频/头部损坏与截断拒绝。
 菜单集成测试的 `DVDA_TEST_MENU_DATA` 指向包含 `menu` 的素材目录。`DVDA_MENU_NATIVE_DIR` 仅表示运行资源目录，不是静态 vendor archive；媒体/图像目录与字体配置指向已装配 runtime，不再要求旧 `menu-bin`。历史集成测试结果不代表硬件播放认证。

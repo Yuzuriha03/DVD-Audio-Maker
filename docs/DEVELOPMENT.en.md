@@ -44,13 +44,11 @@ The complete author now lives in `dvda-author`: AOB, ATSI/SAMG/AMG/ASVS,
 menu/still orchestration and ISO9660/UDF writing use Rust. GUI and CLI call
 `dvda-core::author_runtime` in-process. The retired C author sources, build
 entry and binaries have been removed; retained third-party image, video and menu libraries are
-called through Rust bridges. See [the Rust author migration record](RUST-AUTHOR-MIGRATION.md)
-for interfaces, build inputs and independent disc acceptance.
+called through Rust bridges.
 
 Menu sessions, SPU, navigation and resource management now run in-process in
 Rust `dvda-menu`; no menu vendor or C jump bridge is built. Third-party image/video
-libraries and build-only ABI probes remain. Historical stages are described in the
-[menu session migration record](RUST-MENU-SESSION-MIGRATION.md).
+libraries and build-only ABI probes remain.
 
 ## VS Code
 
@@ -251,7 +249,7 @@ cargo test --manifest-path rust\Cargo.toml --target x86_64-pc-windows-msvc --off
 ```
 
 Rust tests cover full scans, CRC boundaries, alignment output and PCM comparison.
-External legacy-DLL differential entrypoints have been removed; current format regressions use Rust and retained golden data. See [format processing](C17-FORMATS.md).
+External legacy-DLL differential entrypoints have been removed; current format regressions use Rust and retained golden data.
 The read-only
 `real_cached_mlp_preflight_benchmark_is_read_only` test needs
 `DVDA_MLP_PREFLIGHT_MANIFEST`, `ROOT`, `OUTPUT`, `MEDIA`, `ENCODER` and `REPORT`

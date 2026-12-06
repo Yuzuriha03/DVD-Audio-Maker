@@ -36,13 +36,9 @@ component reduction. Native zlib is disabled and no longer linked; swscale remai
 required. Ordinary M4A/ALAC inputs remain supported, but MOV/M4A files with a
 compressed `cmov` atom are no longer supported. Rust PNG compression is unaffected.
 
-`tools\win-build\build-rust-bridges.ps1` defaults to `-Component direct`, emitting
-an rlib and provenance manifest, not adapter DLLs. A final executable build must
-resolve and audit its own PE dependency closure; the rlib manifest is not a
-runtime-package acceptance claim. `author` emits the static author bridge;
-The explicit media mode is a differential adapter. Image/shim modes and legacy image inputs are no longer supported. `FfmpegPrefix` may be absolute or relative
-to the invoking working directory; it is resolved before Cargo runs.
-All manifests keep `production_accepted=false`.
+`dvda-bridges` is compiled directly as an rlib by the workspace Cargo build
+using `DVDA_FFMPEG_PREFIX`. A final executable build must
+resolve and audit its own PE dependency closure. Image/shim modes and legacy image inputs are no longer supported.
 
 ## Verified evidence and remaining gates
 
