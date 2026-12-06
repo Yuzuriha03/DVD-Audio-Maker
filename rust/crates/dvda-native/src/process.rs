@@ -433,15 +433,54 @@ fn quote(argument: &str) -> String {
     output
 }
 fn executable(file: &str) -> io::Result<Vec<u16>> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetSystemDirectoryW(buffer: *mut u16, size: u32) -> u32;
+    }
+    const BUFFER_SIZE: u32 = 32768;
+
+    let path = Path::new(file);
+    if path.is_absolute() || file.contains(['\\', '/', ':']) {
+        return if path.extension().is_none() {
+            wide(OsStr::new(&format!("{file}.exe")))
+        } else {
+            wide(path.as_os_str())
+        };
+    }
+
     let file = wide(OsStr::new(file))?;
     let extension: Vec<u16> = ".exe\0".encode_utf16().collect();
-    let mut buffer = vec![0u16; 32768];
+    let mut buffer = vec![0u16; BUFFER_SIZE as usize];
+    let system_length = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), BUFFER_SIZE) };
+    if system_length == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if system_length >= BUFFER_SIZE {
+        return Err(io::Error::from_raw_os_error(206));
+    }
+    let mut search_path = Vec::new();
+    if let Some(path) = std::env::var_os("PATH") {
+        for directory in std::env::split_paths(&path).filter(|entry| entry.is_absolute()) {
+            let entry: Vec<_> = directory.as_os_str().encode_wide().collect();
+            // Keep each directory a single literal entry in the Win32 search list.
+            if [0, u16::from(b'"'), u16::from(b';')]
+                .iter()
+                .any(|unit| entry.contains(unit))
+            {
+                continue;
+            }
+            search_path.extend(entry);
+            search_path.push(u16::from(b';'));
+        }
+    }
+    search_path.extend_from_slice(&buffer[..=system_length as usize]);
+
     let length = unsafe {
         SearchPathW(
-            ptr::null(),
+            search_path.as_ptr(),
             file.as_ptr(),
             extension.as_ptr(),
-            u32::try_from(buffer.len()).map_err(io::Error::other)?,
+            BUFFER_SIZE,
             buffer.as_mut_ptr(),
             ptr::null_mut(),
         )

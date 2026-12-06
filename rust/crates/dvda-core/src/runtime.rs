@@ -51,6 +51,7 @@ mod windows {
     use crate::{hash, preparation::state};
     use serde::{Deserialize, Serialize};
     use std::{
+        collections::HashSet,
         fs, io,
         os::windows::{
             fs::{MetadataExt, OpenOptionsExt},
@@ -64,6 +65,45 @@ mod windows {
     static DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
     pub use dvda_native::compression::ARCHIVE_MAGIC;
     const MAX_FILE: usize = 128 * 1024 * 1024;
+    const REPARSE_POINT: u32 = 0x400;
+    const CLEANUP_SCRIPT: &str = r"
+function Remove-CleanupItem($item) {
+    $attributes = $item.Attributes
+    if (-not ($attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        if ($item.PSIsContainer) {
+            foreach ($child in Get-ChildItem -LiteralPath $item.FullName -Force -ErrorAction Stop) {
+                Remove-CleanupItem $child
+            }
+        }
+        if ($attributes -band [IO.FileAttributes]::ReadOnly) {
+            [IO.File]::SetAttributes($item.FullName, ($attributes -band (-bnot [IO.FileAttributes]::ReadOnly)))
+        }
+    }
+    if ($item.PSIsContainer) {
+        [IO.Directory]::Delete($item.FullName, $false)
+    } else {
+        [IO.File]::Delete($item.FullName)
+    }
+}
+
+Wait-Process -Id ([int]$env:DVDA_CLEANUP_PID) -ErrorAction SilentlyContinue
+$expectedParent = [IO.Path]::GetFullPath($env:DVDA_CLEANUP_ROOT)
+for ($i = 0; $i -lt 30; $i++) {
+    try {
+        $item = Get-Item -LiteralPath $env:DVDA_CLEANUP_DIR -Force -ErrorAction Stop
+        if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            -not [string]::Equals($item.Parent.FullName, $expectedParent, [StringComparison]::OrdinalIgnoreCase)) {
+            break
+        }
+        Remove-CleanupItem $item
+        break
+    } catch [System.Management.Automation.ItemNotFoundException] {
+        break
+    } catch {
+        Start-Sleep -Milliseconds 200
+    }
+}
+";
     #[derive(Serialize, Deserialize)]
     struct Entry {
         path: String,
@@ -76,18 +116,56 @@ mod windows {
     pub fn directory() -> Option<&'static Path> {
         DIRECTORY.get().map(PathBuf::as_path)
     }
-    fn relative(path: &str) -> Result<PathBuf, String> {
-        if path.is_empty() || path.contains(['\\', ':', '\0']) {
-            return Err("Invalid runtime path".into());
-        }
-        let parsed = PathBuf::from(path);
-        if !parsed
-            .components()
-            .all(|c| matches!(c, Component::Normal(_)))
+    fn relative(path: &str) -> Result<(PathBuf, String), String> {
+        if path.is_empty()
+            || path.contains(['\\', ':', '<', '>', '"', '|', '?', '*'])
+            || path.bytes().any(|byte| byte < 32)
         {
             return Err("Invalid runtime path".into());
         }
-        Ok(parsed)
+        let mut parsed = PathBuf::new();
+        let mut names = Vec::new();
+        for component in Path::new(path).components() {
+            let Component::Normal(part) = component else {
+                return Err("Invalid runtime path".into());
+            };
+            let part = part.to_str().ok_or("Invalid runtime path")?;
+            let lower = part.to_lowercase();
+            let device = lower
+                .split('.')
+                .next()
+                .unwrap_or_default()
+                .trim_end_matches(' ');
+            if part.ends_with(['.', ' '])
+                || matches!(device, "con" | "prn" | "aux" | "nul" | "conin$" | "conout$")
+                || (device.starts_with("com") || device.starts_with("lpt"))
+                    && matches!(
+                        device.get(3..),
+                        Some(
+                            "0" | "1"
+                                | "2"
+                                | "3"
+                                | "4"
+                                | "5"
+                                | "6"
+                                | "7"
+                                | "8"
+                                | "9"
+                                | "¹"
+                                | "²"
+                                | "³"
+                        )
+                    )
+            {
+                return Err("Invalid runtime path".into());
+            }
+            parsed.push(part);
+            names.push(lower);
+        }
+        if names.is_empty() {
+            return Err("Invalid runtime path".into());
+        }
+        Ok((parsed, names.join("/")))
     }
     /// # Errors
     /// Returns an error if directory traversal or file reads fail, a symlink is
@@ -139,17 +217,64 @@ mod windows {
     }
 
     fn safe_target(root: &Path, relative: &Path) -> Result<PathBuf, String> {
-        let mut target = root.to_owned();
         // Reject directory junctions and symlinks, including existing leaf files.
-        for part in relative.components() {
-            target.push(part.as_os_str());
-            if let Ok(metadata) = fs::symlink_metadata(&target)
-                && metadata.file_attributes() & 0x400 != 0
+        let target = root.join(relative);
+        let ancestors: Vec<_> = target.ancestors().collect();
+        for path in ancestors.into_iter().rev() {
+            // A bare Windows drive or UNC prefix is not a directory.
+            if path.as_os_str().is_empty()
+                || matches!(path.components().last(), Some(Component::Prefix(_)))
             {
-                return Err("Runtime contains a reparse point".into());
+                continue;
+            }
+            match fs::symlink_metadata(path) {
+                Ok(metadata) => check_reparse_point(&metadata)?,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+                Err(error) => return Err(error.to_string()),
             }
         }
         Ok(target)
+    }
+
+    fn check_reparse_point(metadata: &fs::Metadata) -> Result<(), String> {
+        if metadata.file_attributes() & REPARSE_POINT != 0 {
+            return Err("Runtime contains a reparse point".into());
+        }
+        Ok(())
+    }
+
+    fn canonical_inside(path: &Path, canonical_root: &Path) -> Result<PathBuf, String> {
+        let canonical = fs::canonicalize(path).map_err(|e| e.to_string())?;
+        if !canonical.starts_with(canonical_root) {
+            return Err("Runtime path escapes the cache directory".into());
+        }
+        Ok(canonical)
+    }
+
+    fn verify_tree(root: &Path, names: &mut HashSet<String>) -> Result<(), String> {
+        let mut directories = vec![root.to_owned()];
+        while let Some(directory) = directories.pop() {
+            for entry in fs::read_dir(directory).map_err(|e| e.to_string())? {
+                let entry = entry.map_err(|e| e.to_string())?;
+                let metadata = entry.metadata().map_err(|e| e.to_string())?;
+                check_reparse_point(&metadata)?;
+                let path = entry.path();
+                if metadata.is_dir() {
+                    directories.push(path);
+                } else {
+                    let path = path.strip_prefix(root).map_err(|e| e.to_string())?;
+                    let path = path.to_str().ok_or("Invalid runtime path")?;
+                    let (_, name) = relative(&path.replace('\\', "/"))?;
+                    if !metadata.is_file() || !names.remove(&name) {
+                        return Err(format!("Unexpected runtime file: {path}"));
+                    }
+                }
+            }
+        }
+        if !names.is_empty() {
+            return Err("Runtime cache is missing archive entries".into());
+        }
+        Ok(())
     }
     /// # Errors
     /// Returns an error for malformed headers, metadata, paths, duplicate entries,
@@ -179,8 +304,10 @@ mod windows {
         }
         let payload = &archive[12 + length..];
         let digest = hash::hex_digest(archive);
-        fs::create_dir_all(cache).map_err(|e| e.to_string())?;
-        let root = safe_target(cache, Path::new(&digest))?;
+        let cache = std::path::absolute(cache).map_err(|e| e.to_string())?;
+        safe_target(&cache, Path::new(""))?;
+        fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
+        safe_target(&cache, Path::new(""))?;
         let lock = cache.join(format!("{digest}.lock"));
         let started = Instant::now();
         let _lock = loop {
@@ -189,9 +316,13 @@ mod windows {
                 .truncate(false)
                 .write(true)
                 .share_mode(0)
+                .custom_flags(0x0020_0000) // FILE_FLAG_OPEN_REPARSE_POINT
                 .open(&lock)
             {
-                Ok(file) => break file,
+                Ok(file) => {
+                    check_reparse_point(&file.metadata().map_err(|e| e.to_string())?)?;
+                    break file;
+                }
                 Err(error)
                     if error.raw_os_error() == Some(32)
                         && started.elapsed() < Duration::from_secs(120) =>
@@ -201,14 +332,46 @@ mod windows {
                 Err(error) => return Err(format!("Cannot lock runtime cache: {error}")),
             }
         };
-        let mut names = std::collections::HashSet::new();
-        for entry in entries {
-            let path = relative(&entry.path)?;
-            if !names.insert(entry.path.to_lowercase()) || entry.size == 0 || entry.size > MAX_FILE
-            {
-                return Err("Invalid runtime archive entry".into());
-            }
-            let target = safe_target(&root, &path)?;
+        let root = safe_target(&cache, Path::new(&digest))?;
+        extract_entries(entries, payload, &root)?;
+        Ok(root)
+    }
+
+    fn extract_entries(entries: Vec<Entry>, payload: &[u8], root: &Path) -> Result<(), String> {
+        let mut names = HashSet::new();
+        let paths = entries
+            .iter()
+            .map(|entry| {
+                let (path, name) = relative(&entry.path)?;
+                if !names.insert(name) || entry.size == 0 || entry.size > MAX_FILE {
+                    return Err("Invalid runtime archive entry".to_owned());
+                }
+                Ok(path)
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        fs::create_dir_all(root).map_err(|e| e.to_string())?;
+        safe_target(root, Path::new(""))?;
+        let canonical_root = fs::canonicalize(root).map_err(|e| e.to_string())?;
+        let mut targets = HashSet::new();
+        for (entry, path) in entries.into_iter().zip(paths) {
+            let target = safe_target(root, &path)?;
+            let parent = target.parent().ok_or("Runtime target has no parent")?;
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            let target = safe_target(root, &path)?;
+            canonical_inside(parent, &canonical_root)?;
+            let existing = match fs::symlink_metadata(&target) {
+                Ok(metadata) => {
+                    check_reparse_point(&metadata)?;
+                    if !metadata.is_file()
+                        || !targets.insert(canonical_inside(&target, &canonical_root)?)
+                    {
+                        return Err("Invalid runtime target".into());
+                    }
+                    Some(metadata)
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error.to_string()),
+            };
             let end = entry
                 .offset
                 .checked_add(entry.length)
@@ -216,27 +379,56 @@ mod windows {
             let compressed = payload
                 .get(entry.offset..end)
                 .ok_or("Truncated runtime payload")?;
-            let intact = fs::metadata(&target).is_ok_and(|m| m.len() == entry.size as u64)
+            let intact = existing
+                .as_ref()
+                .is_some_and(|m| m.len() == entry.size as u64)
                 && fs::File::open(&target)
                     .and_then(hash::reader_digest)
                     .is_ok_and(|hash| hash == entry.sha256);
-            if intact {
-                continue;
+            if !intact {
+                let data = dvda_native::compression::decompress(compressed, entry.size)
+                    .map_err(|e| e.to_string())?;
+                if hash::hex_digest(&data) != entry.sha256 {
+                    return Err(format!("Runtime checksum mismatch: {}", entry.path));
+                }
+                if let Some(metadata) = &existing {
+                    set_readonly(&target, metadata.permissions(), false)
+                        .map_err(|e| e.to_string())?;
+                }
+                if let Err(error) = state::write_bytes(&target, &data) {
+                    if let Some(metadata) = &existing {
+                        let _ = fs::set_permissions(&target, metadata.permissions());
+                    }
+                    return Err(format!(
+                        "Cannot write runtime file {}: {}",
+                        target.display(),
+                        error.message
+                    ));
+                }
+                if existing.is_none()
+                    && !targets.insert(canonical_inside(&target, &canonical_root)?)
+                {
+                    return Err("Invalid runtime target".into());
+                }
             }
-            let data = dvda_native::compression::decompress(compressed, entry.size)
-                .map_err(|e| e.to_string())?;
-            if hash::hex_digest(&data) != entry.sha256 {
-                return Err(format!("Runtime checksum mismatch: {}", entry.path));
-            }
-            state::write_bytes(&target, &data).map_err(|e| {
-                format!(
-                    "Cannot write runtime file {}: {}",
-                    target.display(),
-                    e.message
-                )
-            })?;
+            let metadata = fs::symlink_metadata(&target).map_err(|e| e.to_string())?;
+            check_reparse_point(&metadata)?;
+            set_readonly(&target, metadata.permissions(), true).map_err(|e| e.to_string())?;
         }
-        Ok(root)
+        safe_target(root, Path::new(""))?;
+        verify_tree(root, &mut names)
+    }
+
+    fn set_readonly(
+        path: &Path,
+        mut permissions: fs::Permissions,
+        readonly: bool,
+    ) -> io::Result<()> {
+        if permissions.readonly() != readonly {
+            permissions.set_readonly(readonly);
+            fs::set_permissions(path, permissions)?;
+        }
+        Ok(())
     }
 
     fn configure_library_search(root: &Path) -> Result<(), String> {
@@ -288,18 +480,19 @@ mod windows {
         let root = extract(archive, &cache)?;
         // Loaded Windows DLLs cannot be removed before the owning process exits.
         // The helper owns only this uniquely allocated directory, never a shared cache.
-        let script = format!(
-            "Wait-Process -Id {} -ErrorAction SilentlyContinue; for ($i=0; $i -lt 30; $i++) {{ Remove-Item -LiteralPath '{}' -Recurse -Force -ErrorAction SilentlyContinue; if (-not (Test-Path -LiteralPath '{}')) {{ break }}; Start-Sleep -Milliseconds 200 }}",
-            std::process::id(),
-            workspace.path().to_string_lossy().replace('\'', "''"),
-            workspace.path().to_string_lossy().replace('\'', "''")
-        );
+        let workspace_parent = workspace
+            .path()
+            .parent()
+            .ok_or("Runtime workspace has no parent")?;
         let powershell = std::env::var_os("SystemRoot")
             .map(PathBuf::from)
             .ok_or("SystemRoot is unavailable; cannot locate Windows PowerShell")?
             .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
         std::process::Command::new(powershell)
-            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .args(["-NoProfile", "-NonInteractive", "-Command", CLEANUP_SCRIPT])
+            .env("DVDA_CLEANUP_DIR", workspace.path())
+            .env("DVDA_CLEANUP_PID", std::process::id().to_string())
+            .env("DVDA_CLEANUP_ROOT", workspace_parent)
             .creation_flags(0x0800_0000)
             .spawn()
             .map_err(|e| format!("Cannot start runtime cleanup: {e}"))?;
@@ -347,13 +540,18 @@ mod windows {
                     .unwrap(),
                 time
             );
-            fs::write(output.join("codec.dll"), vec![43; data.len()]).unwrap();
+            let codec = output.join("codec.dll");
+            let permissions = fs::metadata(&codec).unwrap().permissions();
+            assert!(permissions.readonly());
+            set_readonly(&codec, permissions, false).unwrap();
+            fs::write(&codec, vec![43; data.len()]).unwrap();
             fs::OpenOptions::new()
                 .write(true)
                 .open(output.join("codec.dll"))
                 .unwrap()
                 .set_modified(time)
                 .unwrap();
+            set_readonly(&codec, fs::metadata(&codec).unwrap().permissions(), true).unwrap();
             std::thread::scope(|scope| {
                 for _ in 0..3 {
                     scope.spawn(|| extract(&archive, &cache).unwrap());
@@ -369,6 +567,9 @@ mod windows {
                 "data\\evil",
             ] {
                 assert!(relative(path).is_err());
+            }
+            for path in [codec, output.join("data/config.xml")] {
+                set_readonly(&path, fs::metadata(&path).unwrap().permissions(), false).unwrap();
             }
             fs::remove_dir_all(root).unwrap();
         }

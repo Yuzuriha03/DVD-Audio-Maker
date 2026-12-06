@@ -1,9 +1,12 @@
-//! Windows file operations used by publication. Moves never replace unless requested.
-use std::io;
-#[cfg(not(windows))]
-use std::path::Path;
+//! File operations used by publication. Moves never replace unless requested.
 #[cfg(windows)]
-use std::{ffi::OsStr, os::windows::ffi::OsStrExt, path::Path};
+use std::{ffi::OsStr, os::windows::ffi::OsStrExt};
+use std::{
+    fs::{self, File, OpenOptions},
+    io,
+    path::Path,
+    sync::atomic::{AtomicU64, Ordering},
+};
 mod ordinal_case;
 
 #[cfg(windows)]
@@ -21,16 +24,6 @@ fn wide(value: &OsStr) -> io::Result<Vec<u16>> {
     }
     result.push(0);
     Ok(result)
-}
-
-/// Move a file with optional replacement and cross-volume support.
-///
-/// # Errors
-/// Rejects paths containing NUL and returns the Windows error when the move fails or replacement is disallowed.
-#[cfg(windows)]
-pub fn move_file(source: &Path, destination: &Path, replace: bool) -> io::Result<()> {
-    // COPY_ALLOWED retains File.Move's cross-volume behavior; no replacement by default.
-    move_with_flags(source, destination, 2 | u32::from(replace))
 }
 
 /// Replace a staged publication file on the same volume, with write-through on Windows.
@@ -76,22 +69,96 @@ pub fn copy_file(source: &Path, destination: &Path, replace: bool) -> io::Result
     }
 }
 
-#[cfg(not(windows))]
-/// Move a file, optionally replacing an existing destination.
+/// Move a file with optional replacement and cross-volume support.
 ///
 /// # Errors
-/// Returns the OS error when the move fails or replacement is disallowed.
+/// Returns the OS error when the move fails or replacement is disallowed. If
+/// source removal fails after publication, the destination remains in place.
 pub fn move_file(source: &Path, destination: &Path, replace: bool) -> io::Result<()> {
-    if !replace && destination.exists() {
-        return Err(io::Error::from(io::ErrorKind::AlreadyExists));
-    }
-    match std::fs::rename(source, destination) {
-        Ok(()) => Ok(()),
-        Err(_) => {
-            std::fs::copy(source, destination)?;
-            std::fs::remove_file(source)
+    #[cfg(windows)]
+    let result = move_with_flags(source, destination, u32::from(replace));
+    #[cfg(not(windows))]
+    let result = if replace {
+        fs::rename(source, destination)
+    } else {
+        match fs::hard_link(source, destination) {
+            Ok(()) => return fs::remove_file(source),
+            Err(error) => Err(error),
         }
+    };
+    match result {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
+            publish_cross_device_copy(source, destination, replace)?;
+            fs::remove_file(source)
+        }
+        Err(error) => Err(error),
     }
+}
+
+fn publish_cross_device_copy(source: &Path, destination: &Path, replace: bool) -> io::Result<()> {
+    static NEXT_STAGE: AtomicU64 = AtomicU64::new(0);
+    let (stage, file) = loop {
+        let sequence = NEXT_STAGE.fetch_add(1, Ordering::Relaxed);
+        let name = format!(".dvda-move-{}-{sequence}.tmp", std::process::id());
+        if destination
+            .file_name()
+            .is_some_and(|destination_name| destination_name.eq_ignore_ascii_case(&name))
+        {
+            continue;
+        }
+        let stage = destination.with_file_name(name);
+        match create_new(&stage) {
+            Ok(file) => break (stage, file),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    };
+    #[cfg(windows)]
+    let result = {
+        drop(file);
+        copy_file(source, &stage, true)
+            .and_then(|()| move_with_flags(&stage, destination, u32::from(replace)))
+    };
+    #[cfg(not(windows))]
+    let result = copy_into(source, file).and_then(|()| {
+        if replace {
+            fs::rename(&stage, destination)
+        } else {
+            fs::hard_link(&stage, destination)?;
+            fs::remove_file(&stage)
+        }
+    });
+    if result.is_err() {
+        #[cfg(windows)]
+        if let Ok(metadata) = fs::metadata(&stage) {
+            let mut permissions = metadata.permissions();
+            if permissions.readonly() {
+                permissions.set_readonly(false);
+                let _ = fs::set_permissions(&stage, permissions);
+            }
+        }
+        let _ = fs::remove_file(&stage);
+    }
+    result
+}
+
+fn create_new(path: &Path) -> io::Result<File> {
+    OpenOptions::new().write(true).create_new(true).open(path)
+}
+
+#[cfg(not(windows))]
+fn copy_into(source: &Path, mut destination: File) -> io::Result<()> {
+    let mut source = File::open(source)?;
+    let metadata = source.metadata()?;
+    if !metadata.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Copy source must be a regular file",
+        ));
+    }
+    io::copy(&mut source, &mut destination)?;
+    destination.set_permissions(metadata.permissions())
 }
 
 #[cfg(not(windows))]
@@ -100,10 +167,14 @@ pub fn move_file(source: &Path, destination: &Path, replace: bool) -> io::Result
 /// # Errors
 /// Returns the OS error when copying fails or replacement is disallowed.
 pub fn copy_file(source: &Path, destination: &Path, replace: bool) -> io::Result<()> {
-    if !replace && destination.exists() {
-        return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+    if replace {
+        return fs::copy(source, destination).map(|_| ());
     }
-    std::fs::copy(source, destination).map(|_| ())
+    let result = copy_into(source, create_new(destination)?);
+    if result.is_err() {
+        let _ = fs::remove_file(destination);
+    }
+    result
 }
 
 #[must_use]
