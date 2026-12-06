@@ -26,7 +26,13 @@ pub(crate) fn ui_text(lang: Lang, key: &str) -> Option<&'static str> {
     let labels: &Labels = match key {
         "light_theme" => &["浅色", "淺色", "Light", "ライト", "라이트"],
         "dark_theme" => &["深色", "深色", "Dark", "ダーク", "다크"],
-        "theme" => &["应用主题", "應用程式主題", "App theme", "アプリのテーマ", "앱 테마"],
+        "theme" => &[
+            "应用主题",
+            "應用程式主題",
+            "App theme",
+            "アプリのテーマ",
+            "앱 테마",
+        ],
         "theme_desc" => &[
             "选择界面的显示外观。",
             "選擇介面的顯示外觀。",
@@ -41,7 +47,13 @@ pub(crate) fn ui_text(lang: Lang, key: &str) -> Option<&'static str> {
             "画面、ログ、メッセージの表示言語です。",
             "화면, 로그 및 메시지에 사용할 언어입니다.",
         ],
-        "prefs" => &["偏好设置", "偏好設定", "Preferences", "環境設定", "환경 설정"],
+        "prefs" => &[
+            "偏好设置",
+            "偏好設定",
+            "Preferences",
+            "環境設定",
+            "환경 설정",
+        ],
         "page_start_desc" => &[
             "选择音源与成品位置，并设置光盘名称和容量。",
             "選擇音源與成品位置，並設定光碟名稱和容量。",
@@ -92,7 +104,13 @@ pub(crate) fn ui_text(lang: Lang, key: &str) -> Option<&'static str> {
             "음원 및 출력",
         ],
         "group_disc" => &["光盘", "光碟", "Disc", "ディスク", "디스크"],
-        "group_encoding" => &["编码方式", "編碼方式", "Encoding", "エンコード方式", "인코딩 방식"],
+        "group_encoding" => &[
+            "编码方式",
+            "編碼方式",
+            "Encoding",
+            "エンコード方式",
+            "인코딩 방식",
+        ],
         "group_output_format" => &[
             "输出规格",
             "輸出規格",
@@ -196,7 +214,13 @@ pub(crate) fn ui_text(lang: Lang, key: &str) -> Option<&'static str> {
             "ソフトウェア更新",
             "소프트웨어 업데이트",
         ],
-        "current_version" => &["当前版本", "目前版本", "Current version", "現在のバージョン", "현재 버전"],
+        "current_version" => &[
+            "当前版本",
+            "目前版本",
+            "Current version",
+            "現在のバージョン",
+            "현재 버전",
+        ],
         _ => return None,
     };
     Some(pick(lang, labels))

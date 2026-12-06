@@ -22,7 +22,8 @@ from msvc_env import msvc_environment
 from native.pe_dependencies import Pe
 from worker_policy import worker_count
 
-TARGET = 'x86_64-pc-windows-msvc'
+TARGETS = {'x64': 'x86_64-pc-windows-msvc', 'arm64': 'aarch64-pc-windows-msvc'}
+TARGET = TARGETS['x64']
 VERSION = '9.0.2'
 SOURCE_SHA256 = '8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e'
 SIGNER = 'FCF986EA15E6E293A5644F10B4322F04D67658D8'
@@ -107,7 +108,7 @@ def run_logged(command, log, env, cwd=None):
                    stdout=log, stderr=subprocess.STDOUT, check=True)
 
 
-def build_dependencies(work, downloads, cache, cmake, env, log, static_crt=False):
+def build_dependencies(work, downloads, cache, cmake, env, log, static_crt=False, arch='x64'):
     sources = work/'sources'
     sources.mkdir(exist_ok=True)
     prefix = work/'dependencies'
@@ -129,18 +130,23 @@ def build_dependencies(work, downloads, cache, cmake, env, log, static_crt=False
     soxr = extract(soxr_archive, sources, 'soxr-0.1.3', soxr_patches)
     soxr_build = work/'soxr-compile-msvc'
     soxr_build.mkdir(exist_ok=True)
-    run_logged([cmake, '-S', native_short_path(soxr), '-B', native_short_path(soxr_build), '-G', 'NMake Makefiles',
-                '-DCMAKE_BUILD_TYPE=Release', '-DBUILD_SHARED_LIBS=OFF',
-                '-DBUILD_TESTS=ON', '-DBUILD_EXAMPLES=OFF', '-DWITH_OPENMP=OFF',
-                '-DWITH_LSR_BINDINGS=OFF', '-DCMAKE_POLICY_DEFAULT_CMP0091=NEW',
-                '-DCMAKE_POLICY_DEFAULT_CMP0127=NEW',
-                '-DCMAKE_POLICY_VERSION_MINIMUM=3.5',
-                '-DCMAKE_MSVC_RUNTIME_LIBRARY='+('MultiThreaded' if static_crt else 'MultiThreadedDLL'),
-                '-DCMAKE_INSTALL_PREFIX='+native_short_path(prefix)], log, env)
+    cmake_args = [cmake, '-S', native_short_path(soxr), '-B', native_short_path(soxr_build), '-G', 'NMake Makefiles',
+                  '-DCMAKE_BUILD_TYPE=Release', '-DBUILD_SHARED_LIBS=OFF',
+                  '-DBUILD_TESTS=' + ('OFF' if arch == 'arm64' else 'ON'),
+                  '-DBUILD_EXAMPLES=OFF', '-DWITH_OPENMP=OFF',
+                  '-DWITH_LSR_BINDINGS=OFF', '-DCMAKE_POLICY_DEFAULT_CMP0091=NEW',
+                  '-DCMAKE_POLICY_DEFAULT_CMP0127=NEW',
+                  '-DCMAKE_POLICY_VERSION_MINIMUM=3.5',
+                  '-DCMAKE_MSVC_RUNTIME_LIBRARY='+('MultiThreaded' if static_crt else 'MultiThreadedDLL'),
+                  '-DCMAKE_INSTALL_PREFIX='+native_short_path(prefix)]
+    if arch == 'arm64':
+        cmake_args += ['-DCMAKE_SYSTEM_NAME=Windows', '-DCMAKE_SYSTEM_PROCESSOR=ARM64', '-DWITH_SIMD=OFF']
+    run_logged(cmake_args, log, env)
     run_logged([cmake, '--build', soxr_build], log, env)
-    # Native libsoxr sanity tests exercise the compiled filter engines.
-    ctest = Path(cmake).with_name('ctest.exe')
-    run_logged([ctest, '--test-dir', soxr_build, '--output-on-failure'], log, env)
+    if arch != 'arm64':
+        # Native libsoxr sanity tests exercise the compiled filter engines.
+        ctest = Path(cmake).with_name('ctest.exe')
+        run_logged([ctest, '--test-dir', soxr_build, '--output-on-failure'], log, env)
     run_logged([cmake, '--install', soxr_build], log, env)
     return prefix
 
@@ -153,10 +159,13 @@ def main():
     parser.add_argument('--source-cache', type=Path, help='Optional directory holding pinned FFmpeg/source archives')
     parser.add_argument('--cmake', type=Path, help='Native Windows CMake executable for MSVC libsoxr')
     parser.add_argument('--profile', choices=['mlp', 'menu', 'media', 'shared', 'static'], default='shared')
+    parser.add_argument('--arch', choices=tuple(TARGETS), default='x64',
+                        help='Target MSVC architecture (default x64)')
     args = parser.parse_args()
     if os.name != 'nt':
-        parser.error('Run on Windows with the Visual Studio C++ x64 build tools.')
-    env = msvc_environment()
+        parser.error('Run on Windows with the Visual Studio C++ build tools.')
+    target = TARGETS[args.arch]
+    env = msvc_environment(arch=args.arch)
     msys = args.msys_root.resolve()
     for name in ('bash.exe', 'make.exe', 'gpg.exe'):
         if not (msys/'usr/bin'/name).is_file():
@@ -199,12 +208,15 @@ def main():
     print('MSVC source build log: '+str(work/'build.log'), flush=True)
     with (work/'build.log').open('wb') as log:
         deps = build_dependencies(work, downloads, cache, Path(cmake).resolve(), env, log,
-                                  static_crt=args.profile == 'static')
+                                  static_crt=args.profile == 'static', arch=args.arch)
         for name in ('soxr.lib',):
             if not (deps/'lib'/name).is_file():
                 raise FileNotFoundError('MSVC static FFmpeg dependency is missing: '+str(deps/'lib'/name))
+        arch_flags = (['--enable-cross-compile', '--arch=aarch64']
+                      if args.arch == 'arm64'
+                      else ['--arch=x86_64', '--cpu=x86-64'])
         configure = [short_path(source)+'/configure', '--prefix='+short_path(prefix),
-                     '--toolchain=msvc', '--target-os=win32', '--arch=x86_64', '--cpu=x86-64', '--disable-asm',
+                     '--toolchain=msvc', '--target-os=win32', *arch_flags, '--disable-asm',
                      '--disable-programs', '--disable-doc', '--disable-debug',
                      '--disable-autodetect', '--disable-zlib', '--disable-everything', '--disable-network',
                      '--disable-avdevice', '--disable-avfilter', '--disable-swscale', '--disable-swresample',
@@ -276,10 +288,11 @@ def main():
         if actual != expected:
             raise ValueError('Unexpected FFmpeg DLL set: '+repr(actual))
         imports = {}
+        expected_machine = 0xAA64 if args.arch == 'arm64' else 0x8664
         for name in sorted(expected):
             pe = Pe(prefix/'bin'/name)
-            if pe.machine != 0x8664:
-                raise ValueError('FFmpeg DLL is not x64: '+name)
+            if pe.machine != expected_machine:
+                raise ValueError(f'FFmpeg DLL is not {args.arch}: '+name)
             imports[name] = sorted(pe.imports())
             if any(item.startswith(('libgcc', 'libstdc++', 'libwinpthread', 'msys-')) for item in imports[name]):
                 raise ValueError('GNU runtime dependency in MSVC FFmpeg DLL: '+name)
@@ -288,14 +301,15 @@ def main():
             shutil.copyfile(path, prefix/'lib'/path.name)
         files = {name: {'sha256': sha(prefix/'bin'/name), 'bytes': (prefix/'bin'/name).stat().st_size}
                  for name in sorted(expected)}
-    record = {'version': VERSION, 'profile': args.profile, 'target': TARGET, 'toolchain': 'msvc',
+    record = {'version': VERSION, 'profile': args.profile, 'target': target, 'toolchain': 'msvc',
               'source_url': source_url, 'source_sha256': SOURCE_SHA256, 'signer': SIGNER,
               'compiler': env['CC'], 'configure': configure,
               'imports': imports,
               'dependencies': {'soxr': {'version': '0.1.3', 'source_url': SOXR_URL, 'source_sha256': SOXR_SHA256,
                                          'linkage': 'static', 'toolchain': 'msvc',
                                          'source_patch': 'Quote CMake lsr-tests path for workspaces containing spaces',
-                                         'validation': '9 upstream native resampler tests'}},
+                                         'validation': ('cross-compiled for ARM64' if args.arch == 'arm64'
+                                                        else '9 upstream native resampler tests')}},
               'linkage': 'static' if args.profile == 'static' else 'shared',
               'crt': 'static' if args.profile == 'static' else 'shared',
               'files': files}

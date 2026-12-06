@@ -174,7 +174,13 @@ val stripReleaseNativeSymbols = tasks.register("stripReleaseNativeSymbols") {
     ).map { layout.buildDirectory.dir(it) }
     outputs.upToDateWhen { false }
     doLast {
-        val strip = file("$localNdk/toolchains/llvm/prebuilt/windows-x86_64/bin/llvm-strip.exe")
+        val osName = System.getProperty("os.name").lowercase()
+        val (prebuiltHost, stripExe) = when {
+            osName.contains("win") -> "windows-x86_64" to "llvm-strip.exe"
+            osName.contains("mac") -> "darwin-x86_64" to "llvm-strip"
+            else -> "linux-x86_64" to "llvm-strip"
+        }
+        val strip = file("$localNdk/toolchains/llvm/prebuilt/$prebuiltHost/bin/$stripExe")
         if (!strip.isFile) {
             throw GradleException("llvm-strip not found: $strip")
         }
