@@ -426,6 +426,11 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          cache: 'gradle'
+          cache-dependency-path: |
+            apps/android/android/**/*.gradle*
+            apps/android/android/gradle/wrapper/gradle-wrapper.properties
+            apps/android/pubspec.lock
 
       - name: Setup Android SDK (compileSdk 37)
         run: |

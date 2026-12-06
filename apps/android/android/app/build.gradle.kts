@@ -143,6 +143,12 @@ extensions.configure<com.android.build.api.dsl.ApplicationExtension> {
 
     buildTypes {
         release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
             signingConfig = when {
                 releaseSigning != null -> signingConfigs.getByName("release")
                 allowDebugSigning -> signingConfigs.getByName("debug").apply {
