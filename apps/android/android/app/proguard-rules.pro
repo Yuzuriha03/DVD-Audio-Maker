@@ -1,8 +1,6 @@
-# Keep Android entrypoints and Flutter plugin wiring intact under R8 minification.
+# Keep app Android entrypoints; Flutter's embedding AAR ships its own consumer R8 rules.
 -keep class com.dvda.maker.DvdaApplication { *; }
 -keep class com.dvda.maker.MainActivity { *; }
--keep class io.flutter.app.** { *; }
--keep class io.flutter.plugin.** { *; }
--keep class io.flutter.util.** { *; }
--keep class io.flutter.view.** { *; }
--keep class io.flutter.embedding.** { *; }
+
+# Flutter embedding optionally references Play Core deferred components which this app does not use.
+-dontwarn com.google.android.play.core.**
