@@ -1,4 +1,8 @@
-use std::{ffi::c_void, fmt, ptr};
+use std::{
+    ffi::c_void,
+    fmt, ptr,
+    time::{Duration, Instant},
+};
 
 use dvda_core::updates::{Platform, RELEASE_API_URL, Update, select_update};
 
@@ -169,9 +173,29 @@ fn require_http_ok(request: &Request) -> Result<(), UpdateCheckError> {
 }
 
 fn read_release_json(request: &Request) -> Result<String, UpdateCheckError> {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let timeout = || UpdateCheckError::Network("release API response timed out".into());
     let mut body = Vec::new();
     let mut chunk = [0u8; 16 * 1024];
     loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(timeout());
+        }
+        let receive_timeout =
+            i32::try_from(remaining.as_millis().max(1)).unwrap_or(NETWORK_TIMEOUT_MS);
+        if unsafe {
+            WinHttpSetTimeouts(
+                request.0,
+                NETWORK_TIMEOUT_MS,
+                NETWORK_TIMEOUT_MS,
+                NETWORK_TIMEOUT_MS,
+                receive_timeout,
+            )
+        } == 0
+        {
+            return Err(UpdateCheckError::Network(last_error("WinHttpSetTimeouts")));
+        }
         let mut read = 0u32;
         if unsafe {
             WinHttpReadData(
@@ -183,6 +207,9 @@ fn read_release_json(request: &Request) -> Result<String, UpdateCheckError> {
         } == 0
         {
             return Err(UpdateCheckError::Network(last_error("WinHttpReadData")));
+        }
+        if Instant::now() >= deadline {
+            return Err(timeout());
         }
         let read = usize::try_from(read).unwrap_or(0);
         if read == 0 {

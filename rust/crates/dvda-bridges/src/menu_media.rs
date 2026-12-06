@@ -1,16 +1,15 @@
 use crate::ffmpeg::{
     AV_CODEC_FLAG_CLOSED_GOP, AV_CODEC_ID_MP2, AV_CODEC_ID_MPEG2VIDEO, AV_PIX_FMT_YUV420P,
-    AV_SAMPLE_FMT_S16, Context, EAGAIN, EINVAL, EIO, ENOMEM, EOF, Format, Frame, INVALID, Rational,
-    av_audio_fifo_alloc, av_audio_fifo_free, av_audio_fifo_read, av_audio_fifo_size,
-    av_audio_fifo_write, av_channel_layout_copy, av_channel_layout_from_mask, av_dict_count,
-    av_dict_free, av_dict_set, av_frame_alloc, av_frame_free, av_frame_get_buffer, av_grow_packet,
-    av_interleaved_write_frame, av_log_get_level, av_log_set_level, av_opt_set_int,
-    av_packet_alloc, av_packet_free, av_packet_rescale_ts, av_packet_unref, av_write_trailer,
-    avcodec_alloc_context3, avcodec_find_encoder, avcodec_free_context, avcodec_open2,
-    avcodec_parameters_from_context, avcodec_receive_packet, avcodec_send_frame,
-    avformat_alloc_output_context2, avformat_free_context, avformat_new_stream,
-    avformat_write_header, avio_closep, avio_flush, avio_open2, avio_seek, avio_write, done,
-    streams,
+    AV_SAMPLE_FMT_S16, Context, Dictionary, EAGAIN, EINVAL, EIO, ENOMEM, EOF, Format, Frame,
+    INVALID, Rational, av_audio_fifo_alloc, av_audio_fifo_free, av_audio_fifo_read,
+    av_audio_fifo_size, av_audio_fifo_write, av_channel_layout_copy, av_channel_layout_from_mask,
+    av_dict_count, av_dict_set, av_frame_alloc, av_frame_free, av_frame_get_buffer, av_grow_packet,
+    av_interleaved_write_frame, av_opt_set_int, av_packet_alloc, av_packet_free,
+    av_packet_rescale_ts, av_packet_unref, av_write_trailer, avcodec_alloc_context3,
+    avcodec_find_encoder, avcodec_free_context, avcodec_open2, avcodec_parameters_from_context,
+    avcodec_receive_packet, avcodec_send_frame, avformat_alloc_output_context2,
+    avformat_free_context, avformat_new_stream, avformat_write_header, avio_closep, avio_flush,
+    avio_open2, avio_seek, avio_write, done, streams,
 };
 use std::{
     ffi::{CStr, c_char, c_void},
@@ -287,15 +286,17 @@ unsafe fn create(
         for plane in 0..3 {
             let w = if plane == 0 { width } else { width / 2 };
             let h = if plane == 0 { height } else { height / 2 };
+            let plane_width = usize::try_from(w).map_err(|_| INVALID)?;
+            let mut row_buf = vec![0u8; plane_width];
             for row in 0..h {
                 let offset =
                     usize::try_from(row * (*s.frame).linesize()[plane]).map_err(|_| INVALID)?;
-                let plane_width = usize::try_from(w).map_err(|_| INVALID)?;
-                let destination = std::slice::from_raw_parts_mut(
+                reader.read_exact(&mut row_buf).map_err(|_| EIO)?;
+                ptr::copy_nonoverlapping(
+                    row_buf.as_ptr(),
                     (*s.frame).data()[plane].add(offset),
                     plane_width,
                 );
-                reader.read_exact(destination).map_err(|_| EIO)?;
             }
         }
         *(*s.frame).pts_ptr() = 0;
@@ -356,7 +357,7 @@ unsafe fn create(
         *(*s.video).max_b_frames_ptr() = 0;
         *(*s.video).flags_ptr() |= AV_CODEC_FLAG_CLOSED_GOP;
         *(*s.video).profile_ptr() = 4;
-        let mut options = ptr::null_mut();
+        let mut options = Dictionary(ptr::null_mut());
         for (key, value) in [
             (c"video_format", if ntsc { c"ntsc" } else { c"pal" }),
             (c"seq_disp_ext", c"always"),
@@ -364,12 +365,16 @@ unsafe fn create(
             (c"non_linear_quant", c"1"),
             (c"sc_threshold", c"1000000000"),
         ] {
-            av_dict_set(&raw mut options, key.as_ptr(), value.as_ptr(), 0);
+            done(av_dict_set(
+                &raw mut options.0,
+                key.as_ptr(),
+                value.as_ptr(),
+                0,
+            ))?;
         }
-        let status = avcodec_open2(s.video, video, &raw mut options);
-        let unused = av_dict_count(options);
-        av_dict_free(&raw mut options);
-        done(status)?;
+        done(avcodec_open2(s.video, video, &raw mut options.0))?;
+        let unused = av_dict_count(options.0);
+        drop(options);
         if unused != 0 {
             return Err(INVALID);
         }
@@ -465,10 +470,8 @@ pub unsafe extern "C" fn dvda_menu_create_mpg(
     still: i32,
 ) -> i32 {
     unsafe {
-        let level = av_log_get_level();
-        av_log_set_level(16);
+        let _log = crate::media::LogGuard::new(crate::media::LogTarget::Menu);
         let result = std::panic::catch_unwind(|| create(y4m, wav, path, norm, aspect, still));
-        av_log_set_level(level);
         match result {
             Ok(Ok(())) => 0,
             // The legacy menu bridge exposes one generic failure status for all

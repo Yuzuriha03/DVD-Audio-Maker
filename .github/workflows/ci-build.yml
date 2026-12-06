@@ -25,7 +25,7 @@ on:
         default: true
         type: boolean
       allow_debug_signing:
-        description: 'Sign Android APK with debug key when release keystore secrets are unset'
+        description: 'Build and sign the CI Android APK with a debug key'
         required: true
         default: false
         type: boolean
@@ -48,7 +48,7 @@ on:
       - '.github/workflows/release.yml'
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   DEPS_TAG: ${{ inputs.deps_tag || 'prebuilt-deps' }}
@@ -68,15 +68,20 @@ jobs:
         if: github.event_name != 'workflow_dispatch'
         uses: actions/checkout@v6
         with:
+          persist-credentials: false
           fetch-depth: 0
 
       - name: Determine affected platforms
         id: filter
         shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          TARGET: ${{ inputs.platform || 'all' }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
-            TARGET="${{ inputs.platform || 'all' }}"
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
             WIN_X64=$([[ "$TARGET" == "all" || "$TARGET" == "windows" || "$TARGET" == "win-x64" ]] && echo true || echo false)
             WIN_ARM64=$([[ "$TARGET" == "all" || "$TARGET" == "windows" || "$TARGET" == "win-arm64" ]] && echo true || echo false)
             AND=$([[ "$TARGET" == "all" || "$TARGET" == "android" ]] && echo true || echo false)
@@ -87,14 +92,6 @@ jobs:
             exit 0
           fi
 
-          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
-            BASE="${{ github.event.pull_request.base.sha }}"
-            HEAD="${{ github.event.pull_request.head.sha }}"
-          else
-            BASE="${{ github.event.before }}"
-            HEAD="${{ github.sha }}"
-          fi
-
           if [[ -z "$BASE" || "$BASE" == "0000000000000000000000000000000000000000" ]] || ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
             echo "Base commit unavailable; running all platforms."
             echo "win_x64=true" >> "$GITHUB_OUTPUT"
@@ -103,9 +100,16 @@ jobs:
             exit 0
           fi
 
+          diff_file=$(mktemp)
+          trap 'rm -f "$diff_file"' EXIT
+          if ! git diff -z --name-only "$BASE" "$HEAD" > "$diff_file"; then
+            echo "::error::Could not diff $BASE..$HEAD"
+            exit 1
+          fi
+
           WIN=false
           AND=false
-          while IFS= read -r file; do
+          while IFS= read -r -d '' file; do
             [[ -z "$file" ]] && continue
             case "$file" in
               # Windows-only paths (x64 & ARM64)
@@ -122,7 +126,7 @@ jobs:
                 AND=true
                 ;;
             esac
-          done < <(git diff --name-only "$BASE" "$HEAD")
+          done < "$diff_file"
 
           echo "Changed files ($BASE..$HEAD) -> win_x64=$WIN, win_arm64=$WIN, android=$AND"
           echo "win_x64=$WIN" >> "$GITHUB_OUTPUT"
@@ -134,9 +138,13 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.win_x64 == 'true'
     runs-on: windows-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -155,16 +163,30 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          New-Item -ItemType Directory -Path build\msvc-native\ffmpeg-static\install -Force | Out-Null
+          $prefix = 'build\msvc-native\ffmpeg-static\install'
           gh release download "$env:DEPS_TAG" `
-            --repo "${{ github.repository }}" `
+            --repo "$env:GH_REPO" `
             --pattern "ffmpeg-win-x64-static.zip" `
             --dir "$env:RUNNER_TEMP"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Expand-Archive `
             -Path "$env:RUNNER_TEMP\ffmpeg-win-x64-static.zip" `
-            -DestinationPath build\msvc-native\ffmpeg-static\install `
+            -DestinationPath $prefix `
             -Force
+          $manifest = Get-Content -LiteralPath (Join-Path $prefix 'build-manifest.json') -Raw | ConvertFrom-Json -AsHashtable
+          $libraries = @($manifest.files.Keys | Where-Object { $_ -like '*.lib' })
+          if ($libraries.Count -eq 0) { throw 'No .lib entries in build-manifest.json' }
+          foreach ($name in $libraries) {
+            $expected = $manifest.files[$name]
+            $path = Join-Path (Join-Path $prefix 'lib') $name
+            $file = Get-Item -LiteralPath $path -ErrorAction Stop
+            if ($file.Length -ne $expected.bytes -or
+                (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $expected.sha256) {
+              throw "FFmpeg library does not match build-manifest.json: $name"
+            }
+          }
 
       - name: Check formatting
         shell: pwsh
@@ -210,9 +232,13 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.win_arm64 == 'true'
     runs-on: windows-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       - name: Setup Python
         uses: actions/setup-python@v6
@@ -257,16 +283,30 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          New-Item -ItemType Directory -Path build\msvc-native\ffmpeg-arm64\install -Force | Out-Null
+          $prefix = 'build\msvc-native\ffmpeg-arm64\install'
           gh release download "$env:DEPS_TAG" `
-            --repo "${{ github.repository }}" `
+            --repo "$env:GH_REPO" `
             --pattern "ffmpeg-win-arm64-static.zip" `
             --dir "$env:RUNNER_TEMP"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Expand-Archive `
             -Path "$env:RUNNER_TEMP\ffmpeg-win-arm64-static.zip" `
-            -DestinationPath build\msvc-native\ffmpeg-arm64\install `
+            -DestinationPath $prefix `
             -Force
+          $manifest = Get-Content -LiteralPath (Join-Path $prefix 'build-manifest.json') -Raw | ConvertFrom-Json -AsHashtable
+          $libraries = @($manifest.files.Keys | Where-Object { $_ -like '*.lib' })
+          if ($libraries.Count -eq 0) { throw 'No .lib entries in build-manifest.json' }
+          foreach ($name in $libraries) {
+            $expected = $manifest.files[$name]
+            $path = Join-Path (Join-Path $prefix 'lib') $name
+            $file = Get-Item -LiteralPath $path -ErrorAction Stop
+            if ($file.Length -ne $expected.bytes -or
+                (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $expected.sha256) {
+              throw "FFmpeg library does not match build-manifest.json: $name"
+            }
+          }
 
       - name: Clippy (Windows ARM64 workspace)
         shell: pwsh
@@ -304,9 +344,13 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.android == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -324,11 +368,12 @@ jobs:
       - name: Download prebuilt Android ARM64 FFmpeg
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           mkdir -p deps/android-aarch64
           gh release download "$DEPS_TAG" \
-            --repo "${{ github.repository }}" \
+            --repo "$GH_REPO" \
             --pattern "ffmpeg-android-arm64-static.tar.gz" \
             --dir "$RUNNER_TEMP"
           tar -xzf "$RUNNER_TEMP/ffmpeg-android-arm64-static.tar.gz" -C deps/android-aarch64
@@ -399,6 +444,7 @@ jobs:
         if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.build_release)
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           FONT_SHA256: 'b0668861fa47b917873a1e670062f64c0ea5708b7f9db6941c4ed79fb6525131'
         run: |
           set -euo pipefail
@@ -408,7 +454,7 @@ jobs:
 
           # If DvdaNotoCJK-Regular.ttc has been uploaded to the prebuilt-deps release, pack it into APK assets.
           if gh release download "$DEPS_TAG" \
-            --repo "${{ github.repository }}" \
+            --repo "$GH_REPO" \
             --pattern "DvdaNotoCJK-Regular.ttc" \
             --dir "$RUNNER_TEMP" >/dev/null 2>&1; then
             mkdir -p apps/android/android/app/src/main/assets/fonts
@@ -426,16 +472,8 @@ jobs:
         working-directory: apps/android
         env:
           DVDA_ALLOW_DEBUG_SIGNING: ${{ inputs.allow_debug_signing && '1' || '' }}
-          DVDA_KEYSTORE_BASE64: ${{ secrets.DVDA_KEYSTORE_BASE64 }}
-          DVDA_KEYSTORE_PASSWORD: ${{ secrets.DVDA_KEYSTORE_PASSWORD }}
-          DVDA_KEY_ALIAS: ${{ secrets.DVDA_KEY_ALIAS }}
-          DVDA_KEY_PASSWORD: ${{ secrets.DVDA_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          if [[ -n "${DVDA_KEYSTORE_BASE64:-}" ]]; then
-            echo "$DVDA_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
-            export DVDA_KEYSTORE_PATH="$RUNNER_TEMP/release.keystore"
-          fi
           flutter build apk --release --target-platform android-arm64 --no-pub
 
       - name: Upload Android APK artifact

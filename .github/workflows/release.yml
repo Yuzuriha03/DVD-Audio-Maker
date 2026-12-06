@@ -27,7 +27,7 @@ on:
         type: boolean
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   DEPS_TAG: ${{ inputs.deps_tag || 'prebuilt-deps' }}
@@ -45,13 +45,18 @@ jobs:
     steps:
       - name: Resolve and validate version
         id: ver
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_DRAFT: ${{ inputs.draft }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
-            VERSION="${{ inputs.version }}"
-            DRAFT="${{ inputs.draft }}"
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            VERSION="$INPUT_VERSION"
+            DRAFT="$INPUT_DRAFT"
           else
-            VERSION="${{ github.ref_name }}"
+            VERSION="$REF_NAME"
             DRAFT="false"
           fi
           if [[ ! "$VERSION" =~ ^v[0-9]+\.[0-9]+(\.[0-9]+)?(-[A-Za-z0-9.-]+)?$ ]]; then
@@ -66,11 +71,15 @@ jobs:
     name: Windows x64 & ARM64 Single-EXE
     needs: [prepare]
     runs-on: windows-latest
+    permissions:
+      contents: write
     env:
       RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       - name: Setup Python
         uses: actions/setup-python@v6
@@ -114,6 +123,7 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_REPO: ${{ github.repository }}
         run: |
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Path `
@@ -123,7 +133,7 @@ jobs:
             build\release-assets\fonts -Force | Out-Null
 
           gh release download "$env:DEPS_TAG" `
-            --repo "${{ github.repository }}" `
+            --repo "$env:RELEASE_REPO" `
             --pattern "ffmpeg-win-x64-static.zip" `
             --pattern "ffmpeg-win-arm64-static.zip" `
             --pattern "menu-assets.zip" `
@@ -132,6 +142,24 @@ jobs:
 
           Expand-Archive -Path "$env:RUNNER_TEMP\deps\ffmpeg-win-x64-static.zip" -DestinationPath build\msvc-native\ffmpeg-static\install -Force
           Expand-Archive -Path "$env:RUNNER_TEMP\deps\ffmpeg-win-arm64-static.zip" -DestinationPath build\msvc-native\ffmpeg-arm64\install -Force
+          foreach ($prefix in 'build\msvc-native\ffmpeg-static\install', 'build\msvc-native\ffmpeg-arm64\install') {
+            $manifest = Get-Content -Raw -LiteralPath "$prefix\build-manifest.json" | ConvertFrom-Json -AsHashtable
+            $libraries = @($manifest.files.Keys | Where-Object { $_ -like '*.lib' })
+            if ($libraries.Count -eq 0) {
+              throw "No .lib entries in $prefix\build-manifest.json"
+            }
+            foreach ($name in $libraries) {
+              if ($name -ne [System.IO.Path]::GetFileName($name)) {
+                throw "Invalid library filename in $prefix\build-manifest.json: $name"
+              }
+              $file = Get-Item -LiteralPath "$prefix\lib\$name"
+              $expected = $manifest.files[$name]
+              $actualHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName).Hash
+              if ($file.Length -ne $expected.bytes -or $actualHash -ne $expected.sha256) {
+                throw "FFmpeg library SHA-256 or byte length mismatch: $($file.FullName)"
+              }
+            }
+          }
           Expand-Archive -Path "$env:RUNNER_TEMP\deps\menu-assets.zip" -DestinationPath build\release-assets\menu -Force
           Copy-Item -LiteralPath "$env:RUNNER_TEMP\deps\DvdaNotoCJK-Regular.ttc" -Destination build\release-assets\fonts\DvdaNotoCJK-Regular.ttc -Force
 
@@ -218,14 +246,16 @@ jobs:
           retention-days: 14
 
   build-android-release:
-    name: Android ARM64 Signed APK
+    name: Android ARM64 Unsigned APK
     needs: [prepare]
     runs-on: ubuntu-latest
-    env:
-      RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -242,11 +272,12 @@ jobs:
       - name: Download prebuilt Android FFmpeg & verified menu font
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           mkdir -p deps/android-aarch64 "$RUNNER_TEMP/deps"
           gh release download "$DEPS_TAG" \
-            --repo "${{ github.repository }}" \
+            --repo "$RELEASE_REPO" \
             --pattern "ffmpeg-android-arm64-static.tar.gz" \
             --pattern "DvdaNotoCJK-Regular.ttc" \
             --dir "$RUNNER_TEMP/deps"
@@ -313,9 +344,45 @@ jobs:
             apps/android/android/app/src/main/assets/fonts/DvdaNotoCJK-Regular.ttc.xz \
             "$FONT_SHA256"
 
-      - name: Build & verify Android ARM64 Release APK
+      - name: Build & verify unsigned Android ARM64 APK
         working-directory: apps/android
+        run: |
+          set -euo pipefail
+          flutter pub get
+          flutter build apk --release --target-platform android-arm64 --no-pub
+
+          BUILD_TOOLS="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}/build-tools/37.0.0"
+          "$BUILD_TOOLS/zipalign" -c -P 16 4 build/app/outputs/flutter-apk/app-release.apk
+
+      - name: Upload unsigned Android APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-android-unsigned
+          path: apps/android/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+
+  sign-android-release:
+    name: Sign Android ARM64 APK
+    needs: [prepare, build-android-release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Download unsigned Android APK
+        uses: actions/download-artifact@v8
+        with:
+          name: release-android-unsigned
+
+      - name: Install Android build tools
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}"
+          yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "build-tools;37.0.0"
+
+      - name: Sign and verify Android APK
         env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
           DVDA_KEYSTORE_BASE64: ${{ secrets.DVDA_KEYSTORE_BASE64 }}
           DVDA_KEYSTORE_PASSWORD: ${{ secrets.DVDA_KEYSTORE_PASSWORD }}
           DVDA_KEY_ALIAS: ${{ secrets.DVDA_KEY_ALIAS }}
@@ -323,34 +390,29 @@ jobs:
           ALLOW_UNSIGNED: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_unsigned_apk && '1' || '0' }}
         run: |
           set -euo pipefail
-          SIGNED=0
+          mkdir -p dist-release
+          APK_OUT="dist-release/DVD-Audio-Maker-${RELEASE_VERSION}-android-arm64.apk"
           if [[ -n "${DVDA_KEYSTORE_BASE64:-}" ]]; then
             if [[ -z "${DVDA_KEYSTORE_PASSWORD:-}" || -z "${DVDA_KEY_ALIAS:-}" ]]; then
               echo "DVDA_KEYSTORE_PASSWORD and DVDA_KEY_ALIAS must be set when DVDA_KEYSTORE_BASE64 is configured." >&2
               exit 1
             fi
-            echo "$DVDA_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
-            export DVDA_KEYSTORE_PATH="$RUNNER_TEMP/release.keystore"
-            SIGNED=1
+            KEYSTORE="$(mktemp "$RUNNER_TEMP/release.keystore.XXXXXX")"
+            trap 'rm -f -- "$KEYSTORE"' EXIT
+            printf '%s' "$DVDA_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$KEYSTORE"
+            export DVDA_KEY_PASSWORD="${DVDA_KEY_PASSWORD:-$DVDA_KEYSTORE_PASSWORD}"
+            APKSIGNER="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}/build-tools/37.0.0/apksigner"
+            "$APKSIGNER" sign --ks "$KEYSTORE" --ks-key-alias "$DVDA_KEY_ALIAS" \
+              --ks-pass env:DVDA_KEYSTORE_PASSWORD --key-pass env:DVDA_KEY_PASSWORD \
+              --out "$APK_OUT" app-release.apk
+            "$APKSIGNER" verify --print-certs "$APK_OUT"
           elif [[ "$ALLOW_UNSIGNED" != "1" ]]; then
             echo "Android release signing secrets (DVDA_KEYSTORE_BASE64, DVDA_KEYSTORE_PASSWORD, DVDA_KEY_ALIAS) are required." >&2
             exit 1
           else
-            echo "::warning::Building unsigned release APK because allow_unsigned_apk=true."
+            echo "::warning::Using unsigned release APK because allow_unsigned_apk=true."
+            cp app-release.apk "$APK_OUT"
           fi
-
-          flutter pub get
-          flutter build apk --release --target-platform android-arm64 --no-pub
-
-          APK_SRC="build/app/outputs/flutter-apk/app-release.apk"
-          BUILD_TOOLS="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}/build-tools/37.0.0"
-          "$BUILD_TOOLS/zipalign" -c -P 16 4 "$APK_SRC"
-          if [[ "$SIGNED" == "1" ]]; then
-            "$BUILD_TOOLS/apksigner" verify --print-certs "$APK_SRC"
-          fi
-
-          mkdir -p "$GITHUB_WORKSPACE/dist-release"
-          cp "$APK_SRC" "$GITHUB_WORKSPACE/dist-release/DVD-Audio-Maker-${RELEASE_VERSION}-android-arm64.apk"
 
       - name: Upload Android release APK
         uses: actions/upload-artifact@v7
@@ -361,26 +423,38 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release
-    needs: [prepare, build-windows-release, build-android-release]
+    needs: [prepare, build-windows-release, sign-android-release]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     env:
       RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
       IS_DRAFT: ${{ needs.prepare.outputs.draft }}
     steps:
       - name: Checkout repository (for UPDATELOG.md)
         uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       - name: Download Windows & Android release artifacts
         uses: actions/download-artifact@v8
         with:
           path: dist-release
+          pattern: 'release-{windows,android}'
           merge-multiple: true
 
       - name: Verify all 3 release assets & publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
+          if [[ "$EVENT_NAME" == "push" && "$(git rev-parse "$RELEASE_VERSION^{commit}")" != "$GITHUB_SHA" ]]; then
+            echo "Release tag $RELEASE_VERSION does not resolve to $GITHUB_SHA." >&2
+            exit 1
+          fi
+
           WIN_X64="$(find dist-release -type f -name "DVD-Audio-Maker-${RELEASE_VERSION}-win-x64.exe" | head -n 1)"
           WIN_ARM64="$(find dist-release -type f -name "DVD-Audio-Maker-${RELEASE_VERSION}-win-arm64.exe" | head -n 1)"
           ANDROID_APK="$(find dist-release -type f -name "DVD-Audio-Maker-${RELEASE_VERSION}-android-arm64.apk" | head -n 1)"
@@ -408,11 +482,18 @@ jobs:
           | \`DVD-Audio-Maker-${RELEASE_VERSION}-android-arm64.apk\` | \`${SHA_APK}\` |
           EOF
 
-          if gh release view "$RELEASE_VERSION" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+          if EXISTING_DRAFT="$(gh release view "$RELEASE_VERSION" --repo "$RELEASE_REPO" --json isDraft --jq .isDraft 2>/dev/null)"; then
+            if [[ "$EXISTING_DRAFT" == "false" && "$IS_DRAFT" == "true" ]]; then
+              echo "Refusing to overwrite published release $RELEASE_VERSION with a draft run." >&2
+              exit 1
+            fi
             gh release upload "$RELEASE_VERSION" \
               "$WIN_X64" "$WIN_ARM64" "$ANDROID_APK" \
-              --repo "${{ github.repository }}" \
+              --repo "$RELEASE_REPO" \
               --clobber
+            if [[ "$EXISTING_DRAFT" == "true" ]]; then
+              gh release edit "$RELEASE_VERSION" --repo "$RELEASE_REPO" --notes-file "$NOTES_FILE"
+            fi
           else
             EXTRA_ARGS=()
             if [[ "$IS_DRAFT" == "true" ]]; then
@@ -420,7 +501,8 @@ jobs:
             fi
             gh release create "$RELEASE_VERSION" \
               "$WIN_X64" "$WIN_ARM64" "$ANDROID_APK" \
-              --repo "${{ github.repository }}" \
+              --repo "$RELEASE_REPO" \
+              --target "$GITHUB_SHA" \
               --title "DVD-Audio Maker ${RELEASE_VERSION}" \
               --notes-file "$NOTES_FILE" \
               "${EXTRA_ARGS[@]}"

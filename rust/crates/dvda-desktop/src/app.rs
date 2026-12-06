@@ -6,7 +6,7 @@ use std::{
     sync::{
         Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
-        mpsc::{Receiver, SyncSender, TryRecvError, sync_channel},
+        mpsc::{Receiver, TryRecvError, channel, sync_channel},
     },
     thread,
     time::{Duration, Instant},
@@ -24,7 +24,7 @@ use crate::{
     logs::LogStore,
     native,
     profile::{ProfileForm, normalized_profile_path, profile_language},
-    task::{self, TaskFinished, TaskStatus, WorkerEvent},
+    task::{self, TaskFinished, TaskStatus, WorkerEvent, WorkerEventSender},
     ui_text::ui_text,
     updates::{self, UpdateCheckError},
 };
@@ -71,7 +71,7 @@ struct AppState {
     lang: Lang,
     base: Option<AppOptions>,
     logs: LogStore,
-    sender: SyncSender<WorkerEvent>,
+    sender: WorkerEventSender,
     receiver: Receiver<WorkerEvent>,
     busy: bool,
     cancelling: bool,
@@ -91,12 +91,12 @@ struct AppState {
 
 impl AppState {
     fn new(lang: Lang, base: Option<AppOptions>) -> Self {
-        let (sender, receiver) = sync_channel(task::EVENT_QUEUE_CAPACITY);
+        let (sender, receiver) = channel();
         Self {
             lang,
             base,
             logs: LogStore::new(),
-            sender,
+            sender: WorkerEventSender::new(sender),
             receiver,
             busy: false,
             cancelling: false,
@@ -839,21 +839,10 @@ fn poll(state: &SharedState, window: &AppWindow) {
         processed += 1;
         match event {
             WorkerEvent::Log(text) => {
-                state.borrow_mut().logs.push(&text);
+                let mut state_ref = state.borrow_mut();
+                state_ref.sender.log_received();
+                state_ref.logs.push(&text);
                 log_changed = true;
-            }
-            WorkerEvent::Progress(value) => {
-                let value = i32::from(value);
-                if value > window.get_progress() {
-                    window.set_progress(value);
-                }
-                if window.get_busy() && !window.get_cancelling() {
-                    let lang = state.borrow().lang;
-                    window.set_status_text(
-                        format!("{} · {}%", tr(lang, "started_build"), window.get_progress())
-                            .into(),
-                    );
-                }
             }
             WorkerEvent::Retention {
                 options,
@@ -866,6 +855,19 @@ fn poll(state: &SharedState, window: &AppWindow) {
                 state.borrow_mut().pending_finish = Some(finished);
                 break;
             }
+        }
+    }
+    let progress = state.borrow().sender.take_progress();
+    if let Ok(value) = progress {
+        let value = i32::from(value);
+        if value > window.get_progress() {
+            window.set_progress(value);
+        }
+        if window.get_busy() && !window.get_cancelling() {
+            let lang = state.borrow().lang;
+            window.set_status_text(
+                format!("{} · {}%", tr(lang, "started_build"), window.get_progress()).into(),
+            );
         }
     }
     if log_changed {
@@ -954,7 +956,7 @@ fn open_output(state: &SharedState, window: &AppWindow) {
 
 fn copy_log(state: &SharedState, window: &AppWindow) {
     let text = window.get_log_text().to_string();
-    match native::set_clipboard_text(&text) {
+    match native::set_clipboard_text(window.window(), &text) {
         Ok(()) => {
             let lang = state.borrow().lang;
             notify_text(state, window, tr(lang, "copy_ok").into());

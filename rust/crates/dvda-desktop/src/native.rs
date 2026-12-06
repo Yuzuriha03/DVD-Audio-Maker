@@ -1,12 +1,20 @@
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use std::{cell::Cell, ffi::c_void, path::Path, ptr};
+use std::{
+    cell::Cell,
+    ffi::{OsStr, c_void},
+    os::windows::ffi::OsStrExt,
+    panic::{AssertUnwindSafe, catch_unwind},
+    path::Path,
+    ptr,
+    rc::Rc,
+};
 
 pub(crate) fn wide(value: &str) -> Vec<u16> {
-    use std::os::windows::ffi::OsStrExt;
-    std::ffi::OsStr::new(value)
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect()
+    wide_os(OsStr::new(value))
+}
+
+fn wide_os(value: &OsStr) -> Vec<u16> {
+    value.encode_wide().chain(std::iter::once(0)).collect()
 }
 
 pub(crate) fn default_ui_language() -> u16 {
@@ -20,19 +28,19 @@ pub(crate) fn local_time() -> (u16, u16, u16) {
 }
 
 pub(crate) fn open_path(path: &Path) -> Result<(), String> {
-    open_target(&path.to_string_lossy())
+    open_target(path.as_os_str())
 }
 
 pub(crate) fn open_url(url: &str) -> Result<(), String> {
     if !url.starts_with("https://") {
         return Err("Only HTTPS links are allowed".into());
     }
-    open_target(url)
+    open_target(OsStr::new(url))
 }
 
-fn open_target(target: &str) -> Result<(), String> {
+fn open_target(target: &OsStr) -> Result<(), String> {
     let verb = wide("open");
-    let target = wide(target);
+    let target = wide_os(target);
     let result = unsafe {
         ShellExecuteW(
             ptr::null_mut(),
@@ -76,11 +84,30 @@ const RESIZE_TIMER_ID: usize = 0x4456_4442;
 const RESIZE_TIMER_INTERVAL_MS: u32 = 10;
 
 struct ResizeState {
+    destroyed: Cell<bool>,
+    ticking_enabled: Cell<bool>,
     in_size_move: Cell<bool>,
     flushing_size: Cell<bool>,
     pending_size: Cell<Option<(usize, isize)>>,
     last_dispatched_size: Cell<Option<(u32, u32)>>,
     on_tick: Box<dyn Fn() -> bool>,
+}
+
+impl ResizeState {
+    fn tick(&self) -> bool {
+        if self.destroyed.get() || !self.ticking_enabled.get() {
+            return false;
+        }
+        match catch_unwind(AssertUnwindSafe(&self.on_tick)) {
+            Ok(animating) => animating,
+            Err(payload) => {
+                self.ticking_enabled.set(false);
+                // A custom panic payload may itself panic when dropped.
+                std::mem::forget(payload);
+                false
+            }
+        }
+    }
 }
 
 fn unpack_size(lparam: isize) -> (u32, u32) {
@@ -115,11 +142,16 @@ unsafe extern "system" fn resize_subclass_proc(
     uid_subclass: usize,
     ref_data: usize,
 ) -> isize {
-    let state_ptr = ref_data as *mut ResizeState;
+    let state_ptr = ref_data as *const ResizeState;
     if state_ptr.is_null() {
         return unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
     }
-    let state = unsafe { &*state_ptr };
+    // The registration owns a strong reference on this window thread. Hold
+    // another one until this call returns, even if dispatch destroys the window.
+    let state = unsafe {
+        Rc::increment_strong_count(state_ptr);
+        Rc::from_raw(state_ptr)
+    };
     match msg {
         WM_ENTERSIZEMOVE => {
             state.in_size_move.set(true);
@@ -144,16 +176,16 @@ unsafe extern "system" fn resize_subclass_proc(
             unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
         }
         WM_PAINT => {
-            flush_pending_size(hwnd, state);
+            flush_pending_size(hwnd, &state);
             if state.in_size_move.get() {
-                let _ = (state.on_tick)();
+                let _ = state.tick();
             }
             unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
         }
         WM_TIMER if wparam == RESIZE_TIMER_ID => {
             if state.in_size_move.get() {
-                let animating = (state.on_tick)();
-                if animating || state.pending_size.get().is_some() {
+                let animating = state.tick();
+                if !state.destroyed.get() && (animating || state.pending_size.get().is_some()) {
                     let _ = unsafe {
                         RedrawWindow(hwnd, ptr::null(), ptr::null_mut(), RDW_INTERNALPAINT)
                     };
@@ -165,18 +197,21 @@ unsafe extern "system" fn resize_subclass_proc(
             state.in_size_move.set(false);
             let _ = unsafe { KillTimer(hwnd, RESIZE_TIMER_ID) };
             let had_pending = state.pending_size.get().is_some();
-            flush_pending_size(hwnd, state);
-            let animating = (state.on_tick)();
-            if had_pending || animating {
+            flush_pending_size(hwnd, &state);
+            let animating = state.tick();
+            if !state.destroyed.get() && (had_pending || animating) {
                 let _ =
                     unsafe { RedrawWindow(hwnd, ptr::null(), ptr::null_mut(), RDW_INTERNALPAINT) };
             }
             unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
         }
         WM_NCDESTROY => {
-            let _ = unsafe { KillTimer(hwnd, RESIZE_TIMER_ID) };
-            let _ = unsafe { RemoveWindowSubclass(hwnd, Some(resize_subclass_proc), uid_subclass) };
-            drop(unsafe { Box::from_raw(state_ptr) });
+            if !state.destroyed.replace(true) {
+                let _ =
+                    unsafe { RemoveWindowSubclass(hwnd, Some(resize_subclass_proc), uid_subclass) };
+                let _ = unsafe { KillTimer(hwnd, RESIZE_TIMER_ID) };
+                drop(unsafe { Rc::from_raw(state_ptr) });
+            }
             unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
         }
         _ => unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) },
@@ -206,7 +241,9 @@ pub(crate) fn install_smooth_resize(
     {
         return true;
     }
-    let state = Box::into_raw(Box::new(ResizeState {
+    let state = Rc::into_raw(Rc::new(ResizeState {
+        destroyed: Cell::new(false),
+        ticking_enabled: Cell::new(true),
         in_size_move: Cell::new(false),
         flushing_size: Cell::new(false),
         pending_size: Cell::new(None),
@@ -222,7 +259,7 @@ pub(crate) fn install_smooth_resize(
         )
     } == 0
     {
-        drop(unsafe { Box::from_raw(state) });
+        drop(unsafe { Rc::from_raw(state) });
         return false;
     }
     true
@@ -282,13 +319,17 @@ impl Drop for ClipboardGuard {
     }
 }
 
-pub(crate) fn set_clipboard_text(text: &str) -> Result<(), String> {
-    let data: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
-    if unsafe { OpenClipboard(ptr::null_mut()) } == 0 {
-        return Err(std::io::Error::last_os_error().to_string());
+struct ClipboardMemory(*mut c_void);
+
+impl Drop for ClipboardMemory {
+    fn drop(&mut self) {
+        unsafe { GlobalFree(self.0) };
     }
-    let _clipboard = ClipboardGuard;
-    unsafe { EmptyClipboard() };
+}
+
+pub(crate) fn set_clipboard_text(window: &slint::Window, text: &str) -> Result<(), String> {
+    let owner = window_hwnd(window).ok_or("Clipboard owner window is unavailable")?;
+    let data: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
     let bytes = data
         .len()
         .checked_mul(2)
@@ -297,17 +338,24 @@ pub(crate) fn set_clipboard_text(text: &str) -> Result<(), String> {
     if handle.is_null() {
         return Err(std::io::Error::last_os_error().to_string());
     }
+    let memory = ClipboardMemory(handle);
     let destination = unsafe { GlobalLock(handle).cast::<u16>() };
     if destination.is_null() {
-        unsafe { GlobalFree(handle) };
         return Err(std::io::Error::last_os_error().to_string());
     }
     unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), destination, data.len()) };
     unsafe { GlobalUnlock(handle) };
-    if unsafe { SetClipboardData(13, handle) }.is_null() {
-        unsafe { GlobalFree(handle) };
+    if unsafe { OpenClipboard(owner) } == 0 {
         return Err(std::io::Error::last_os_error().to_string());
     }
+    let _clipboard = ClipboardGuard;
+    if unsafe { EmptyClipboard() } == 0 {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    if unsafe { SetClipboardData(13, handle) }.is_null() {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    std::mem::forget(memory);
     Ok(())
 }
 

@@ -6,16 +6,18 @@ use crate::{
         AV_DISPOSITION_ATTACHED_PIC, EINVAL, EIO, ENOMEM, EOF, EXIT, Format, INVALID, Interrupt,
         Rational, av_channel_layout_default, av_channel_layout_from_mask, av_dict_free,
         av_dict_iterate, av_dict_set, av_find_input_format, av_get_bits_per_sample,
-        av_get_media_type_string, av_log_format_line2, av_log_set_callback, av_packet_alloc,
-        av_packet_free, av_packet_unref, av_read_frame, av_rescale, av_strerror, avcodec_get_name,
-        avformat_alloc_context, avformat_close_input, avformat_find_stream_info,
-        avformat_new_stream, avformat_open_input, done, streams, text,
+        av_get_media_type_string, av_log_default_callback, av_log_format_line2,
+        av_log_set_callback, av_packet_alloc, av_packet_free, av_packet_unref, av_read_frame,
+        av_rescale, av_strerror, avcodec_get_name, avformat_alloc_context, avformat_close_input,
+        avformat_find_stream_info, avformat_new_stream, avformat_open_input, done, streams, text,
     },
 };
 use std::{
+    cell::Cell,
     ffi::{CStr, CString, c_char, c_void},
     io::Write,
     ptr,
+    sync::Once,
 };
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -35,8 +37,17 @@ pub struct Request {
     pub output: *const c_char,
     pub tags: *const *const c_char,
 }
+const AV_LOG_ERROR: i32 = 16;
+static INSTALL_LOGGER: Once = Once::new();
+
+#[derive(Clone, Copy)]
+pub(crate) enum LogTarget {
+    Media(Call),
+    Menu,
+}
+
 thread_local! {
-    static ACTIVE: std::cell::Cell<Option<Call>> = const { std::cell::Cell::new(None) };
+    static ACTIVE: Cell<Option<LogTarget>> = const { Cell::new(None) };
 }
 unsafe extern "C" fn logger(
     context: *mut c_void,
@@ -44,11 +55,15 @@ unsafe extern "C" fn logger(
     format: *const c_char,
     arguments: *mut c_char,
 ) {
-    if level > 16 {
-        return;
-    }
-    let Some(call) = ACTIVE.with(std::cell::Cell::get) else {
-        return;
+    let call = match ACTIVE.try_with(Cell::get).ok().flatten() {
+        Some(LogTarget::Media(call)) if level <= AV_LOG_ERROR => call,
+        Some(_) if level > AV_LOG_ERROR => return,
+        Some(LogTarget::Menu) | None => {
+            // SAFETY: FFmpeg supplied these arguments to its log callback.
+            unsafe { av_log_default_callback(context, level, format, arguments) };
+            return;
+        }
+        Some(LogTarget::Media(_)) => return,
     };
     let mut buffer = [0i8; 2048];
     let mut print_prefix = 0;
@@ -70,10 +85,28 @@ unsafe extern "C" fn logger(
         unsafe { emit(call.state, 2, buffer.as_ptr().cast()) };
     }
 }
-struct ActiveGuard(Option<Call>);
-impl Drop for ActiveGuard {
+pub(crate) struct LogGuard(Option<LogTarget>);
+
+impl LogGuard {
+    pub(crate) fn new(target: LogTarget) -> Self {
+        // SAFETY: Once serializes installation of the process-wide callback.
+        INSTALL_LOGGER.call_once(|| unsafe { av_log_set_callback(Some(logger)) });
+        Self(ACTIVE.with(|active| active.replace(Some(target))))
+    }
+}
+
+impl Drop for LogGuard {
     fn drop(&mut self) {
         ACTIVE.with(|active| active.set(self.0));
+    }
+}
+
+struct InputFormat(*mut Format);
+
+impl Drop for InputFormat {
+    fn drop(&mut self) {
+        // SAFETY: the guard owns the context, and FFmpeg accepts a null context.
+        unsafe { avformat_close_input(&raw mut self.0) };
     }
 }
 pub(crate) unsafe extern "C" fn interrupted(state: *mut c_void) -> i32 {
@@ -313,7 +346,8 @@ unsafe fn run(
         } else {
             None
         };
-        let mut format = avformat_alloc_context();
+        let mut input = InputFormat(avformat_alloc_context());
+        let format = input.0;
         if format.is_null() {
             return Err(ENOMEM);
         }
@@ -436,13 +470,14 @@ unsafe fn run(
                 ))?;
             }
             let opened = avformat_open_input(
-                &raw mut format,
+                &raw mut input.0,
                 input_url.as_ptr(),
                 forced,
                 &raw mut input_options,
             );
             av_dict_free(&raw mut input_options);
             done(opened)?;
+            let format = input.0;
             done(avformat_find_stream_info(format, ptr::null_mut()))?;
             match request.operation {
                 1 => {
@@ -456,7 +491,6 @@ unsafe fn run(
                 _ => Err(EINVAL),
             }
         })();
-        avformat_close_input(&raw mut format);
         result
     }
 }
@@ -484,8 +518,7 @@ pub unsafe extern "C" fn dvdamedia_run(
             state,
         };
         let _media_job = crate::win::media_job();
-        av_log_set_callback(Some(logger));
-        let _active = ActiveGuard(ACTIVE.with(|active| active.replace(Some(call))));
+        let _log = LogGuard::new(LogTarget::Media(call));
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             run(&*request, &mut call, None)
         }))
@@ -525,8 +558,7 @@ pub unsafe fn audio_sink(
             return EINVAL;
         }
         let _media_job = crate::win::media_job();
-        av_log_set_callback(Some(logger));
-        let _active = ActiveGuard(ACTIVE.with(|active| active.replace(Some(*call))));
+        let _log = LogGuard::new(LogTarget::Media(*call));
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             run(request, call, Some(sink))
         }))

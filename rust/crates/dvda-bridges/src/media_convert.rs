@@ -9,15 +9,14 @@ use crate::{
         EAGAIN, EINVAL, EIO, ENOMEM, EOF, EXIT, Format, Frame, INVALID, Interrupt, Packet,
         Rational, av_audio_fifo_alloc, av_audio_fifo_free, av_audio_fifo_read, av_audio_fifo_size,
         av_audio_fifo_write, av_channel_layout_channel_from_index, av_channel_layout_copy,
-        av_dict_free, av_dict_set, av_dict_set_int, av_find_best_stream, av_frame_alloc,
-        av_frame_free, av_frame_get_buffer, av_frame_unref, av_free, av_freep,
-        av_interleaved_write_frame, av_md5_alloc, av_md5_final, av_md5_init, av_md5_update,
-        av_opt_set, av_packet_alloc, av_packet_clone, av_packet_free, av_packet_rescale_ts,
-        av_packet_unref, av_read_frame, av_rescale, av_samples_alloc_array_and_samples,
-        av_write_trailer, avcodec_alloc_context3, avcodec_find_decoder, avcodec_find_encoder,
-        avcodec_free_context, avcodec_open2, avcodec_parameters_copy,
-        avcodec_parameters_from_context, avcodec_parameters_to_context, avcodec_receive_frame,
-        avcodec_receive_packet, avcodec_send_frame, avcodec_send_packet,
+        av_dict_set, av_dict_set_int, av_find_best_stream, av_frame_alloc, av_frame_free,
+        av_frame_get_buffer, av_frame_unref, av_free, av_freep, av_interleaved_write_frame,
+        av_md5_alloc, av_md5_final, av_md5_init, av_md5_update, av_opt_set, av_packet_alloc,
+        av_packet_clone, av_packet_free, av_packet_rescale_ts, av_packet_unref, av_read_frame,
+        av_rescale, av_samples_alloc_array_and_samples, av_write_trailer, avcodec_alloc_context3,
+        avcodec_find_decoder, avcodec_find_encoder, avcodec_free_context, avcodec_open2,
+        avcodec_parameters_copy, avcodec_parameters_from_context, avcodec_parameters_to_context,
+        avcodec_receive_frame, avcodec_receive_packet, avcodec_send_frame, avcodec_send_packet,
         avformat_alloc_output_context2, avformat_free_context, avformat_new_stream,
         avformat_write_header, avio_closep, avio_open2, done, streams, swr_alloc_set_opts2,
         swr_convert, swr_free, swr_get_out_samples, swr_init, sws_freeContext, sws_getContext,
@@ -308,16 +307,15 @@ impl Audio<'_> {
             if (*(*self.output).oformat()).flags() & AVFMT_GLOBALHEADER != 0 {
                 *(*self.encoder).flags_ptr() |= AV_CODEC_FLAG_GLOBAL_HEADER;
             }
-            let mut options = ptr::null_mut();
-            av_dict_set_int(
-                &raw mut options,
+            let mut options = crate::ffmpeg::Dictionary(ptr::null_mut());
+            done(av_dict_set_int(
+                &raw mut options.0,
                 c"compression_level".as_ptr(),
                 i64::from(request.compression),
                 0,
-            );
-            let status = avcodec_open2(self.encoder, codec, &raw mut options);
-            av_dict_free(&raw mut options);
-            done(status)?;
+            ))?;
+            done(avcodec_open2(self.encoder, codec, &raw mut options.0))?;
+            drop(options);
             let stream = avformat_new_stream(self.output, ptr::null());
             if stream.is_null() {
                 return Err(ENOMEM);
@@ -858,6 +856,17 @@ pub(crate) unsafe fn audio_input(
         if codec.is_null() && !pcm {
             return Err(-1_128_613_112);
         }
+        let source_bits = match (*parameters).bits_per_raw_sample() {
+            bits if bits > 0 => u16::try_from(bits).map_err(|_| EINVAL)?,
+            _ => match (*parameters).codec_id() {
+                AV_CODEC_ID_PCM_S8 | AV_CODEC_ID_PCM_U8 => 8,
+                AV_CODEC_ID_PCM_S16LE => 16,
+                AV_CODEC_ID_PCM_S24LE => 24,
+                AV_CODEC_ID_PCM_S32LE | AV_CODEC_ID_PCM_F32LE => 32,
+                AV_CODEC_ID_PCM_F64LE => 64,
+                _ => 0,
+            },
+        };
         let mut a = Audio {
             decoder: avcodec_alloc_context3(codec),
             frame: av_frame_alloc(),
@@ -875,17 +884,7 @@ pub(crate) unsafe fn audio_input(
             input_rate: 0,
             initialized: false,
             source_pcm: pcm,
-            source_bits: match (*parameters).bits_per_raw_sample() {
-                bits if bits > 0 => u16::try_from(bits).map_err(|_| EINVAL)?,
-                _ => match (*parameters).codec_id() {
-                    AV_CODEC_ID_PCM_S8 | AV_CODEC_ID_PCM_U8 => 8,
-                    AV_CODEC_ID_PCM_S16LE => 16,
-                    AV_CODEC_ID_PCM_S24LE => 24,
-                    AV_CODEC_ID_PCM_S32LE | AV_CODEC_ID_PCM_F32LE => 32,
-                    AV_CODEC_ID_PCM_F64LE => 64,
-                    _ => 0,
-                },
-            },
+            source_bits,
             source_float: matches!(
                 (*parameters).codec_id(),
                 AV_CODEC_ID_PCM_F32LE | AV_CODEC_ID_PCM_F64LE

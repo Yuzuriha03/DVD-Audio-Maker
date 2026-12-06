@@ -20,6 +20,14 @@ pub const EAGAIN: i32 = -11;
 pub const ENOMEM: i32 = -12;
 pub const EIO: i32 = -5;
 pub const EINVAL: i32 = -22;
+
+pub(crate) struct Dictionary(pub(crate) *mut c_void);
+
+impl Drop for Dictionary {
+    fn drop(&mut self) {
+        unsafe { av_dict_free(&raw mut self.0) };
+    }
+}
 unsafe extern "C" {
     pub fn avformat_alloc_context() -> *mut Format;
     pub fn avformat_open_input(
@@ -107,6 +115,12 @@ unsafe extern "C" {
     pub fn av_rescale(a: i64, b: i64, c: i64) -> i64;
     pub fn av_log_set_callback(
         callback: Option<unsafe extern "C" fn(*mut c_void, i32, *const c_char, *mut c_char)>,
+    );
+    pub(crate) fn av_log_default_callback(
+        context: *mut c_void,
+        level: i32,
+        format: *const c_char,
+        arguments: *mut c_char,
     );
     pub fn av_log_set_level(level: i32);
     pub fn av_log_get_level() -> i32;
