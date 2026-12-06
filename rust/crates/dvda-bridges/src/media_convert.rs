@@ -378,9 +378,11 @@ impl Audio<'_> {
                 (*self.output).interrupt_callback_ptr(),
                 ptr::null_mut(),
             ))?;
-            let status = avformat_write_header(self.output, &raw mut options);
-            av_dict_free(&raw mut options);
-            done(status)?;
+            let mut header_options = crate::ffmpeg::Dictionary(ptr::null_mut());
+            done(avformat_write_header(
+                self.output,
+                &raw mut header_options.0,
+            ))?;
             if !cover.is_null() {
                 let mut picture = av_packet_clone((*cover).attached_pic_ptr());
                 if picture.is_null() {
