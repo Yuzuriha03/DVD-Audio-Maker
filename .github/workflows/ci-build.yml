@@ -116,15 +116,15 @@ jobs:
             [[ -z "$file" ]] && continue
             case "$file" in
               # Windows-only paths (x64 & ARM64)
-              rust/crates/dvda-desktop/*|rust/crates/dvda-cli/*|rust/crates/dvda-toolchain/*|tools/win-build/*|assets/dvd-audio-maker.ico|build.cmd|cli.cmd|gui*.cmd)
+              rust/crates/dvda-desktop/*|rust/crates/dvda-cli/*|rust/crates/dvda-toolchain/*|tools/win-build/*|assets/*|build.cmd|cli.cmd|gui*.cmd)
                 WIN=true
                 ;;
               # Android-only paths
               apps/android/*|tools/android/*|rust/crates/dvda-android/*)
                 AND=true
                 ;;
-              # Shared Rust workspace / shared crates / master icon / workflow itself
-              rust/*|.cargo/*|assets/dvd-audio-maker.png|.github/workflows/ci-build.yml)
+              # Shared Rust workspace / shared crates / workflow itself
+              rust/*|.cargo/*|.github/workflows/ci-build.yml)
                 WIN=true
                 AND=true
                 ;;

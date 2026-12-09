@@ -127,7 +127,6 @@ try {
         $icons += Join-Path $app "android/app/src/main/res/mipmap-$density/ic_launcher.png"
         $icons += Join-Path $app "android/app/src/main/res/drawable-$density/ic_stat_dvda.png"
     }
-    $icons += Join-Path $root "assets/dvd-audio-maker.png"
     foreach ($icon in $icons) {
         if (-not (Test-Path -LiteralPath $icon -PathType Leaf)) {
             throw "Icon is missing (run tools/android/generate-icons.py): $icon"
