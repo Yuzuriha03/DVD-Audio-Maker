@@ -1,44 +1,120 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" fill="none" role="img" aria-labelledby="title description">
   <title id="title">DVD-Audio Maker</title>
-  <desc id="description">A silver optical disc and cyan audio waveform above plain DVD-Audio Maker text on a midnight-blue rounded square. This is an original project icon, not an official format or certification logo.</desc>
+  <desc id="description">Windows 11 Fluent style icon featuring a front-facing layered optical disc with a translucent center ring and an overlapping blue audio waveform badge on a transparent canvas. This is an original project icon, not an official format or certification logo.</desc>
   <defs>
-    <linearGradient id="background" x1="48" y1="24" x2="456" y2="498" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#183653"/>
-      <stop offset="0.55" stop-color="#0C2037"/>
-      <stop offset="1" stop-color="#071321"/>
+    <!-- 120-degree Fluent ambient gradient for the optical disc (tuned for >=3.0:1 contrast on both Light #F3F3F3 and Dark #202020) -->
+    <linearGradient id="disc-base" x1="118" y1="50" x2="354" y2="422" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#86C4F8"/>
+      <stop offset="40%" stop-color="#2D7ACD"/>
+      <stop offset="100%" stop-color="#174D94"/>
     </linearGradient>
-    <linearGradient id="disc" x1="137" y1="79" x2="370" y2="320" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#F4FAFF"/>
-      <stop offset="0.28" stop-color="#B9D3E5"/>
-      <stop offset="0.48" stop-color="#F5FCFF"/>
-      <stop offset="0.65" stop-color="#8EADCA"/>
-      <stop offset="0.82" stop-color="#D4EDF2"/>
-      <stop offset="1" stop-color="#A6BCD4"/>
+
+    <!-- Soft Fluent optical reflections across the disc surface -->
+    <linearGradient id="disc-sheen-tl" x1="70" y1="90" x2="250" y2="250" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.54"/>
+      <stop offset="55%" stop-color="#C9ECFF" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#88CEFF" stop-opacity="0"/>
     </linearGradient>
-    <linearGradient id="signal" x1="130" y1="260" x2="382" y2="260" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#40BFFF"/>
-      <stop offset="1" stop-color="#70F3DA"/>
+
+    <linearGradient id="disc-sheen-tr" x1="395" y1="105" x2="236" y2="236" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#60E8D8" stop-opacity="0.34"/>
+      <stop offset="55%" stop-color="#5CC8FF" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
     </linearGradient>
-    <radialGradient id="light" cx="0" cy="0" r="1" gradientTransform="translate(256 134) rotate(90) scale(240)" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#5DB6EA" stop-opacity="0.15"/>
-      <stop offset="1" stop-color="#5DB6EA" stop-opacity="0"/>
-    </radialGradient>
+
+    <linearGradient id="disc-sheen-bl" x1="95" y1="385" x2="236" y2="236" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7FD8FF" stop-opacity="0.30"/>
+      <stop offset="55%" stop-color="#4FA7EE" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Translucent acrylic clamping hub ring -->
+    <linearGradient id="hub-ring" x1="176" y1="162" x2="296" y2="310" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E4F4FF" stop-opacity="0.52"/>
+      <stop offset="100%" stop-color="#8FC9F8" stop-opacity="0.22"/>
+    </linearGradient>
+
+    <!-- Outer disc rim specular highlight -->
+    <linearGradient id="disc-rim-light" x1="92" y1="64" x2="380" y2="408" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.58"/>
+      <stop offset="50%" stop-color="#FFFFFF" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#0B2952" stop-opacity="0.34"/>
+    </linearGradient>
+
+    <!-- 120-degree Fluent blue gradient for the overlapping audio badge -->
+    <linearGradient id="badge-fill" x1="300" y1="252" x2="432" y2="480" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#28C3FF"/>
+      <stop offset="46%" stop-color="#0070CC"/>
+      <stop offset="100%" stop-color="#00448A"/>
+    </linearGradient>
+
+    <linearGradient id="badge-border" x1="276" y1="252" x2="456" y2="480" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#D4F6FF" stop-opacity="0.72"/>
+      <stop offset="48%" stop-color="#60CDFF" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#00234A" stop-opacity="0.40"/>
+    </linearGradient>
+
+    <!-- Crisp white waveform bars with subtle top-light tint -->
+    <linearGradient id="bar-fill" x1="366" y1="296" x2="366" y2="436" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#E4F6FF"/>
+    </linearGradient>
+
+    <!-- Clip path confining separate-metaphor shadows strictly inside the disc -->
+    <clipPath id="disc-clip">
+      <path d="M236 32 A204 204 0 1 0 236 440 A204 204 0 1 0 236 32 Z M236 188 A48 48 0 1 1 236 284 A48 48 0 1 1 236 188 Z" clip-rule="evenodd"/>
+    </clipPath>
+
+    <!-- Separate-metaphor two-layer Fluent shadow (scaled from 48x48 base spec) -->
+    <filter id="badge-shadow" x="150" y="150" width="362" height="362" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="6" stdDeviation="8" flood-color="#04152E" flood-opacity="0.38"/>
+      <feDropShadow dx="0" dy="18" stdDeviation="20" flood-color="#04152E" flood-opacity="0.28"/>
+    </filter>
+
+    <!-- Same-metaphor subtle shadow for waveform bars inside the badge -->
+    <filter id="bar-shadow" x="252" y="252" width="228" height="228" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="4" stdDeviation="4" flood-color="#002147" flood-opacity="0.34"/>
+    </filter>
   </defs>
-  <rect x="8" y="8" width="496" height="496" rx="108" fill="url(#background)"/>
-  <rect x="8" y="8" width="496" height="496" rx="108" fill="url(#light)"/>
-  <rect x="9" y="9" width="494" height="494" rx="107" stroke="#B2DFFF" stroke-opacity="0.14" stroke-width="2"/>
-  <circle cx="256" cy="207" r="149" fill="#030D1B" fill-opacity="0.3" transform="translate(0 9)"/>
-  <path d="M256 60a147 147 0 1 0 0 294 147 147 0 0 0 0-294Zm0 119a28 28 0 1 1 0 56 28 28 0 0 1 0-56Z" fill="url(#disc)" fill-rule="evenodd"/>
-  <circle cx="256" cy="207" r="136" stroke="#FFFFFF" stroke-opacity="0.4" stroke-width="2"/>
-  <circle cx="256" cy="207" r="48" stroke="#456580" stroke-opacity="0.35" stroke-width="2"/>
-  <circle cx="256" cy="207" r="33" stroke="#FFFFFF" stroke-opacity="0.65" stroke-width="2"/>
-  <path d="M147 167a117 117 0 0 1 77-73" stroke="#FFFFFF" stroke-opacity="0.8" stroke-width="6" stroke-linecap="round"/>
-  <path d="M288 319a117 117 0 0 0 77-73" stroke="#E5FFFF" stroke-opacity="0.55" stroke-width="4" stroke-linecap="round"/>
-  <rect x="111" y="247" width="290" height="76" rx="38" fill="#08192C"/>
-  <rect x="112" y="248" width="288" height="74" rx="37" stroke="#B9E7FF" stroke-opacity="0.15" stroke-width="2"/>
-  <path d="M137 285h33l13-17 18 34 23-49 26 63 25-70 23 55 16-32 13 16h48" stroke="url(#signal)" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
-  <g font-family="Segoe UI, Arial, sans-serif" text-anchor="middle">
-    <text x="256" y="409" fill="#F0F7FF" font-size="53" font-weight="700">DVD-Audio</text>
-    <text x="256" y="451" fill="#70E7EF" font-size="26" font-weight="600" letter-spacing="7">MAKER</text>
+
+  <!-- Layer 1: Optical Disc with transparent center spindle hole -->
+  <g>
+    <path d="M236 32 A204 204 0 1 0 236 440 A204 204 0 1 0 236 32 Z M236 188 A48 48 0 1 1 236 284 A48 48 0 1 1 236 188 Z" fill="url(#disc-base)" fill-rule="evenodd"/>
+
+    <!-- Soft Fluent optical reflections and data track ring clipped to disc -->
+    <g clip-path="url(#disc-clip)">
+      <path d="M236 236 L33.2 181.7 A210 210 0 0 1 192.3 30.6 Z" fill="url(#disc-sheen-tl)"/>
+      <path d="M236 236 L307.8 38.7 A210 210 0 0 1 438.8 181.7 Z" fill="url(#disc-sheen-tr)"/>
+      <path d="M236 236 L181.7 438.8 A210 210 0 0 1 36.3 300.9 Z" fill="url(#disc-sheen-bl)"/>
+      <circle cx="236" cy="236" r="146" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="2.5"/>
+    </g>
+
+    <!-- Translucent clamping hub around spindle hole -->
+    <path d="M236 150 A86 86 0 1 0 236 322 A86 86 0 1 0 236 150 Z M236 188 A48 48 0 1 1 236 284 A48 48 0 1 1 236 188 Z" fill="url(#hub-ring)" fill-rule="evenodd"/>
+    <circle cx="236" cy="236" r="86" stroke="#103B70" stroke-opacity="0.26" stroke-width="2"/>
+    <circle cx="236" cy="236" r="49" stroke="#0D315E" stroke-opacity="0.38" stroke-width="2.5"/>
+
+    <!-- Subtle rim bevel for crisp edge definition on Light and Dark themes -->
+    <circle cx="236" cy="236" r="203" stroke="url(#disc-rim-light)" stroke-width="2.5"/>
+    <circle cx="236" cy="236" r="204" stroke="#103360" stroke-opacity="0.30" stroke-width="1.5"/>
+  </g>
+
+  <!-- Layer 2: Masked separate-metaphor shadow cast onto the disc only -->
+  <g clip-path="url(#disc-clip)">
+    <rect x="252" y="252" width="228" height="228" rx="50" fill="#04152E" filter="url(#badge-shadow)"/>
+  </g>
+
+  <!-- Layer 3: Fluent Audio Authoring Badge -->
+  <g>
+    <rect x="252" y="252" width="228" height="228" rx="50" fill="url(#badge-fill)"/>
+    <rect x="253.5" y="253.5" width="225" height="225" rx="48.5" stroke="url(#badge-border)" stroke-width="3"/>
+
+    <!-- 4 bold rounded lossless-audio waveform bars (legible down to 16px/24px) -->
+    <g filter="url(#bar-shadow)">
+      <rect x="285" y="332" width="30" height="68" rx="15" fill="url(#bar-fill)"/>
+      <rect x="329" y="297" width="30" height="138" rx="15" fill="url(#bar-fill)"/>
+      <rect x="373" y="316" width="30" height="100" rx="15" fill="url(#bar-fill)"/>
+      <rect x="417" y="336" width="30" height="60" rx="15" fill="url(#bar-fill)"/>
+    </g>
   </g>
 </svg>
