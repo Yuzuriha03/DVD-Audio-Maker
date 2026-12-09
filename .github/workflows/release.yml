@@ -576,22 +576,10 @@ jobs:
           python3 - <<'PYTHON'
           from zipfile import ZipFile
 
-          with open("app-release.apk", "rb") as apk_file, ZipFile(apk_file) as apk:
+          with ZipFile("app-release.apk") as apk:
               names = apk.namelist()
               if "assets/fonts/DvdaNotoCJK-Regular.ttc.xz" not in names:
                   raise SystemExit("CI Android APK is missing the bundled menu font.")
-
-              for name in names:
-                  entry = name.upper()
-                  if entry.startswith("META-INF/") and entry.endswith((".RSA", ".DSA", ".EC")):
-                      raise SystemExit(f"CI Android APK contains a JAR signature: {name}")
-
-              # APK Signature Scheme v2 and newer use a block before the central directory.
-              magic = b"APK Sig Block 42"
-              if apk.start_dir >= len(magic):
-                  apk_file.seek(apk.start_dir - len(magic))
-                  if apk_file.read(len(magic)) == magic:
-                      raise SystemExit("CI Android APK contains an APK signing block.")
           PYTHON
 
       - name: Download unsigned Android APK
@@ -626,20 +614,48 @@ jobs:
           set -euo pipefail
           mkdir -p dist-release
           APK_OUT="dist-release/DVD-Audio-Maker-${RELEASE_VERSION}-android-arm64.apk"
+          BUILD_TOOLS="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}/build-tools/37.0.0"
+          APKSIGNER="$BUILD_TOOLS/apksigner"
+          ZIPALIGN="$BUILD_TOOLS/zipalign"
+
           if [[ -n "${DVDA_KEYSTORE_BASE64:-}" ]]; then
             if [[ -z "${DVDA_KEYSTORE_PASSWORD:-}" || -z "${DVDA_KEY_ALIAS:-}" ]]; then
               echo "DVDA_KEYSTORE_PASSWORD and DVDA_KEY_ALIAS must be set when DVDA_KEYSTORE_BASE64 is configured." >&2
               exit 1
             fi
+            umask 077
             KEYSTORE="$(mktemp "$RUNNER_TEMP/release.keystore.XXXXXX")"
-            trap 'rm -f -- "$KEYSTORE"' EXIT
+            CERT_DER="$(mktemp "$RUNNER_TEMP/release.cert.XXXXXX")"
+            trap 'rm -f -- "$KEYSTORE" "$CERT_DER"' EXIT
             printf '%s' "$DVDA_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$KEYSTORE"
             export DVDA_KEY_PASSWORD="${DVDA_KEY_PASSWORD:-$DVDA_KEYSTORE_PASSWORD}"
-            APKSIGNER="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}/build-tools/37.0.0/apksigner"
-            "$APKSIGNER" sign --ks "$KEYSTORE" --ks-key-alias "$DVDA_KEY_ALIAS" \
-              --ks-pass env:DVDA_KEYSTORE_PASSWORD --key-pass env:DVDA_KEY_PASSWORD \
-              --out "$APK_OUT" app-release.apk
+
+            keytool -exportcert -keystore "$KEYSTORE" -alias "$DVDA_KEY_ALIAS" \
+              -storepass:env DVDA_KEYSTORE_PASSWORD -file "$CERT_DER" >/dev/null 2>&1
+            EXPECTED_CERT_SHA256="$(sha256sum "$CERT_DER" | awk '{print tolower($1)}')"
+            if [[ ! "$EXPECTED_CERT_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "Failed to compute release certificate SHA-256 digest." >&2
+              exit 1
+            fi
+
+            ALREADY_RELEASE_SIGNED=false
+            if CERT_OUT="$("$APKSIGNER" verify --print-certs app-release.apk 2>/dev/null)"; then
+              DIGESTS="$(printf '%s\n' "$CERT_OUT" | awk '/^Signer #[0-9]+ certificate SHA-256 digest:/ {print tolower($NF)}')"
+              if [[ "$DIGESTS" == "$EXPECTED_CERT_SHA256" ]]; then
+                ALREADY_RELEASE_SIGNED=true
+              fi
+            fi
+
+            if [[ "$ALREADY_RELEASE_SIGNED" == "true" ]]; then
+              echo "CI Android APK already verified with release signing certificate ($EXPECTED_CERT_SHA256); reusing verbatim."
+              cp app-release.apk "$APK_OUT"
+            else
+              "$APKSIGNER" sign --ks "$KEYSTORE" --ks-key-alias "$DVDA_KEY_ALIAS" \
+                --ks-pass env:DVDA_KEYSTORE_PASSWORD --key-pass env:DVDA_KEY_PASSWORD \
+                --out "$APK_OUT" app-release.apk
+            fi
             "$APKSIGNER" verify --print-certs "$APK_OUT"
+            "$ZIPALIGN" -c -P 16 4 "$APK_OUT"
           elif [[ "$ALLOW_UNSIGNED" != "1" ]]; then
             echo "Android release signing secrets (DVDA_KEYSTORE_BASE64, DVDA_KEYSTORE_PASSWORD, DVDA_KEY_ALIAS) are required." >&2
             exit 1

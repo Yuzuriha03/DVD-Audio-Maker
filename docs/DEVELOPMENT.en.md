@@ -118,10 +118,16 @@ pinned `*_SHA256` constants in both `ci-build.yml` and `release.yml`.
 - The Windows jobs build and validate the x64 and ARM64 single EXEs with
   `build-rust-author.py`, `dvda-toolchain package --single-exe`, and
   `test-rust-package.py`.
-- The Android build job produces an unsigned ARM64 release APK and checks its
-  alignment with `zipalign -c -P 16 4`. Flutter and Gradle run without access to
-  the keystore or signing secrets. The isolated `sign-android-release` job
-  signs the APK with `apksigner sign` and checks it with `apksigner verify`.
+- Flutter and Gradle build an unsigned ARM64 release APK and verify its
+  alignment with `zipalign -c -P 16 4`, without access to the keystore or
+  signing secrets. The isolated post-build signing step (both in
+  `ci-build.yml` on `main`/dispatch runs and in `release.yml`'s
+  `sign-android-release` job) signs the APK with `apksigner sign` and verifies
+  it with `apksigner verify` and `zipalign`, producing an installable,
+  release-signed CI APK whenever `DVDA_KEYSTORE_*` secrets are configured
+  (falling back to an ephemeral debug key only when secrets are unavailable).
+  When reusing a CI APK, `sign-android-release` verifies its certificate SHA-256
+  digest matches the configured release keystore before copying verbatim.
   Configure `DVDA_KEYSTORE_BASE64`, `DVDA_KEYSTORE_PASSWORD`, `DVDA_KEY_ALIAS`,
   and optional `DVDA_KEY_PASSWORD` under repository
   **Settings → Secrets and variables → Actions**.

@@ -24,7 +24,7 @@ Windows 标准发布资产为两个单文件 EXE：`DVD-Audio-Maker-<版本>-win
 
 - 从隐藏的 `prebuilt-deps` 草稿 Release 下载预编译静态 FFmpeg、`menu-assets.zip` 和 `DvdaNotoCJK-Regular.ttc`。解压前按固定的 SHA-256 校验值验证各归档，打包前按固定的 SHA-256 校验值验证字体，任一校验失败都会中止构建。解压后还按 `build-manifest.json` 核对 Windows `.lib` 的字节数和 SHA-256。
 - 用 `build-rust-author.py`、`dvda-toolchain package --single-exe` 和 `test-rust-package.py` 构建并校验 Windows x64 与 Windows ARM64 单 EXE。
-- 构建未签名的 Android ARM64 Release APK，内置已校验的菜单字体，并用 `zipalign -c -P 16 4` 验证对齐。Flutter/Gradle 执行期间不接触签名密钥库或签名 secrets。独立的 `sign-android-release` 任务使用 `apksigner sign` 签名，再用 `apksigner verify` 验签。仓库的 **Settings → Secrets and variables → Actions** 中配置 `DVDA_KEYSTORE_BASE64`、`DVDA_KEYSTORE_PASSWORD`、`DVDA_KEY_ALIAS` 和可选的 `DVDA_KEY_PASSWORD`。
+- Flutter/Gradle 构建未签名的 Android ARM64 Release APK（内置已校验的菜单字体，并用 `zipalign -c -P 16 4` 验证对齐），执行期间不接触签名密钥库或签名 secrets。随后的独立签名步骤（`ci-build.yml` 与 `release.yml` 中的 `sign-android-release`）使用 `apksigner` 结合 `DVDA_KEYSTORE_*` 完成签名并用 `apksigner verify` 与 `zipalign` 验签；`ci-build.yml` 会在推送 `main` 和手动触发时直接产出正式签名的可安装 CI APK（无密钥 secrets 时回退为临时调试签名），`release.yml` 在复用 CI 产物时先通过证书 SHA-256 校验与正式密钥匹配后再直接沿用。仓库的 **Settings → Secrets and variables → Actions** 中配置 `DVDA_KEYSTORE_BASE64`、`DVDA_KEYSTORE_PASSWORD`、`DVDA_KEY_ALIAS` 和可选的 `DVDA_KEY_PASSWORD`。
 - 校验推送的标签解析到 `GITHUB_SHA`，并拒绝用草稿运行覆盖已公开发布的 Release。发布任务从 `UPDATELOG.md` 提取对应版本的中文、English、日本語更新说明并附加三平台 SHA-256 校验表，将 `DVD-Audio-Maker-vX.Y.Z-win-x64.exe`、`DVD-Audio-Maker-vX.Y.Z-win-arm64.exe` 和 `DVD-Audio-Maker-vX.Y.Z-android-arm64.apk` 一并上传至 GitHub Releases。
 
 ### 维护预编译依赖

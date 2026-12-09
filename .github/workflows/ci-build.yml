@@ -492,6 +492,66 @@ jobs:
 
           BUILD_TOOLS="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}/build-tools/37.0.0"
           "$BUILD_TOOLS/zipalign" -c -P 16 4 build/app/outputs/flutter-apk/app-release.apk
+          if [[ -x android/gradlew ]]; then
+            ./android/gradlew -p android --stop >/dev/null 2>&1 || true
+          fi
+
+      - name: Sign & verify Android ARM64 APK
+        if: github.event_name != 'pull_request'
+        working-directory: apps/android
+        env:
+          DVDA_KEYSTORE_BASE64: ${{ secrets.DVDA_KEYSTORE_BASE64 }}
+          DVDA_KEYSTORE_PASSWORD: ${{ secrets.DVDA_KEYSTORE_PASSWORD }}
+          DVDA_KEY_ALIAS: ${{ secrets.DVDA_KEY_ALIAS }}
+          DVDA_KEY_PASSWORD: ${{ secrets.DVDA_KEY_PASSWORD }}
+          ALLOW_DEBUG_SIGNING: ${{ inputs.allow_debug_signing && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          BUILD_TOOLS="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}/build-tools/37.0.0"
+          APKSIGNER="$BUILD_TOOLS/apksigner"
+          ZIPALIGN="$BUILD_TOOLS/zipalign"
+          APK_PATH="build/app/outputs/flutter-apk/app-release.apk"
+
+          if [[ "$ALLOW_DEBUG_SIGNING" == "1" ]]; then
+            echo "Verifying debug-signed CI APK (allow_debug_signing=true)."
+            "$APKSIGNER" verify --print-certs "$APK_PATH"
+            "$ZIPALIGN" -c -P 16 4 "$APK_PATH"
+          elif [[ -n "${DVDA_KEYSTORE_BASE64:-}" ]]; then
+            if [[ -z "${DVDA_KEYSTORE_PASSWORD:-}" || -z "${DVDA_KEY_ALIAS:-}" ]]; then
+              echo "DVDA_KEYSTORE_PASSWORD and DVDA_KEY_ALIAS must be set when DVDA_KEYSTORE_BASE64 is configured." >&2
+              exit 1
+            fi
+            umask 077
+            KEYSTORE="$(mktemp "$RUNNER_TEMP/ci.keystore.XXXXXX")"
+            SIGNED_APK="$(mktemp "$RUNNER_TEMP/ci-signed.XXXXXX.apk")"
+            trap 'rm -f -- "$KEYSTORE" "$SIGNED_APK"' EXIT
+            printf '%s' "$DVDA_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$KEYSTORE"
+            export DVDA_KEY_PASSWORD="${DVDA_KEY_PASSWORD:-$DVDA_KEYSTORE_PASSWORD}"
+            "$APKSIGNER" sign --ks "$KEYSTORE" --ks-key-alias "$DVDA_KEY_ALIAS" \
+              --ks-pass env:DVDA_KEYSTORE_PASSWORD --key-pass env:DVDA_KEY_PASSWORD \
+              --out "$SIGNED_APK" "$APK_PATH"
+            mv -f "$SIGNED_APK" "$APK_PATH"
+            "$APKSIGNER" verify --print-certs "$APK_PATH"
+            "$ZIPALIGN" -c -P 16 4 "$APK_PATH"
+          else
+            echo "::warning::DVDA_KEYSTORE_BASE64 is not configured; signing CI APK with an ephemeral debug key so the artifact remains installable."
+            umask 077
+            KEYSTORE="$(mktemp "$RUNNER_TEMP/ci-debug.keystore.XXXXXX")"
+            SIGNED_APK="$(mktemp "$RUNNER_TEMP/ci-signed.XXXXXX.apk")"
+            trap 'rm -f -- "$KEYSTORE" "$SIGNED_APK"' EXIT
+            rm -f -- "$KEYSTORE"
+            export EPHEMERAL_PASS="dvda-ci-debug"
+            keytool -genkeypair -keystore "$KEYSTORE" -storetype PKCS12 \
+              -alias dvda-ci-debug -keyalg RSA -keysize 2048 -validity 30 \
+              -storepass:env EPHEMERAL_PASS -keypass:env EPHEMERAL_PASS \
+              -dname "CN=DVD-Audio Maker CI Debug" >/dev/null 2>&1
+            "$APKSIGNER" sign --ks "$KEYSTORE" --ks-key-alias dvda-ci-debug \
+              --ks-pass env:EPHEMERAL_PASS --key-pass env:EPHEMERAL_PASS \
+              --out "$SIGNED_APK" "$APK_PATH"
+            mv -f "$SIGNED_APK" "$APK_PATH"
+            "$APKSIGNER" verify --print-certs "$APK_PATH"
+            "$ZIPALIGN" -c -P 16 4 "$APK_PATH"
+          fi
 
       - name: Upload Android APK artifact
         if: github.event_name != 'pull_request'
