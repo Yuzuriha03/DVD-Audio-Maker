@@ -1,5 +1,76 @@
 # Update log
 
+## v1.3.2 (2026-12-09)
+
+### 中文
+
+**Windows 版**
+
+- 界面按 Windows 11 Fluent 2 设计规范升级：支持「跟随系统 / 浅色 / 深色」三种主题模式，自动响应 Windows 主题切换与高对比度模式，并遵循系统「动画效果」无障碍设置。
+- Windows 11 上界面字体与日志字体分别优先使用 `Segoe UI Variable` 和 `Cascadia Mono`，旧版系统自动回退为 `Segoe UI` 与 `Consolas`。
+- 优化左侧导航栏（支持展开/收起切换以及实心/描边状态图标）、卡片方向性高光描边质感及视觉细节，并重设计 Windows 11 Fluent 风格应用图标。
+
+**Android 版**
+
+- 深度打磨 Material 3 Expressive 界面：支持 5 种子实时 Material You 动态配色（Android 12 及以上随壁纸与系统主题即时更新，不支持时默认使用 Vibrant 青蓝色）、`w800` 强调排版与 20dp 圆角菜单、平滑折叠大标题、侧边扩展导航栏、形变分段按钮组、可恢复进度的 Split 按钮、带浮动工具栏的全屏日志查看器，以及平板与横屏双栏自适应布局和预测性返回手势。
+- 按 Material 3 Expressive 规范重设计应用图标（12 瓣唱片轮廓与悬浮音频波形胶囊）：Android 12 及以上桌面自适应图标与冷启动闪屏自动随系统莫奈取色与深浅色模式变色，Android 13 及以上支持桌面「主题图标」单色化渲染；应用内「关于」页图标支持随应用主题实时重绘与点击回弹。
+- 正式发布构建启用 R8 代码优化与资源压缩，减小安装包体积。
+
+**构建与发布**
+
+- GitHub Actions 优化为并行构建 Windows x64 与 Windows ARM64 单文件 EXE，按平台路径精准触发构建与检测；Android CI 构建接入正式发布密钥库签名，确保 `CI Build & Check` 产物可直接覆盖安装，发布流程校验签名证书一致后直接复用绿色 CI 产物。
+- 新增 Android 端 Google Stitch `DESIGN.md` 设计规范与自动化界面校验测试。
+
+**升级提示**
+
+- Windows 版和 Android 版均可从 v1.3.1 或 v1.3.0 直接覆盖升级。Android 版沿用与 v1.3.1 相同的正式发布签名密钥。原有设置、方案与未完成的进度均会自动保留。
+
+### English
+
+**Windows**
+
+- Aligned the desktop interface with Windows 11 Fluent 2 design guidelines: added Follow system / Light / Dark theme modes, live Windows High Contrast palette support, and adherence to system animation accessibility settings.
+- Preferred `Segoe UI Variable` for UI text and `Cascadia Mono` for logs on Windows 11, falling back cleanly to `Segoe UI` and `Consolas` on older systems.
+- Refined navigation pane collapse/expand controls, filled/regular icon states, and directional elevation strokes, and redesigned the Windows 11 Fluent app icon.
+
+**Android**
+
+- Deepened the Material 3 Expressive interface: live 5-seed Material You dynamic palette blending (updating immediately with wallpaper and system theme changes on Android 12+, with Vibrant cyan fallback), `w800` editorial headlines and 20dp rounded menus, collapsible page headers, an extended navigation rail, connected shape-morphing button groups, a split build action for resumable tasks, a full-screen log viewer with a floating toolbar, adaptive two-pane tablet/landscape layouts, and predictive back gestures.
+- Redesigned the app logo (12-lobed optical disc with a floating audio-waveform capsule) to Material 3 Expressive standards: on Android 12+, the adaptive launcher icon and cold-start splash screen bind to system Material You accent colors in light and dark modes; Android 13+ adds a monochrome themed-icon silhouette; and the in-app About hero icon recolors live with the active `ColorScheme` and responds with spring bounce on tap.
+- Enabled R8 code minification and resource shrinking for Android release builds to reduce APK size.
+
+**Build & Release Pipeline**
+
+- Parallelized Windows x64 and Windows ARM64 single-EXE jobs in GitHub Actions with platform-scoped asset checks, signed CI Android ARM64 APKs with the release keystore for direct installation, and verified signing-certificate SHA-256 parity before reusing green CI APKs in releases.
+- Added the Android Stitch `DESIGN.md` design specification and automated UI specification tests.
+
+**Upgrade notes**
+
+- Both Windows and Android support upgrading directly from v1.3.1 or v1.3.0. The Android app uses the same release signing key as v1.3.1. Existing settings, profiles and unfinished progress are kept automatically.
+
+### 日本語
+
+**Windows 版**
+
+- デスクトップ UI を Windows 11 Fluent 2 ガイドラインに合わせて刷新しました。「システムに従う / ライト / ダーク」の 3 つのテーマモード、Windows ハイコントラスト配色、およびシステムのアニメーション効果設定への追従に対応しています。
+- Windows 11 では UI フォントに `Segoe UI Variable`、ログ表示に `Cascadia Mono` を優先使用し、未導入環境では `Segoe UI` / `Consolas` へ自動フォールバックします。
+- 左ナビゲーションの開閉切り替えや塗りつぶし／輪郭アイコン、立体感のある境界線トークンを整え、Windows 11 Fluent スタイルのアプリアイコンも再設計しました。
+
+**Android 版**
+
+- Material 3 Expressive インターフェースをさらに磨き上げました。5 シードのリアルタイム Material You ダイナミック配色（Android 12 以降で壁紙・システムテーマの変更に即座に追従、非対応時は Vibrant シアン）、`w800` 見出しと 20dp 角丸メニュー、折りたたみヘッダー、拡張ナビゲーションレール、連動ボタンバー、再開可能なタスク向けの Split ボタン、フローティングツールバー付き全画面ログビューア、大画面向け 2 ペインレイアウト、予測型「戻る」ジェスチャーに対応しています。
+- Material 3 Expressive 基準でアプリアイコン（12 葉ディスクとオーディオ波形カプセル）を再設計しました。Android 12 以降ではアダプティブアイコンとスプラッシュ画面がシステムのダイナミックカラーとライト／ダークモードに追従し、Android 13 以降ではモノクロテーマアイコンにも対応します。アプリ内の「このアプリについて」アイコンも現在のテーマ色にリアルタイムで追従し、タップ時にスプリングアニメーションで反応します。
+- Android リリースビルドで R8 によるコード最適化とリソース縮小を有効化し、APK サイズを削減しました。
+
+**ビルド・リリース基盤**
+
+- GitHub Actions で Windows x64 と Windows ARM64 の単一 EXE ビルドを並列化し、CI の Android APK にも正式リリース鍵で署名してそのままインストールできるようにしました。リリース時は署名証明書の SHA-256 一致を確認したうえで合格済み CI 成果物を再利用します。
+- Android 向けの Google Stitch `DESIGN.md` 設計仕様書と UI 自動検証テストを追加しました。
+
+**アップグレードについて**
+
+- Windows 版と Android 版は、どちらも v1.3.1 や v1.3.0 から上書きでアップグレードできます。Android 版は v1.3.1 と同じ正式リリース用の署名鍵を使います。既存の設定、プロファイル、未完了の進行状況は自動で引き継がれます。
+
 ## v1.3.1 (2026-12-06)
 
 ### 中文
