@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../localization/app_strings.dart';
 import '../services/platform_service.dart';
 import '../services/update_service.dart';
+import 'widgets/app_logo.dart';
 import 'widgets/expressive.dart';
 import 'widgets/motion.dart';
 import 'widgets/page_header.dart';
@@ -383,13 +384,9 @@ class _AuthorCreditsPageState extends State<AuthorCreditsPage> {
             applicationVersion: versionLabel,
             applicationIcon: Padding(
               padding: const EdgeInsets.all(12),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(16),
-                child: Image.asset(
-                  AuthorCreditsPage.appIconAsset,
-                  width: 64,
-                  height: 64,
-                ),
+              child: ExpressiveAppLogo(
+                size: 64,
+                semanticLabel: strings.appTitle,
               ),
             ),
           ),
@@ -521,14 +518,10 @@ class _Hero extends StatelessWidget {
                 ),
               ],
             ),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(28),
-              child: Image.asset(
-                AuthorCreditsPage.appIconAsset,
-                width: 104,
-                height: 104,
-                semanticLabel: title,
-              ),
+            child: ExpressiveAppLogo(
+              size: 104,
+              semanticLabel: title,
+              interactive: true,
             ),
           ),
           const SizedBox(height: 18),

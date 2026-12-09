@@ -490,6 +490,7 @@ Instead of generic circular avatars, key visual milestones wrap `ShapeIcon` (`@a
 | `AudioSection` Mode Explanatory Note | `gem` | Anchors validation / bit-depth guidance (such as preserving external 20-bit LPCM warnings) |
 | `TaskStatusHero` Outcomes | `softBurst` (running), `cookie12Sided` (success), `pentagon` (warning/cancel), `cookie4Sided` (failure) | Communicates authoring completion state before a single word is read |
 | `ExpressiveLoadingIndicator` | Rotating Material 3 Expressive polygon sequence | Non-monotonous organic progress feedback during initial SAF indexing or unfinished-task lookup |
+| `ExpressiveAppLogo` & Launcher Icon | `cookie12Sided` 12-lobed optical disc + stadium waveform capsule | Mirrors Android `108dp` adaptive (`android.R.color.system_accent*` on API 31+), Android 13+ `<monochrome>`, and in-app vector brand mark |
 
 ---
 
@@ -546,6 +547,7 @@ Every user-facing string lives in `@apps/android/lib/src/localization/app_string
 | `PageHeader` | `@apps/android/lib/src/ui/widgets/page_header.dart` | Collapsible sliver header across all 4 tabs + `SettingsPage` + `AuthorCreditsPage`; interpolates `headlineLarge -> titleLarge`, glided `titleLeft` (`20 -> 60dp`) around optional leading `BackButton`, with `snapScrollEnd` settling | `headline-large`, `title-large`, `body-medium`, `surface-container` |
 | `ReadinessCard` & `ChoiceCard` | `@apps/android/lib/src/ui/sections/basics_section.dart`, `@apps/android/lib/src/ui/sections/audio_section.dart` | `ReadinessCard` (`32dp` hero) summarizes missing SAF folders and jumps directly to fixes via readiness chips; `ChoiceCard` combines `MaterialShapes` polygons with `AnimatedReveal` sub-notes | `primary-container`, `surface-container-high`, `tertiary-container`, `rounded.hero` (`32px`) |
 | `TaskStatusHero`, `StatBlock`, `WavyCircularProgress` | `@apps/android/lib/src/ui/sections/task_section.dart`, `@apps/android/lib/src/ui/widgets/wavy_progress.dart` | Live build status hero featuring sinusoidal wave arc progress, `w800` `tnum` metrics, `ConnectedButtonGroup` issue/all filter, and `LogViewerPage` full-screen inspection | `surface-container-low`, `surface-container`, `stat-value`, `code-log` |
+| `ExpressiveAppLogo` & Dynamic Launcher Icon | `@apps/android/lib/src/ui/widgets/app_logo.dart`, `@apps/android/android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml` | 12-lobed disc + waveform capsule recoloring live with `ColorScheme` in-app, binding `android.R.color.system_accent*` via `values-v31` adaptive vectors on Android 12+, and providing Android 13+ `<monochrome>` negative-space silhouette | `primary`, `secondary-container`, `tertiary-container`, `surface-container-lowest` |
 
 ---
 

@@ -225,7 +225,18 @@ function Get-TrackedState {
 function Get-IconRecords {
     param([string]$Root)
     $densities = @('mdpi', 'hdpi', 'xhdpi', 'xxhdpi', 'xxxhdpi')
-    $relativePaths = @('assets/dvd-audio-maker.png')
+    $relativePaths = @(
+        'assets/dvd-audio-maker.png',
+        'apps/android/assets/branding/app_icon.png',
+        'apps/android/android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml',
+        'apps/android/android/app/src/main/res/drawable/ic_launcher_background.xml',
+        'apps/android/android/app/src/main/res/drawable/ic_launcher_foreground.xml',
+        'apps/android/android/app/src/main/res/drawable/ic_launcher_monochrome.xml',
+        'apps/android/android/app/src/main/res/values/colors.xml',
+        'apps/android/android/app/src/main/res/values-night/colors.xml',
+        'apps/android/android/app/src/main/res/values-v31/colors.xml',
+        'apps/android/android/app/src/main/res/values-night-v31/colors.xml'
+    )
     foreach ($density in $densities) {
         $relativePaths += "apps/android/android/app/src/main/res/mipmap-$density/ic_launcher.png"
         $relativePaths += "apps/android/android/app/src/main/res/drawable-$density/ic_stat_dvda.png"

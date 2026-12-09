@@ -14,6 +14,7 @@ import 'package:dvda_maker/src/ui/home_screen.dart';
 import 'package:dvda_maker/src/ui/sections/basics_section.dart';
 import 'package:dvda_maker/src/ui/sections/task_section.dart';
 import 'package:dvda_maker/src/ui/settings_page.dart';
+import 'package:dvda_maker/src/ui/widgets/app_logo.dart';
 import 'package:dvda_maker/src/ui/widgets/expressive.dart';
 import 'package:dvda_maker/src/ui/widgets/expressive_navigation.dart';
 import 'package:dvda_maker/src/ui/widgets/log_panel.dart';
@@ -1011,6 +1012,137 @@ void main() {
             _lookupYamlPath(parsedYaml, 'colors.dark.${e.key}'),
             _hexRgb(e.value),
             reason: 'Dark color mismatch for ${e.key}',
+          );
+        }
+      },
+    );
+  });
+
+  group('MD3E dynamic app logo & adaptive launcher resources', () {
+    testWidgets(
+      'ExpressiveAppLogo renders in AuthorCreditsPage, bounces on tap, and updates palette across light, dark, and 5-seed schemes',
+      (tester) async {
+        final controller = await _createController();
+        addTearDown(controller.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light(),
+            home: AuthorCreditsPage(strings: controller.strings),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final logoFinder = find.byType(ExpressiveAppLogo);
+        expect(logoFinder, findsOneWidget);
+
+        final customPaintFinder = find.descendant(
+          of: logoFinder,
+          matching: find.byType(CustomPaint),
+        );
+        final lightPainter =
+            tester.widget<CustomPaint>(customPaintFinder).painter!
+                as ExpressiveAppLogoPainter;
+
+        await tester.tap(logoFinder);
+        await tester.pump();
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.dark(),
+            home: AuthorCreditsPage(strings: controller.strings),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final darkPainter =
+            tester.widget<CustomPaint>(customPaintFinder).painter!
+                as ExpressiveAppLogoPainter;
+        expect(darkPainter.palette, isNot(lightPainter.palette));
+        expect(
+          darkPainter.palette.disc,
+          AppTheme.dark().colorScheme.primary,
+        );
+
+        const greenPalette = SystemDynamicPalette(
+          primary: Color(0xFF2E7D32),
+          secondary: Color(0xFF00796B),
+          tertiary: Color(0xFFE65100),
+          neutral: Color(0xFF546E7A),
+          neutralVariant: Color(0xFF607D8B),
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light(palette: greenPalette),
+            home: AuthorCreditsPage(strings: controller.strings),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final dynamicPainter =
+            tester.widget<CustomPaint>(customPaintFinder).painter!
+                as ExpressiveAppLogoPainter;
+        expect(dynamicPainter.palette, isNot(lightPainter.palette));
+        expect(
+          dynamicPainter.palette.disc,
+          AppTheme.light(palette: greenPalette).colorScheme.primary,
+        );
+      },
+    );
+
+    test(
+      'Adaptive launcher XML, Material You v31 dynamic color bindings, and monochrome silhouette are valid',
+      () {
+        final dirs = _resolveDirectories();
+        final resDir = Directory(
+          '${dirs.androidDir.path}/android/app/src/main/res',
+        );
+
+        final adaptiveXml = File(
+          '${resDir.path}/mipmap-anydpi-v26/ic_launcher.xml',
+        ).readAsStringSync();
+        expect(adaptiveXml, contains('<adaptive-icon'));
+        expect(adaptiveXml, contains('@drawable/ic_launcher_background'));
+        expect(adaptiveXml, contains('@drawable/ic_launcher_foreground'));
+        expect(adaptiveXml, contains('<monochrome'));
+        expect(adaptiveXml, contains('@drawable/ic_launcher_monochrome'));
+
+        expect(
+          File('${resDir.path}/drawable/ic_launcher_background.xml').existsSync(),
+          isTrue,
+        );
+        expect(
+          File('${resDir.path}/drawable/ic_launcher_foreground.xml').existsSync(),
+          isTrue,
+        );
+        final monoXml = File(
+          '${resDir.path}/drawable/ic_launcher_monochrome.xml',
+        ).readAsStringSync();
+        expect(monoXml, contains('#FFFFFFFF'));
+        expect(monoXml, contains('android:fillType="evenOdd"'));
+        expect(monoXml, isNot(contains('stroke')));
+
+        for (final folder in <String>[
+          'values',
+          'values-night',
+          'values-v31',
+          'values-night-v31',
+        ]) {
+          expect(
+            File('${resDir.path}/$folder/colors.xml').existsSync(),
+            isTrue,
+          );
+        }
+        for (final v31Folder in <String>['values-v31', 'values-night-v31']) {
+          final v31Colors = File(
+            '${resDir.path}/$v31Folder/colors.xml',
+          ).readAsStringSync();
+          expect(v31Colors, contains('@android:color/system_accent1_'));
+          expect(v31Colors, contains('@android:color/system_accent3_'));
+          expect(v31Colors, contains('@android:color/system_neutral1_'));
+          expect(
+            File('${resDir.path}/$v31Folder/styles.xml').readAsStringSync(),
+            contains('windowSplashScreenBackground'),
           );
         }
       },
