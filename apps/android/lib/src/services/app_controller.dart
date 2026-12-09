@@ -268,6 +268,7 @@ class AppController extends ChangeNotifier {
        _bridgeIssueMessage =
            bridgeIssueMessage ?? AppBridge.profileIssueMessage {
     platform.onProgress = _handleIoProgress;
+    platform.onSystemPaletteChanged = _applySystemPalette;
   }
 
   static bool _bridgeInitialized = false;
@@ -465,7 +466,7 @@ class AppController extends ChangeNotifier {
     }
     _normalizeFontPaths();
     // Appearance only: never let the wallpaper color delay or block startup.
-    unawaited(_loadSystemAccent());
+    unawaited(refreshSystemPalette());
     // A failed delivery cleanup survives a process restart so the user can
     // retry the shared finish without rebuilding/exporting again.
     _deliveryCleanupPending = store.loadDeliveryCleanupPending();
@@ -511,19 +512,41 @@ class AppController extends ChangeNotifier {
     _notify();
   }
 
-  /// Wallpaper accent color reported by Android 12+, or null when the device
-  /// has no dynamic palette. Appearance-only, so it may change mid-task.
-  Color? get systemAccent => _systemAccent;
-  Color? _systemAccent;
+  /// Five-seed Android 12+ Material You palette, or null when dynamic color
+  /// is unavailable. Appearance-only, so it may update mid-task.
+  SystemDynamicPalette? get systemPalette => _systemPalette;
+  SystemDynamicPalette? _systemPalette;
 
-  Future<void> _loadSystemAccent() async {
+  /// Primary wallpaper accent color reported by Android 12+, or null when the
+  /// device has no dynamic palette. Appearance-only, so it may change mid-task.
+  Color? get systemAccent => _systemPalette?.primary;
+
+  bool _hasUnfinishedProgress = false;
+
+  /// Whether a resumable unfinished build is currently known to exist on disk.
+  bool get hasUnfinishedProgress => _hasUnfinishedProgress;
+
+  void setUnfinishedProgress(bool value) {
+    if (_hasUnfinishedProgress == value) {
+      return;
+    }
+    _hasUnfinishedProgress = value;
+    _notify();
+  }
+
+  void _applySystemPalette(SystemDynamicPalette? palette) {
+    if (_disposed || palette == _systemPalette) {
+      return;
+    }
+    _systemPalette = palette;
+    _notify();
+  }
+
+  /// Reloads the Material You wallpaper palette from the Android shell.
+  Future<void> refreshSystemPalette() async {
     try {
-      final accent = await platform.systemAccentColor();
-      final color = accent == null ? null : Color(accent);
-      if (color != _systemAccent) {
-        _systemAccent = color;
-        _notify();
-      }
+      final palette = await platform.systemDynamicPalette();
+      _applySystemPalette(palette);
     } catch (_) {
       // Keep the brand colors.
     }
@@ -581,6 +604,15 @@ class AppController extends ChangeNotifier {
     return jsonEncode(profile);
   }
 
+  /// Probes whether an unfinished task directory exists when runtime paths are
+  /// configured; skips uninitialized test environments without [appWorkDir].
+  Future<void> refreshUnfinishedProgress() async {
+    if (isRunning || !_runtimePathsReady || settings.appWorkDir.isEmpty) {
+      return;
+    }
+    await checkUnfinished();
+  }
+
   /// Whether a previous task left resumable progress behind.
   ///
   /// The bridge reports the status payload inside the outcome message, so both
@@ -592,7 +624,12 @@ class AppController extends ChangeNotifier {
     await persistNow();
     try {
       final raw = await _bridgeRunProfile(buildTaskProfileJson(), 'status');
-      return unfinishedFromStatus(raw);
+      final result = unfinishedFromStatus(raw);
+      if (result != _hasUnfinishedProgress && !_disposed) {
+        _hasUnfinishedProgress = result;
+        _notify();
+      }
+      return result;
     } catch (_) {
       return false;
     }
@@ -675,6 +712,10 @@ class AppController extends ChangeNotifier {
         );
       }
       if (!discarded) {
+        if (_hasUnfinishedProgress) {
+          _hasUnfinishedProgress = false;
+          _notify();
+        }
         return const _DiscardResult(_DiscardOutcome.nothing);
       }
       _phase = TaskPhase.idle;
@@ -682,6 +723,7 @@ class AppController extends ChangeNotifier {
       _failureAction = '';
       _deliveryCleanupPending = false;
       _cleanupDetail = '';
+      _hasUnfinishedProgress = false;
       await _saveDeliveryCleanup();
       _message = '';
       _logText = '';
@@ -829,6 +871,9 @@ class AppController extends ChangeNotifier {
       if (cancelled || outcome.cancelled) {
         _applyOutcome(action, outcome, cancelled: true);
       } else {
+        if (outcome.ok && !_deliveryCleanupPending) {
+          _hasUnfinishedProgress = false;
+        }
         _applyOutcome(action, outcome);
       }
       return outcome;
@@ -891,6 +936,9 @@ class AppController extends ChangeNotifier {
     settings.applyProfileJson(text);
     await persistNow();
     _notify();
+    if (settings.appWorkDir.isNotEmpty) {
+      unawaited(refreshUnfinishedProgress());
+    }
     return true;
   }
 
@@ -1513,6 +1561,7 @@ class AppController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     platform.onProgress = null;
+    platform.onSystemPaletteChanged = null;
     _stopPolling();
     _saveTimer?.cancel();
     _saveTimer = null;

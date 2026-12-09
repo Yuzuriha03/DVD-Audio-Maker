@@ -169,111 +169,108 @@ class _BasicsSectionState extends State<BasicsSection> {
   Widget build(BuildContext context) {
     final strings = controller.strings;
     final settings = controller.settings;
-    return PageColumn(
+    final readinessCard = ReadinessCard(
+      controller: controller,
+      onSelectTarget: _jumpToTarget,
+    );
+    final foldersGroup = SettingsGroup(
+      title: strings.sectionFolders,
       children: <Widget>[
-        ReadinessCard(controller: controller, onSelectTarget: _jumpToTarget),
-        groupGap,
-        SettingsGroup(
-          title: strings.sectionFolders,
-          children: <Widget>[
-            KeyedSubtree(
-              key: _sourceFolderKey,
-              child: PathTile(
-                key: const ValueKey('source-folder'),
-                title: strings.sourceDir,
-                value: settings.source,
-                icon: Icons.library_music_outlined,
-                chooseLabel: strings.choose,
-                emptyLabel: strings.notSelected,
-                browseTooltip: strings.browse,
-                required: true,
-                highlightPulse: _sourcePulse,
-                onBrowse: () => _pickSource(context),
-              ),
-            ),
-            KeyedSubtree(
-              key: _finalFolderKey,
-              child: PathTile(
-                key: const ValueKey('final-folder'),
-                title: strings.finalDir,
-                value: settings.finalDir,
-                icon: Icons.save_outlined,
-                chooseLabel: strings.choose,
-                emptyLabel: strings.notSelected,
-                browseTooltip: strings.browse,
-                required: true,
-                highlightPulse: _finalPulse,
-                onBrowse: () => _pickFinal(context),
-              ),
-            ),
-          ],
+        KeyedSubtree(
+          key: _sourceFolderKey,
+          child: PathTile(
+            key: const ValueKey('source-folder'),
+            title: strings.sourceDir,
+            value: settings.source,
+            icon: Icons.library_music_outlined,
+            chooseLabel: strings.choose,
+            emptyLabel: strings.notSelected,
+            browseTooltip: strings.browse,
+            required: true,
+            highlightPulse: _sourcePulse,
+            onBrowse: () => _pickSource(context),
+          ),
         ),
-        groupGap,
-        SettingsGroup(
-          title: strings.sectionDisc,
-          children: <Widget>[
-            SettingTile(
-              icon: Icons.title_rounded,
-              title: strings.discTitle,
-              below: SettingTextField(
-                value: settings.title,
-                hint: 'DVD-Audio',
-                onChanged: (value) =>
-                    controller.update(() => settings.title = value),
-              ),
-            ),
-            KeyedSubtree(
-              key: _capacityKey,
-              child: SettingTile(
-                key: const ValueKey<String>('capacity-tile'),
-                icon: Icons.album_outlined,
-                title: strings.discCapacity,
-                subtitle: strings.capacitySummary(
-                  formatGigabytes(settings.discBytes),
-                ),
-                highlightPulse: _capacityPulse,
-                below: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: <Widget>[
-                    ConnectedButtonGroup<String>(
-                      key: const ValueKey('capacity-group'),
-                      values: const <String>['dvd5', 'dvd9', 'custom'],
-                      labels: <String>['DVD5', 'DVD9', strings.capacityCustom],
-                      selected: settings.capacityOption,
-                      onSelected: (value) => controller.update(() {
-                        settings.capacity = switch (value) {
-                          'dvd9' => 1,
-                          'custom' => 2,
-                          _ => 0,
-                        };
-                      }),
-                    ),
-                    AnimatedReveal(
-                      visible: settings.capacity == 2,
-                      child: Padding(
-                        padding: const EdgeInsets.only(top: 12),
-                        child: SettingTextField(
-                          label: strings.customBytes,
-                          value: settings.customBytes,
-                          keyboardType: TextInputType.number,
-                          inputFormatters: <TextInputFormatter>[
-                            FilteringTextInputFormatter.digitsOnly,
-                          ],
-                          onChanged: (value) => controller.update(
-                            () => settings.customBytes = value,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ],
+        KeyedSubtree(
+          key: _finalFolderKey,
+          child: PathTile(
+            key: const ValueKey('final-folder'),
+            title: strings.finalDir,
+            value: settings.finalDir,
+            icon: Icons.save_outlined,
+            chooseLabel: strings.choose,
+            emptyLabel: strings.notSelected,
+            browseTooltip: strings.browse,
+            required: true,
+            highlightPulse: _finalPulse,
+            onBrowse: () => _pickFinal(context),
+          ),
         ),
-        groupGap,
-        if (settings.advanced)
-          SettingsGroup(
+      ],
+    );
+    final discGroup = SettingsGroup(
+      title: strings.sectionDisc,
+      children: <Widget>[
+        SettingTile(
+          icon: Icons.title_rounded,
+          title: strings.discTitle,
+          below: SettingTextField(
+            value: settings.title,
+            hint: 'DVD-Audio',
+            onChanged: (value) =>
+                controller.update(() => settings.title = value),
+          ),
+        ),
+        KeyedSubtree(
+          key: _capacityKey,
+          child: SettingTile(
+            key: const ValueKey<String>('capacity-tile'),
+            icon: Icons.album_outlined,
+            title: strings.discCapacity,
+            subtitle: strings.capacitySummary(
+              formatGigabytes(settings.discBytes),
+            ),
+            highlightPulse: _capacityPulse,
+            below: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                ConnectedButtonGroup<String>(
+                  key: const ValueKey('capacity-group'),
+                  values: const <String>['dvd5', 'dvd9', 'custom'],
+                  labels: <String>['DVD5', 'DVD9', strings.capacityCustom],
+                  selected: settings.capacityOption,
+                  onSelected: (value) => controller.update(() {
+                    settings.capacity = switch (value) {
+                      'dvd9' => 1,
+                      'custom' => 2,
+                      _ => 0,
+                    };
+                  }),
+                ),
+                AnimatedReveal(
+                  visible: settings.capacity == 2,
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 12),
+                    child: SettingTextField(
+                      label: strings.customBytes,
+                      value: settings.customBytes,
+                      keyboardType: TextInputType.number,
+                      inputFormatters: <TextInputFormatter>[
+                        FilteringTextInputFormatter.digitsOnly,
+                      ],
+                      onChanged: (value) =>
+                          controller.update(() => settings.customBytes = value),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+    final advancedGroup = settings.advanced
+        ? SettingsGroup(
             title: strings.sectionAdvanced,
             children: <Widget>[
               SettingTile(
@@ -308,8 +305,7 @@ class _BasicsSectionState extends State<BasicsSection> {
               ),
             ],
           )
-        else
-          NoteCard(
+        : NoteCard(
             text: strings.advancedHiddenHint,
             icon: Icons.tune_rounded,
             action: widget.onOpenSettings == null
@@ -318,8 +314,61 @@ class _BasicsSectionState extends State<BasicsSection> {
                     onPressed: widget.onOpenSettings,
                     child: Text(strings.openSettings),
                   ),
-          ),
-      ],
+          );
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth >= 860) {
+          return Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 1200),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Expanded(
+                    flex: 5,
+                    child: StaggeredEntrance(
+                      children: <Widget>[
+                        readinessCard,
+                        if (!settings.advanced) ...<Widget>[
+                          const SizedBox(height: 16),
+                          advancedGroup,
+                        ],
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 24),
+                  Expanded(
+                    flex: 6,
+                    child: StaggeredEntrance(
+                      children: <Widget>[
+                        foldersGroup,
+                        groupGap,
+                        discGroup,
+                        if (settings.advanced) ...<Widget>[
+                          groupGap,
+                          advancedGroup,
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        }
+        return PageColumn(
+          children: <Widget>[
+            readinessCard,
+            groupGap,
+            foldersGroup,
+            groupGap,
+            discGroup,
+            groupGap,
+            advancedGroup,
+          ],
+        );
+      },
     );
   }
 }

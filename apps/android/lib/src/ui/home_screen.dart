@@ -1,4 +1,4 @@
-import 'dart:math' as math;
+import 'dart:async';
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -23,9 +23,10 @@ enum RecoveryChoice { continueBuild, restartBuild }
 /// Root shell: adaptive navigation, the primary build action and the build
 /// lifecycle dialogs.
 ///
-/// * Compact width: bottom navigation bar and a floating extended FAB that
-///   collapses to an icon while scrolling down.
-/// * Medium and expanded width: navigation rail with the FAB at its top.
+/// * Compact width: floating navigation capsule and a floating extended FAB
+///   (turning into a split Continue/Restart button when resumable progress
+///   exists) that hides while scrolling down.
+/// * Medium and expanded width: [ExpressiveNavigationRail] with the FAB at its top.
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key, required this.controller, this.updateService});
 
@@ -72,6 +73,7 @@ class _HomeScreenState extends State<HomeScreen> {
     super.initState();
     _lastPhase = _controller.phase;
     _controller.addListener(_onControllerChanged);
+    unawaited(_controller.refreshUnfinishedProgress());
   }
 
   void _onControllerChanged() {
@@ -178,15 +180,15 @@ class _HomeScreenState extends State<HomeScreen> {
     required Color background,
   }) {
     final horizontal = compact ? 16.0 : 24.0;
-    // Room below the content so the floating button never covers the last
-    // control on phones.
-    final bottom = compact ? 104.0 : 32.0;
+    // Room below the content so the floating action button never covers the
+    // last control on phones (Scaffold already reserves the navigation bar).
+    final bottom = compact ? 112.0 : 36.0;
     final scroll = NotificationListener<ScrollUpdateNotification>(
       onNotification: _trackFabVisibility,
       child: NotificationListener<ScrollEndNotification>(
         onNotification: (notification) {
           _revealFabAtEdges(notification);
-          return _snapHeader(notification);
+          return PageHeader.snapScrollEnd(context, notification);
         },
         child: CustomScrollView(
           key: PageStorageKey<int>(_index),
@@ -289,44 +291,6 @@ class _HomeScreenState extends State<HomeScreen> {
     setState(() => _fabShown = true);
   }
 
-  /// Lets a partly collapsed header settle fully open or fully collapsed
-  /// when the user lets go, instead of stopping half-shrunk.
-  bool _snapHeader(ScrollEndNotification notification) {
-    final metrics = notification.metrics;
-    if (notification.depth != 0 || metrics.axis != Axis.vertical) {
-      return false;
-    }
-    final range = PageHeader.collapseRange(context);
-    final pixels = metrics.pixels;
-    if (pixels <= 0.5 || pixels >= range - 0.5) {
-      return false;
-    }
-    final target = pixels < range / 2
-        ? 0.0
-        : math.min(range, metrics.maxScrollExtent);
-    final scrollContext = notification.context;
-    if (scrollContext == null) {
-      return false;
-    }
-    final position = Scrollable.maybeOf(scrollContext)?.position;
-    final duration = springDuration(context, SpringCurve.defaultEffects) * 2;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (position == null || !position.hasPixels) {
-        return;
-      }
-      if (duration == Duration.zero) {
-        position.jumpTo(target);
-      } else {
-        position.animateTo(
-          target,
-          duration: duration,
-          curve: SpringCurve.defaultEffects,
-        );
-      }
-    });
-    return false;
-  }
-
   void _selectTab(int index) {
     if (_controller.isRunning || index == _index) {
       return;
@@ -374,7 +338,11 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Widget _buildSection() {
     if (_index == _taskIndex) {
-      return TaskSection(controller: _controller);
+      return TaskSection(
+        controller: _controller,
+        onResumeBuild: () => _runBuildFlow(forcedAction: 'build_continue'),
+        onRestartBuild: () => _runBuildFlow(forcedAction: 'build_restart'),
+      );
     }
     final running = _controller.isRunning;
     final section = switch (_index) {
@@ -456,36 +424,28 @@ class _HomeScreenState extends State<HomeScreen> {
   }) {
     final running = _controller.isRunning;
     final items = _destinations(strings);
-    return NavigationRail(
+    return ExpressiveNavigationRail(
       selectedIndex: _index,
       extended: extended,
       backgroundColor: background,
-      labelType: extended
-          ? NavigationRailLabelType.none
-          : NavigationRailLabelType.all,
-      onDestinationSelected: _selectTab,
-      leading: Padding(
-        padding: const EdgeInsets.only(top: 8, bottom: 20),
-        child: _buildFab(strings, rail: true, extended: extended),
-      ),
-      destinations: <NavigationRailDestination>[
+      onSelected: _selectTab,
+      leading: _buildFab(strings, rail: true, extended: extended),
+      destinations: <ExpressiveDestination>[
         for (var index = 0; index < items.length; index++)
-          NavigationRailDestination(
-            disabled: running && index != _taskIndex,
-            icon: index == _taskIndex
-                ? _taskBadge(Icon(items[index].$1))
-                : Icon(items[index].$1),
-            selectedIcon: index == _taskIndex
-                ? _taskBadge(Icon(items[index].$2))
-                : Icon(items[index].$2),
-            label: Text(items[index].$3),
+          ExpressiveDestination(
+            enabled: !running || index == _taskIndex,
+            icon: items[index].$1,
+            selectedIcon: items[index].$2,
+            label: items[index].$3,
+            decorate: index == _taskIndex ? _taskBadge : null,
           ),
       ],
     );
   }
 
-  /// The build button. Hidden while a task runs: the task page then owns the
-  /// stop action.
+  /// The build button. Morphs into a Split Button ("Resume" + Restart/Discard
+  /// menu) when resumable unfinished progress is detected, and hides while a
+  /// task runs because the task page owns the stop action.
   Widget _buildFab(
     AppStrings strings, {
     bool rail = false,
@@ -493,13 +453,34 @@ class _HomeScreenState extends State<HomeScreen> {
   }) {
     final running = _controller.isRunning;
     final busy = _buildFlow;
+    final hasUnfinished = _controller.hasUnfinishedProgress && !running;
     final icon = _checkingUnfinished
         ? const SizedBox.square(
             dimension: 24,
             child: ExpressiveLoadingIndicator(size: 24),
           )
         : const Icon(Icons.play_arrow_rounded, size: 28);
-    final onPressed = busy ? null : _startBuild;
+    final label = hasUnfinished ? strings.buildContinue : strings.actionBuild;
+    final onPressed = busy
+        ? null
+        : (hasUnfinished
+              ? () => _runBuildFlow(forcedAction: 'build_continue')
+              : _startBuild);
+    final splitMenuItems = hasUnfinished
+        ? <ExpressiveSplitMenuItem>[
+            ExpressiveSplitMenuItem(
+              icon: Icons.replay_rounded,
+              label: strings.buildRestart,
+              onSelected: () => _runBuildFlow(forcedAction: 'build_restart'),
+            ),
+            ExpressiveSplitMenuItem(
+              icon: Icons.delete_sweep_outlined,
+              label: strings.discardAndCleanup,
+              destructive: true,
+              onSelected: _discardProgressAndCleanup,
+            ),
+          ]
+        : null;
     if (rail && !extended) {
       // Collapsed rail: icon button with its label underneath, so the primary
       // action stays named on tablets and landscape phones.
@@ -509,7 +490,7 @@ class _HomeScreenState extends State<HomeScreen> {
           children: <Widget>[
             ExpressiveFab(
               icon: icon,
-              label: strings.actionBuild,
+              label: label,
               onPressed: onPressed,
               visible: !running,
               showLabel: false,
@@ -521,7 +502,7 @@ class _HomeScreenState extends State<HomeScreen> {
               child: GestureDetector(
                 onTap: running ? null : onPressed,
                 child: Text(
-                  strings.actionBuild,
+                  label,
                   textAlign: TextAlign.center,
                   style: Theme.of(context).textTheme.labelMedium?.copyWith(
                     fontWeight: FontWeight.w700,
@@ -535,9 +516,10 @@ class _HomeScreenState extends State<HomeScreen> {
     }
     return ExpressiveFab(
       icon: icon,
-      label: strings.actionBuild,
+      label: label,
       onPressed: onPressed,
       visible: !running && (rail || _fabShown),
+      splitMenuItems: splitMenuItems,
     );
   }
 
@@ -597,35 +579,39 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  Future<void> _startBuild() async {
+  Future<void> _startBuild() => _runBuildFlow();
+
+  Future<void> _runBuildFlow({String? forcedAction}) async {
     if (_buildFlow || _controller.isRunning) {
       return;
     }
     HapticFeedback.mediumImpact();
     setState(() {
       _buildFlow = true;
-      _checkingUnfinished = true;
+      _checkingUnfinished = forcedAction == null;
     });
     try {
-      final unfinished = await _controller.checkUnfinished();
-      if (!mounted) {
-        return;
-      }
-      setState(() => _checkingUnfinished = false);
-      var action = 'build';
-      if (unfinished) {
-        final choice = await showDialog<RecoveryChoice>(
-          context: context,
-          barrierDismissible: true,
-          builder: (dialogContext) =>
-              _RecoveryDialog(strings: _controller.strings),
-        );
-        if (choice == null) {
+      var action = forcedAction ?? 'build';
+      if (forcedAction == null) {
+        final unfinished = await _controller.checkUnfinished();
+        if (!mounted) {
           return;
         }
-        action = choice == RecoveryChoice.continueBuild
-            ? 'build_continue'
-            : 'build_restart';
+        setState(() => _checkingUnfinished = false);
+        if (unfinished) {
+          final choice = await showDialog<RecoveryChoice>(
+            context: context,
+            barrierDismissible: true,
+            builder: (dialogContext) =>
+                _RecoveryDialog(strings: _controller.strings),
+          );
+          if (choice == null) {
+            return;
+          }
+          action = choice == RecoveryChoice.continueBuild
+              ? 'build_continue'
+              : 'build_restart';
+        }
       }
       final outcome = await _controller.runAction(action);
       if (!mounted) {
@@ -637,12 +623,14 @@ class _HomeScreenState extends State<HomeScreen> {
       }
       final cancelled = _controller.isCancelled || outcome.cancelled;
       if (outcome.ok && !cancelled) {
+        _controller.setUnfinishedProgress(false);
         return;
       }
       final stillUnfinished = await _controller.checkUnfinished();
       if (!mounted || !stillUnfinished) {
         return;
       }
+      _controller.setUnfinishedProgress(true);
       final detail = _controller.failureDetail(outcome);
       final keep = await showDialog<bool>(
         context: context,
@@ -660,6 +648,8 @@ class _HomeScreenState extends State<HomeScreen> {
             _controller.strings.discardAndCleanupFailed,
             error: true,
           );
+        } else if (result.ok) {
+          _controller.setUnfinishedProgress(false);
         }
       }
     } finally {

@@ -5,6 +5,8 @@ import '../localization/app_strings.dart';
 import '../services/platform_service.dart';
 import '../services/update_service.dart';
 import 'widgets/expressive.dart';
+import 'widgets/motion.dart';
+import 'widgets/page_header.dart';
 
 /// Visible name of a bundled license file: the file name without its
 /// extension, so entries read as `LICENSE` instead of `LICENSE.txt`.
@@ -281,160 +283,209 @@ class _AuthorCreditsPageState extends State<AuthorCreditsPage> {
     final scheme = theme.colorScheme;
     final service = widget.updateService;
     final versionLabel = _versionLabel;
-    return Scaffold(
-      backgroundColor: scheme.surfaceContainer,
-      appBar: AppBar(
-        backgroundColor: scheme.surfaceContainer,
-        title: Text(strings.authorCredits),
-      ),
-      body: ListView(
-        padding: EdgeInsets.fromLTRB(
-          16,
-          8,
-          16,
-          28 + MediaQuery.paddingOf(context).bottom,
-        ),
-        children: <Widget>[
-          PageColumn(
+    final heroCard = _Hero(
+      title: strings.appTitle,
+      tagline: strings.appTagline,
+      version: versionLabel,
+    );
+    final developerGroup = SettingsGroup(
+      title: strings.developer,
+      children: <Widget>[
+        Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              _Hero(
-                title: strings.appTitle,
-                tagline: strings.appTagline,
-                version: versionLabel,
-              ),
-              groupGap,
-              SettingsGroup(
-                title: strings.developer,
+              Row(
                 children: <Widget>[
-                  Padding(
-                    padding: const EdgeInsets.all(16),
+                  ShapeIcon(
+                    icon: Icons.person_rounded,
+                    size: 52,
+                    shape: MaterialShapes.cookie9Sided,
+                    background: scheme.tertiaryContainer,
+                    foreground: scheme.onTertiaryContainer,
+                  ),
+                  const SizedBox(width: 16),
+                  Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
-                        Row(
-                          children: <Widget>[
-                            ShapeIcon(
-                              icon: Icons.person_rounded,
-                              size: 52,
-                              shape: MaterialShapes.cookie9Sided,
-                              background: scheme.tertiaryContainer,
-                              foreground: scheme.onTertiaryContainer,
-                            ),
-                            const SizedBox(width: 16),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: <Widget>[
-                                  Text(
-                                    'Yuzuriha03',
-                                    style: theme.textTheme.titleLarge,
-                                  ),
-                                  Text(
-                                    strings.authorRole,
-                                    style: theme.textTheme.bodyMedium?.copyWith(
-                                      color: scheme.onSurfaceVariant,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 12),
+                        Text('Yuzuriha03', style: theme.textTheme.titleLarge),
                         Text(
-                          strings.authorBio,
-                          style: theme.textTheme.bodyLarge,
+                          strings.authorRole,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
                         ),
                       ],
                     ),
                   ),
-                  SettingTile(
-                    icon: Icons.code_rounded,
-                    title: strings.projectHome,
-                    subtitle: AuthorCreditsPage.projectUrl,
-                    onTap: _openProject,
-                    trailing: IconButton(
-                      tooltip: strings.copyLink,
-                      onPressed: _copyProjectLink,
-                      icon: const Icon(Icons.link_rounded),
-                    ),
-                  ),
                 ],
               ),
-              groupGap,
-              SettingsGroup(
-                title: strings.appInfo,
-                children: <Widget>[
-                  SettingTile(
-                    icon: Icons.info_outline_rounded,
-                    title: strings.appInfo,
-                    subtitle: versionLabel == null
-                        ? 'DVD-Audio Maker'
-                        : 'DVD-Audio Maker · v$versionLabel',
-                  ),
-                  if (service != null)
-                    SettingTile(
-                      icon: Icons.system_update_outlined,
-                      title: strings.updateCheck,
-                      subtitle: _checking
-                          ? strings.updateChecking
-                          : versionLabel == null
-                          ? null
-                          : strings.updateCurrentVersion(versionLabel),
-                      onTap: _checking ? null : _check,
-                      trailing: _checking
-                          ? const ExpressiveLoadingIndicator(size: 32)
-                          : IconButton.filledTonal(
-                              tooltip: strings.updateCheck,
-                              onPressed: _check,
-                              icon: const Icon(Icons.refresh_rounded),
-                            ),
-                    ),
-                ],
-              ),
-              groupGap,
-              SettingsGroup(
-                title: strings.bundledLicenses,
-                children: <Widget>[
-                  SettingTile(
-                    icon: Icons.flutter_dash,
-                    title: strings.flutterLicenses,
-                    trailing: const Icon(Icons.chevron_right_rounded),
-                    onTap: () => showLicensePage(
-                      context: context,
-                      applicationName: strings.appTitle,
-                      applicationVersion: versionLabel,
-                      applicationIcon: Padding(
-                        padding: const EdgeInsets.all(12),
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(16),
-                          child: Image.asset(
-                            AuthorCreditsPage.appIconAsset,
-                            width: 64,
-                            height: 64,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                  SettingTile(
-                    icon: Icons.movie_outlined,
-                    title: strings.ffmpegLicenses,
-                    trailing: const Icon(Icons.chevron_right_rounded),
-                    onTap: () => _openLicense(AuthorCreditsPage.ffmpegAsset),
-                  ),
-                  for (final asset in AuthorCreditsPage.licenseAssets)
-                    SettingTile(
-                      icon: Icons.article_outlined,
-                      title: licenseTitle(asset),
-                      trailing: const Icon(Icons.chevron_right_rounded),
-                      onTap: () => _openLicense(asset),
-                    ),
-                ],
-              ),
+              const SizedBox(height: 12),
+              Text(strings.authorBio, style: theme.textTheme.bodyLarge),
             ],
           ),
-        ],
+        ),
+        SettingTile(
+          icon: Icons.code_rounded,
+          title: strings.projectHome,
+          subtitle: AuthorCreditsPage.projectUrl,
+          onTap: _openProject,
+          trailing: IconButton(
+            tooltip: strings.copyLink,
+            onPressed: _copyProjectLink,
+            icon: const Icon(Icons.link_rounded),
+          ),
+        ),
+      ],
+    );
+    final appInfoGroup = SettingsGroup(
+      title: strings.appInfo,
+      children: <Widget>[
+        SettingTile(
+          icon: Icons.info_outline_rounded,
+          title: strings.appInfo,
+          subtitle: versionLabel == null
+              ? 'DVD-Audio Maker'
+              : 'DVD-Audio Maker · v$versionLabel',
+        ),
+        if (service != null)
+          SettingTile(
+            icon: Icons.system_update_outlined,
+            title: strings.updateCheck,
+            subtitle: _checking
+                ? strings.updateChecking
+                : versionLabel == null
+                ? null
+                : strings.updateCurrentVersion(versionLabel),
+            onTap: _checking ? null : _check,
+            trailing: _checking
+                ? const ExpressiveLoadingIndicator(size: 32)
+                : IconButton.filledTonal(
+                    tooltip: strings.updateCheck,
+                    onPressed: _check,
+                    icon: const Icon(Icons.refresh_rounded),
+                  ),
+          ),
+      ],
+    );
+    final licensesGroup = SettingsGroup(
+      title: strings.bundledLicenses,
+      children: <Widget>[
+        SettingTile(
+          icon: Icons.flutter_dash,
+          title: strings.flutterLicenses,
+          trailing: const Icon(Icons.chevron_right_rounded),
+          onTap: () => showLicensePage(
+            context: context,
+            applicationName: strings.appTitle,
+            applicationVersion: versionLabel,
+            applicationIcon: Padding(
+              padding: const EdgeInsets.all(12),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(16),
+                child: Image.asset(
+                  AuthorCreditsPage.appIconAsset,
+                  width: 64,
+                  height: 64,
+                ),
+              ),
+            ),
+          ),
+        ),
+        SettingTile(
+          icon: Icons.movie_outlined,
+          title: strings.ffmpegLicenses,
+          trailing: const Icon(Icons.chevron_right_rounded),
+          onTap: () => _openLicense(AuthorCreditsPage.ffmpegAsset),
+        ),
+        for (final asset in AuthorCreditsPage.licenseAssets)
+          SettingTile(
+            icon: Icons.article_outlined,
+            title: licenseTitle(asset),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () => _openLicense(asset),
+          ),
+      ],
+    );
+
+    return Scaffold(
+      backgroundColor: scheme.surfaceContainer,
+      body: NotificationListener<ScrollEndNotification>(
+        onNotification: (notification) => PageHeader.snapScrollEnd(
+          context,
+          notification,
+          hasSubtitle: false,
+          hasLeading: true,
+        ),
+        child: CustomScrollView(
+          slivers: <Widget>[
+            PageHeader(
+              implyLeading: true,
+              background: scheme.surfaceContainer,
+              title: strings.authorCredits,
+            ),
+            SliverPadding(
+              padding: EdgeInsets.fromLTRB(
+                16,
+                8,
+                16,
+                28 + MediaQuery.paddingOf(context).bottom,
+              ),
+              sliver: SliverToBoxAdapter(
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    if (constraints.maxWidth >= 860) {
+                      return Center(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 1200),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              Expanded(
+                                flex: 5,
+                                child: StaggeredEntrance(
+                                  children: <Widget>[
+                                    heroCard,
+                                    groupGap,
+                                    appInfoGroup,
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 24),
+                              Expanded(
+                                flex: 6,
+                                child: StaggeredEntrance(
+                                  children: <Widget>[
+                                    developerGroup,
+                                    groupGap,
+                                    licensesGroup,
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    }
+                    return PageColumn(
+                      children: <Widget>[
+                        heroCard,
+                        groupGap,
+                        developerGroup,
+                        groupGap,
+                        appInfoGroup,
+                        groupGap,
+                        licensesGroup,
+                      ],
+                    );
+                  },
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

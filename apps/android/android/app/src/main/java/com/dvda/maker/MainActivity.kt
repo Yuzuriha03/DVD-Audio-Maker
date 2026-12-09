@@ -8,6 +8,7 @@ import android.app.PendingIntent
 import android.content.ContentResolver
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -113,6 +114,12 @@ class MainActivity : FlutterActivity() {
     override fun onResume() {
         super.onResume()
         applyAdaptiveFrameRate()
+        notifySystemPaletteChanged()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        notifySystemPaletteChanged()
     }
 
     /**
@@ -283,6 +290,7 @@ class MainActivity : FlutterActivity() {
                 openUpdateUrl(call, result)
             }
             "systemAccentColor" -> result.success(systemAccentColor())
+            "systemDynamicPalette" -> result.success(systemDynamicPalette())
             "openProjectHome" -> result.success(
                 runCatching {
                     startActivity(
@@ -1492,6 +1500,31 @@ class MainActivity : FlutterActivity() {
             return null
         }
         return runCatching { getColor(android.R.color.system_accent1_500) }.getOrNull()
+    }
+
+    /**
+     * Full 5-palette Material You seeds (Android 12+) so primary, secondary,
+     * tertiary, neutral and neutralVariant tones follow the user's wallpaper.
+     */
+    private fun systemDynamicPalette(): Map<String, Int>? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            return null
+        }
+        return runCatching {
+            mapOf(
+                "primary" to getColor(android.R.color.system_accent1_500),
+                "secondary" to getColor(android.R.color.system_accent2_500),
+                "tertiary" to getColor(android.R.color.system_accent3_500),
+                "neutral" to getColor(android.R.color.system_neutral1_500),
+                "neutralVariant" to getColor(android.R.color.system_neutral2_500),
+            )
+        }.getOrNull()
+    }
+
+    private fun notifySystemPaletteChanged() {
+        runCatching {
+            methodChannel?.invokeMethod("systemPaletteChanged", systemDynamicPalette())
+        }
     }
 
     private fun openUpdateUrl(call: MethodCall, result: MethodChannel.Result) {

@@ -1,10 +1,14 @@
 import 'package:flutter/physics.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../services/platform_service.dart';
+
 /// Material 3 Expressive theme shared by phone, foldable and tablet layouts.
 ///
-/// * Color: Material You when the wallpaper accent is available, otherwise
-///   the brand cyan from the launcher icon's waveform.
+/// * Color: 5-seed Material You palette when Android 12+ wallpaper roles are
+///   available, otherwise vibrant cyan derived from the launcher waveform.
+/// * Typography: high-contrast editorial weights (`w800` display/headline
+///   with tight negative tracking vs. regular readable body text).
 /// * Shape: large container radii, fully rounded buttons that morph to a
 ///   squarer shape while pressed.
 /// * Motion: spring curves from the Expressive motion scheme and predictive
@@ -15,21 +19,96 @@ class AppTheme {
   /// Cyan of the waveform in the launcher icon.
   static const Color brandSeed = Color(0xFF1B8DB4);
 
-  static ThemeData light({Color? seed, List<String>? fontFallback}) =>
-      _build(Brightness.light, seed, fontFallback);
+  static ThemeData light({
+    Color? seed,
+    SystemDynamicPalette? palette,
+    List<String>? fontFallback,
+  }) => _build(Brightness.light, seed, palette, fontFallback);
 
-  static ThemeData dark({Color? seed, List<String>? fontFallback}) =>
-      _build(Brightness.dark, seed, fontFallback);
+  static ThemeData dark({
+    Color? seed,
+    SystemDynamicPalette? palette,
+    List<String>? fontFallback,
+  }) => _build(Brightness.dark, seed, palette, fontFallback);
+
+  static ColorScheme _buildColorScheme(
+    Brightness brightness,
+    Color? seed,
+    SystemDynamicPalette? palette,
+  ) {
+    if (palette != null && palette.multiPalette) {
+      final p = ColorScheme.fromSeed(
+        seedColor: palette.primary,
+        brightness: brightness,
+        dynamicSchemeVariant: DynamicSchemeVariant.fidelity,
+      );
+      final s = ColorScheme.fromSeed(
+        seedColor: palette.secondary,
+        brightness: brightness,
+        dynamicSchemeVariant: DynamicSchemeVariant.fidelity,
+      );
+      final t = ColorScheme.fromSeed(
+        seedColor: palette.tertiary,
+        brightness: brightness,
+        dynamicSchemeVariant: DynamicSchemeVariant.fidelity,
+      );
+      final n = ColorScheme.fromSeed(
+        seedColor: palette.neutral,
+        brightness: brightness,
+        dynamicSchemeVariant: DynamicSchemeVariant.neutral,
+      );
+      final nv = ColorScheme.fromSeed(
+        seedColor: palette.neutralVariant,
+        brightness: brightness,
+        dynamicSchemeVariant: DynamicSchemeVariant.neutral,
+      );
+      return p.copyWith(
+        secondary: s.secondary,
+        onSecondary: s.onSecondary,
+        secondaryContainer: s.secondaryContainer,
+        onSecondaryContainer: s.onSecondaryContainer,
+        secondaryFixed: s.secondaryFixed,
+        secondaryFixedDim: s.secondaryFixedDim,
+        onSecondaryFixed: s.onSecondaryFixed,
+        onSecondaryFixedVariant: s.onSecondaryFixedVariant,
+        tertiary: t.tertiary,
+        onTertiary: t.onTertiary,
+        tertiaryContainer: t.tertiaryContainer,
+        onTertiaryContainer: t.onTertiaryContainer,
+        tertiaryFixed: t.tertiaryFixed,
+        tertiaryFixedDim: t.tertiaryFixedDim,
+        onTertiaryFixed: t.onTertiaryFixed,
+        onTertiaryFixedVariant: t.onTertiaryFixedVariant,
+        surface: n.surface,
+        onSurface: n.onSurface,
+        surfaceDim: n.surfaceDim,
+        surfaceBright: n.surfaceBright,
+        surfaceContainerLowest: n.surfaceContainerLowest,
+        surfaceContainerLow: n.surfaceContainerLow,
+        surfaceContainer: n.surfaceContainer,
+        surfaceContainerHigh: n.surfaceContainerHigh,
+        surfaceContainerHighest: n.surfaceContainerHighest,
+        inverseSurface: n.inverseSurface,
+        onInverseSurface: n.onInverseSurface,
+        onSurfaceVariant: nv.onSurfaceVariant,
+        outline: nv.outline,
+        outlineVariant: nv.outlineVariant,
+      );
+    }
+    return ColorScheme.fromSeed(
+      seedColor: seed ?? palette?.primary ?? brandSeed,
+      brightness: brightness,
+      dynamicSchemeVariant: DynamicSchemeVariant.vibrant,
+    );
+  }
 
   static ThemeData _build(
     Brightness brightness,
     Color? seed,
+    SystemDynamicPalette? palette,
     List<String>? fontFallback,
   ) {
-    final scheme = ColorScheme.fromSeed(
-      seedColor: seed ?? brandSeed,
-      brightness: brightness,
-    );
+    final scheme = _buildColorScheme(brightness, seed, palette);
     final base = ThemeData(
       brightness: brightness,
       colorScheme: scheme,
@@ -119,6 +198,19 @@ class AppTheme {
       textButtonTheme: TextButtonThemeData(style: _buttonStyle(text)),
       iconButtonTheme: const IconButtonThemeData(
         variant: StyleVariant.material3Expressive,
+      ),
+      menuTheme: MenuThemeData(
+        style: MenuStyle(
+          backgroundColor: WidgetStatePropertyAll<Color>(
+            scheme.surfaceContainerHigh,
+          ),
+          elevation: const WidgetStatePropertyAll<double>(4),
+          shape: const WidgetStatePropertyAll<OutlinedBorder>(
+            RoundedRectangleBorder(
+              borderRadius: BorderRadius.all(Radius.circular(20)),
+            ),
+          ),
+        ),
       ),
       segmentedButtonTheme: SegmentedButtonThemeData(
         style: ButtonStyle(
@@ -230,25 +322,55 @@ class AppTheme {
     );
   }
 
-  /// Expressive type: emphasized weights for titles and labels while body
-  /// text keeps the regular weight for long help copy.
+  /// Expressive type: emphasized editorial weights and tight tracking for
+  /// display, headline and large titles while body text keeps regular weight.
   static TextTheme _textTheme(TextTheme base) {
     return base.copyWith(
-      displaySmall: base.displaySmall?.copyWith(fontWeight: FontWeight.w600),
-      headlineLarge: base.headlineLarge?.copyWith(fontWeight: FontWeight.w600),
-      headlineMedium: base.headlineMedium?.copyWith(
-        fontWeight: FontWeight.w600,
+      displayLarge: base.displayLarge?.copyWith(
+        fontWeight: FontWeight.w800,
+        letterSpacing: -0.8,
       ),
-      headlineSmall: base.headlineSmall?.copyWith(fontWeight: FontWeight.w600),
-      titleLarge: base.titleLarge?.copyWith(fontWeight: FontWeight.w600),
-      titleMedium: base.titleMedium?.copyWith(fontWeight: FontWeight.w600),
-      titleSmall: base.titleSmall?.copyWith(fontWeight: FontWeight.w700),
-      labelLarge: base.labelLarge?.copyWith(fontWeight: FontWeight.w600),
+      displayMedium: base.displayMedium?.copyWith(
+        fontWeight: FontWeight.w800,
+        letterSpacing: -0.6,
+      ),
+      displaySmall: base.displaySmall?.copyWith(
+        fontWeight: FontWeight.w800,
+        letterSpacing: -0.5,
+      ),
+      headlineLarge: base.headlineLarge?.copyWith(
+        fontWeight: FontWeight.w800,
+        letterSpacing: -0.5,
+      ),
+      headlineMedium: base.headlineMedium?.copyWith(
+        fontWeight: FontWeight.w700,
+        letterSpacing: -0.3,
+      ),
+      headlineSmall: base.headlineSmall?.copyWith(
+        fontWeight: FontWeight.w700,
+        letterSpacing: -0.2,
+      ),
+      titleLarge: base.titleLarge?.copyWith(
+        fontWeight: FontWeight.w700,
+        letterSpacing: -0.2,
+      ),
+      titleMedium: base.titleMedium?.copyWith(
+        fontWeight: FontWeight.w600,
+        letterSpacing: 0.0,
+      ),
+      titleSmall: base.titleSmall?.copyWith(
+        fontWeight: FontWeight.w700,
+        letterSpacing: 0.1,
+      ),
+      labelLarge: base.labelLarge?.copyWith(
+        fontWeight: FontWeight.w600,
+        letterSpacing: 0.1,
+      ),
+      labelMedium: base.labelMedium?.copyWith(fontWeight: FontWeight.w600),
     );
   }
 
-  /// Fully rounded at rest; squarer while pressed. `Material` animates shape
-  /// changes, which produces the Expressive press morph.
+  /// Fully rounded at rest; squarer while pressed with spring content squish.
   static ButtonStyle _buttonStyle(TextTheme text) {
     return ButtonStyle(
       minimumSize: const WidgetStatePropertyAll<Size>(Size(64, 48)),
@@ -265,7 +387,25 @@ class AppTheme {
               )
             : const StadiumBorder(),
       ),
-      animationDuration: const Duration(milliseconds: 220),
+      foregroundBuilder: (context, states, child) {
+        if (child == null) {
+          return const SizedBox.shrink();
+        }
+        final pressed = states.contains(WidgetState.pressed);
+        final reduced = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+        if (reduced) {
+          return child;
+        }
+        return TweenAnimationBuilder<double>(
+          tween: Tween<double>(end: pressed ? 0.96 : 1.0),
+          duration: SpringCurve.fastSpatial.duration,
+          curve: SpringCurve.fastSpatial,
+          builder: (context, scale, inner) =>
+              Transform.scale(scale: scale, child: inner),
+          child: child,
+        );
+      },
+      animationDuration: SpringCurve.fastSpatial.duration,
     );
   }
 }

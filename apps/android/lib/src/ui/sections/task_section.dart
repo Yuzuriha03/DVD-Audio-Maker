@@ -10,9 +10,16 @@ import '../widgets/wavy_progress.dart';
 
 /// Progress, diagnostics, log and per-task actions.
 class TaskSection extends StatefulWidget {
-  const TaskSection({super.key, required this.controller});
+  const TaskSection({
+    super.key,
+    required this.controller,
+    this.onResumeBuild,
+    this.onRestartBuild,
+  });
 
   final AppController controller;
+  final VoidCallback? onResumeBuild;
+  final VoidCallback? onRestartBuild;
 
   @override
   State<TaskSection> createState() => _TaskSectionState();
@@ -106,6 +113,8 @@ class _TaskSectionState extends State<TaskSection> {
           controller: controller,
           onOpenOutput: () => _openOutput(context),
           onRetryCleanup: () => _retryCleanup(context),
+          onResumeBuild: widget.onResumeBuild,
+          onRestartBuild: widget.onRestartBuild,
         ),
         ..._notes(),
         if (controller.diagnostics.isNotEmpty) ...<Widget>[
@@ -205,11 +214,15 @@ class TaskStatusHero extends StatelessWidget {
     required this.controller,
     required this.onOpenOutput,
     required this.onRetryCleanup,
+    this.onResumeBuild,
+    this.onRestartBuild,
   });
 
   final AppController controller;
   final VoidCallback onOpenOutput;
   final VoidCallback onRetryCleanup;
+  final VoidCallback? onResumeBuild;
+  final VoidCallback? onRestartBuild;
 
   static String formatElapsed(int seconds) {
     final hours = seconds ~/ 3600;
@@ -243,6 +256,11 @@ class TaskStatusHero extends StatelessWidget {
         ? controller.progressText
         : controller.message;
     final problems = controller.problemCount;
+    final canSplitResume =
+        !running &&
+        controller.hasUnfinishedProgress &&
+        onResumeBuild != null &&
+        onRestartBuild != null;
 
     return AnimatedContainer(
       duration: springDuration(context, SpringCurve.defaultEffects) * 2,
@@ -341,6 +359,20 @@ class TaskStatusHero extends StatelessWidget {
                     icon: const Icon(Icons.cleaning_services_outlined),
                     label: Text(strings.retryCleanup),
                   ),
+                if (canSplitResume)
+                  ExpressiveSplitButton(
+                    key: const ValueKey<String>('task-resume-split'),
+                    icon: const Icon(Icons.play_arrow_rounded, size: 20),
+                    label: strings.buildContinue,
+                    onPressed: onResumeBuild,
+                    items: <ExpressiveSplitMenuItem>[
+                      ExpressiveSplitMenuItem(
+                        icon: Icons.replay_rounded,
+                        label: strings.buildRestart,
+                        onSelected: onRestartBuild!,
+                      ),
+                    ],
+                  ),
                 if (phase == TaskPhase.success)
                   FilledButton.icon(
                     onPressed: onOpenOutput,
@@ -388,6 +420,8 @@ class TaskStatusHero extends StatelessWidget {
           strings.progressPercent(percent),
           style: Theme.of(context).textTheme.displaySmall?.copyWith(
             color: scheme.onPrimaryContainer,
+            fontWeight: FontWeight.w800,
+            letterSpacing: -1.0,
             fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
           ),
         ),
@@ -548,21 +582,13 @@ class _LogCard extends StatelessWidget {
           const SizedBox(height: 8),
           Padding(
             padding: const EdgeInsets.only(right: 8),
-            child: SegmentedButton<bool>(
-              showSelectedIcon: false,
-              segments: <ButtonSegment<bool>>[
-                ButtonSegment<bool>(value: false, label: Text(allLabel)),
-                ButtonSegment<bool>(
-                  value: true,
-                  label: Text(issuesLabel),
-                  icon: const Icon(Icons.filter_list_rounded),
-                ),
-              ],
-              selected: <bool>{issuesOnly},
-              onSelectionChanged: (selection) {
-                HapticFeedback.selectionClick();
-                onIssuesOnly(selection.first);
-              },
+            child: ConnectedButtonGroup<bool>(
+              key: const ValueKey<String>('log-filter-group'),
+              values: const <bool>[false, true],
+              labels: <String>[allLabel, issuesLabel],
+              icons: const <IconData?>[null, Icons.filter_list_rounded],
+              selected: issuesOnly,
+              onSelected: onIssuesOnly,
             ),
           ),
           const SizedBox(height: 12),

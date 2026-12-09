@@ -446,8 +446,10 @@ class ConnectedButtonGroup<T> extends StatefulWidget {
     required this.labels,
     required this.selected,
     required this.onSelected,
+    this.icons,
     this.minSegmentWidth = 72,
-  }) : assert(values.length == labels.length);
+  }) : assert(values.length == labels.length),
+       assert(icons == null || icons.length == values.length);
 
   final List<T> values;
   final List<String> labels;
@@ -455,6 +457,7 @@ class ConnectedButtonGroup<T> extends StatefulWidget {
 
   /// Null disables the group.
   final ValueChanged<T>? onSelected;
+  final List<IconData?>? icons;
   final double minSegmentWidth;
 
   @override
@@ -466,6 +469,7 @@ class _SegmentEntry<T> {
   _SegmentEntry({
     required this.value,
     required this.label,
+    required this.icon,
     required this.controller,
   }) : presence = CurvedAnimation(
          parent: controller,
@@ -480,6 +484,7 @@ class _SegmentEntry<T> {
 
   final T value;
   String label;
+  IconData? icon;
   final AnimationController controller;
   final CurvedAnimation presence;
   final CurvedAnimation opacity;
@@ -514,7 +519,12 @@ class _ConnectedButtonGroupState<T> extends State<ConnectedButtonGroup<T>>
     super.initState();
     for (var i = 0; i < widget.values.length; i++) {
       _entries.add(
-        _createEntry(widget.values[i], widget.labels[i], initialValue: 1.0),
+        _createEntry(
+          widget.values[i],
+          widget.labels[i],
+          widget.icons?[i],
+          initialValue: 1.0,
+        ),
       );
     }
   }
@@ -527,7 +537,8 @@ class _ConnectedButtonGroupState<T> extends State<ConnectedButtonGroup<T>>
 
   _SegmentEntry<T> _createEntry(
     T value,
-    String label, {
+    String label,
+    IconData? icon, {
     required double initialValue,
   }) {
     final controller = AnimationController(
@@ -543,6 +554,7 @@ class _ConnectedButtonGroupState<T> extends State<ConnectedButtonGroup<T>>
     final entry = _SegmentEntry<T>(
       value: value,
       label: label,
+      icon: icon,
       controller: controller,
     );
     controller.addStatusListener((status) {
@@ -616,10 +628,12 @@ class _ConnectedButtonGroupState<T> extends State<ConnectedButtonGroup<T>>
     for (var i = 0; i < widget.values.length; i++) {
       final value = widget.values[i];
       final label = widget.labels[i];
+      final icon = widget.icons?[i];
       final existing = oldByValue[value];
       final _SegmentEntry<T> entry;
       if (existing != null) {
         existing.label = label;
+        existing.icon = icon;
         existing.exiting = false;
         existing.controller.duration = _reducedMotion
             ? Duration.zero
@@ -632,6 +646,7 @@ class _ConnectedButtonGroupState<T> extends State<ConnectedButtonGroup<T>>
         entry = _createEntry(
           value,
           label,
+          icon,
           initialValue: _reducedMotion ? 1.0 : 0.0,
         );
         if (!_reducedMotion) {
@@ -681,6 +696,7 @@ class _ConnectedButtonGroupState<T> extends State<ConnectedButtonGroup<T>>
     return _Segment(
       key: ValueKey<T>(value),
       label: entry.label,
+      icon: entry.icon,
       selected: value == widget.selected,
       position: position,
       pressed: _pressedValue == value && !entry.exiting,
@@ -921,6 +937,7 @@ class _Segment extends StatefulWidget {
   const _Segment({
     super.key,
     required this.label,
+    required this.icon,
     required this.selected,
     required this.position,
     required this.pressed,
@@ -929,6 +946,7 @@ class _Segment extends StatefulWidget {
   });
 
   final String label;
+  final IconData? icon;
   final bool selected;
   final _SegmentPosition position;
   final bool pressed;
@@ -1014,55 +1032,68 @@ class _SegmentState extends State<_Segment> {
           child: SizedBox(
             height: height,
             child: LayoutBuilder(
-              builder: (context, constraints) => Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 10),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: <Widget>[
-                    AnimatedSize(
-                      duration: springDuration(
-                        context,
-                        SpringCurve.fastSpatial,
-                      ),
-                      curve: SpringCurve.fastSpatial,
-                      // The fill and pill shape already mark the selection;
-                      // the check is shown only where it does not crowd the
-                      // label.
-                      child: selected && constraints.maxWidth >= 112
-                          ? Padding(
-                              padding: const EdgeInsets.only(right: 6),
-                              child: Icon(
-                                Icons.check_rounded,
-                                size: 18,
-                                color: foreground,
-                              ),
-                            )
-                          : const SizedBox.shrink(),
+              builder: (context, constraints) {
+                final Widget leadingIcon;
+                if (selected && constraints.maxWidth >= 112) {
+                  leadingIcon = Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: Icon(
+                      Icons.check_rounded,
+                      size: 18,
+                      color: foreground,
                     ),
-                    Flexible(
-                      child: AnimatedDefaultTextStyle(
+                  );
+                } else if (widget.icon != null && constraints.maxWidth >= 96) {
+                  leadingIcon = Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: Icon(
+                      widget.icon,
+                      size: 18,
+                      color: foreground,
+                    ),
+                  );
+                } else {
+                  leadingIcon = const SizedBox.shrink();
+                }
+                return Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: <Widget>[
+                      AnimatedSize(
                         duration: springDuration(
                           context,
-                          SpringCurve.defaultEffects,
+                          SpringCurve.fastSpatial,
                         ),
-                        curve: SpringCurve.defaultEffects,
-                        style: (theme.textTheme.labelLarge ?? const TextStyle())
-                            .copyWith(
-                              color: foreground,
-                              fontWeight: selected
-                                  ? FontWeight.w700
-                                  : FontWeight.w500,
-                            ),
-                        child: Text(
-                          widget.label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                        curve: SpringCurve.fastSpatial,
+                        child: leadingIcon,
+                      ),
+                      Flexible(
+                        child: AnimatedDefaultTextStyle(
+                          duration: springDuration(
+                            context,
+                            SpringCurve.defaultEffects,
+                          ),
+                          curve: SpringCurve.defaultEffects,
+                          style:
+                              (theme.textTheme.labelLarge ?? const TextStyle())
+                                  .copyWith(
+                                    color: foreground,
+                                    fontWeight: selected
+                                        ? FontWeight.w700
+                                        : FontWeight.w500,
+                                  ),
+                          child: Text(
+                            widget.label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
                       ),
-                    ),
-                  ],
-                ),
-              ),
+                    ],
+                  ),
+                );
+              },
             ),
           ),
         ),
@@ -1495,6 +1526,260 @@ class _ExpressiveLoadingIndicatorState extends State<ExpressiveLoadingIndicator>
   }
 }
 
+/// Material 3 Expressive split button menu entry.
+class ExpressiveSplitMenuItem {
+  const ExpressiveSplitMenuItem({
+    required this.label,
+    required this.onSelected,
+    this.icon,
+    this.destructive = false,
+  });
+
+  final String label;
+  final VoidCallback onSelected;
+  final IconData? icon;
+  final bool destructive;
+}
+
+/// Material 3 Expressive split button: primary capsule + 2dp gap + morphing
+/// trailing dropdown trigger with rotating chevron.
+class ExpressiveSplitButton extends StatefulWidget {
+  const ExpressiveSplitButton({
+    super.key,
+    required this.label,
+    required this.onPressed,
+    required this.items,
+    this.icon,
+    this.tonal = false,
+    this.height = 48,
+  });
+
+  final String label;
+  final Widget? icon;
+  final VoidCallback? onPressed;
+  final List<ExpressiveSplitMenuItem> items;
+  final bool tonal;
+  final double height;
+
+  @override
+  State<ExpressiveSplitButton> createState() => _ExpressiveSplitButtonState();
+}
+
+class _ExpressiveSplitButtonState extends State<ExpressiveSplitButton> {
+  final MenuController _menuController = MenuController();
+  bool _leadingPressed = false;
+  bool _trailingPressed = false;
+  bool _menuOpen = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final enabled = widget.onPressed != null;
+    final reduced = reduceMotion(context);
+    final height = widget.height;
+    final fullRadius = height / 2;
+
+    final background = !enabled
+        ? scheme.onSurface.withAlpha(31)
+        : widget.tonal
+        ? scheme.secondaryContainer
+        : scheme.primary;
+    final foreground = !enabled
+        ? scheme.onSurface.withAlpha(97)
+        : widget.tonal
+        ? scheme.onSecondaryContainer
+        : scheme.onPrimary;
+
+    final leadingOuter = _leadingPressed ? 12.0 : fullRadius;
+    final leadingInner = _leadingPressed ? 4.0 : 6.0;
+    final trailingInner = _menuOpen
+        ? fullRadius
+        : (_trailingPressed ? 4.0 : 6.0);
+    final trailingOuter = _menuOpen
+        ? fullRadius
+        : (_trailingPressed ? 12.0 : fullRadius);
+
+    final leadingButton = Semantics(
+      button: true,
+      enabled: enabled,
+      label: widget.label,
+      excludeSemantics: true,
+      child: SpringValue(
+        value: _leadingPressed && !reduced ? 0.97 : 1.0,
+        spring: SpringCurve.fastSpatial,
+        builder: (context, squish, child) =>
+            Transform.scale(scale: squish, child: child),
+        child: SpringValue(
+          value: leadingOuter,
+          spring: SpringCurve.fastSpatial,
+          builder: (context, outer, child) => SpringValue(
+            value: leadingInner,
+            spring: SpringCurve.fastSpatial,
+            builder: (context, inner, child) => Material(
+              color: background,
+              animationDuration: Duration.zero,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadiusDirectional.horizontal(
+                  start: Radius.circular(outer.clamp(0.0, fullRadius)),
+                  end: Radius.circular(inner.clamp(0.0, fullRadius)),
+                ),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: child,
+            ),
+            child: child,
+          ),
+          child: InkWell(
+            onTap: enabled
+                ? () {
+                    HapticFeedback.mediumImpact();
+                    widget.onPressed!();
+                  }
+                : null,
+            onHighlightChanged: enabled
+                ? (value) => setState(() => _leadingPressed = value)
+                : null,
+            child: SizedBox(
+              height: height,
+              child: Padding(
+                padding: EdgeInsetsDirectional.fromSTEB(
+                  widget.icon != null ? 18 : 22,
+                  0,
+                  18,
+                  0,
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    if (widget.icon != null) ...<Widget>[
+                      IconTheme.merge(
+                        data: IconThemeData(color: foreground, size: 20),
+                        child: widget.icon!,
+                      ),
+                      const SizedBox(width: 8),
+                    ],
+                    Text(
+                      widget.label,
+                      maxLines: 1,
+                      softWrap: false,
+                      style: theme.textTheme.labelLarge?.copyWith(
+                        color: foreground,
+                        fontWeight: FontWeight.w600,
+                        fontSize: 15,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    final menuEnabled = enabled && widget.items.isNotEmpty;
+    final trailingTrigger = MenuAnchor(
+      controller: _menuController,
+      onOpen: () => setState(() => _menuOpen = true),
+      onClose: () => setState(() => _menuOpen = false),
+      menuChildren: <Widget>[
+        for (final item in widget.items)
+          MenuItemButton(
+            leadingIcon: item.icon == null
+                ? null
+                : Icon(
+                    item.icon,
+                    color: item.destructive
+                        ? scheme.error
+                        : scheme.onSurfaceVariant,
+                  ),
+            onPressed: () {
+              HapticFeedback.selectionClick();
+              item.onSelected();
+            },
+            child: Text(
+              item.label,
+              style: item.destructive
+                  ? theme.textTheme.bodyLarge?.copyWith(color: scheme.error)
+                  : null,
+            ),
+          ),
+      ],
+      builder: (context, controller, child) => Semantics(
+        button: true,
+        enabled: menuEnabled,
+        label: MaterialLocalizations.of(context).showMenuTooltip,
+        excludeSemantics: true,
+        child: SpringValue(
+          value: trailingInner,
+          spring: SpringCurve.fastSpatial,
+          builder: (context, inner, child) => SpringValue(
+            value: trailingOuter,
+            spring: SpringCurve.fastSpatial,
+            builder: (context, outer, child) => Material(
+              color: background,
+              animationDuration: Duration.zero,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadiusDirectional.horizontal(
+                  start: Radius.circular(inner.clamp(0.0, fullRadius)),
+                  end: Radius.circular(outer.clamp(0.0, fullRadius)),
+                ),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: child,
+            ),
+            child: child,
+          ),
+          child: InkWell(
+            onTap: menuEnabled
+                ? () {
+                    HapticFeedback.selectionClick();
+                    if (controller.isOpen) {
+                      controller.close();
+                    } else {
+                      controller.open();
+                    }
+                  }
+                : null,
+            onHighlightChanged: menuEnabled
+                ? (value) => setState(() => _trailingPressed = value)
+                : null,
+            child: SizedBox(
+              width: 44,
+              height: height,
+              child: Center(
+                child: SpringValue(
+                  value: _menuOpen ? 0.5 : 0.0,
+                  spring: SpringCurve.fastSpatial,
+                  builder: (context, turns, icon) => Transform.rotate(
+                    angle: turns * 2 * math.pi,
+                    child: icon,
+                  ),
+                  child: Icon(
+                    Icons.keyboard_arrow_down_rounded,
+                    size: 22,
+                    color: foreground,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        leadingButton,
+        const SizedBox(width: 2),
+        trailingTrigger,
+      ],
+    );
+  }
+}
+
 /// Small labeled statistic used on the task page.
 class StatBlock extends StatelessWidget {
   const StatBlock({
@@ -1549,7 +1834,9 @@ class StatBlock extends StatelessWidget {
             Text(
               value,
               maxLines: 1,
-              style: theme.textTheme.titleLarge?.copyWith(
+              style: theme.textTheme.headlineSmall?.copyWith(
+                fontWeight: FontWeight.w800,
+                letterSpacing: -0.4,
                 fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
                 color: highlight ? scheme.onTertiary : scheme.onSurface,
               ),

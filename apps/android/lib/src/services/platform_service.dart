@@ -3,6 +3,85 @@ import 'package:flutter/services.dart';
 import '../../bridge.dart';
 import 'saf_documents.dart';
 
+/// Five-seed Android 12+ Material You wallpaper palette (`system_accent1..3`
+/// and `system_neutral1..2`), or a single-accent fallback when only one tone
+/// was reported by the host.
+class SystemDynamicPalette {
+  const SystemDynamicPalette({
+    required this.primary,
+    required this.secondary,
+    required this.tertiary,
+    required this.neutral,
+    required this.neutralVariant,
+    this.multiPalette = true,
+  });
+
+  factory SystemDynamicPalette.fromAccent(Color accent) {
+    return SystemDynamicPalette(
+      primary: accent,
+      secondary: accent,
+      tertiary: accent,
+      neutral: accent,
+      neutralVariant: accent,
+      multiPalette: false,
+    );
+  }
+
+  final Color primary;
+  final Color secondary;
+  final Color tertiary;
+  final Color neutral;
+  final Color neutralVariant;
+  final bool multiPalette;
+
+  static SystemDynamicPalette? fromMap(Object? raw) {
+    if (raw is! Map) {
+      return null;
+    }
+    final primary = raw['primary'];
+    final secondary = raw['secondary'];
+    final tertiary = raw['tertiary'];
+    final neutral = raw['neutral'];
+    final neutralVariant = raw['neutralVariant'];
+    if (primary is! int ||
+        secondary is! int ||
+        tertiary is! int ||
+        neutral is! int ||
+        neutralVariant is! int) {
+      return null;
+    }
+    return SystemDynamicPalette(
+      primary: Color(primary),
+      secondary: Color(secondary),
+      tertiary: Color(tertiary),
+      neutral: Color(neutral),
+      neutralVariant: Color(neutralVariant),
+      multiPalette: true,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SystemDynamicPalette &&
+          other.primary == primary &&
+          other.secondary == secondary &&
+          other.tertiary == tertiary &&
+          other.neutral == neutral &&
+          other.neutralVariant == neutralVariant &&
+          other.multiPalette == multiPalette;
+
+  @override
+  int get hashCode => Object.hash(
+    primary,
+    secondary,
+    tertiary,
+    neutral,
+    neutralVariant,
+    multiPalette,
+  );
+}
+
 /// Failure raised by a platform picker or file action.
 class PlatformBridgeException implements Exception {
   PlatformBridgeException(this.message, {this.code = ''});
@@ -241,7 +320,15 @@ class PlatformService {
   /// Receives export progress events pushed by the SAF adapter.
   void Function(TaskIoProgress progress)? onProgress;
 
+  /// Receives live Material You palette updates pushed by the Android shell
+  /// when the user returns to the app or changes wallpaper/configuration.
+  void Function(SystemDynamicPalette? palette)? onSystemPaletteChanged;
+
   Future<Object?> _handlePlatformCall(MethodCall call) async {
+    if (call.method == 'systemPaletteChanged') {
+      onSystemPaletteChanged?.call(SystemDynamicPalette.fromMap(call.arguments));
+      return null;
+    }
     final handler = onProgress;
     if (handler == null) {
       return null;
@@ -520,6 +607,19 @@ class PlatformService {
   Future<int?> systemAccentColor() async {
     final value = await _invoke<Object?>('systemAccentColor');
     return value is int ? value : null;
+  }
+
+  /// Full 5-palette Material You seeds on Android 12+, falling back to
+  /// [systemAccentColor] when only the single accent endpoint is mocked/available.
+  Future<SystemDynamicPalette?> systemDynamicPalette() async {
+    final map = SystemDynamicPalette.fromMap(
+      await _invoke<Object?>('systemDynamicPalette'),
+    );
+    if (map != null) {
+      return map;
+    }
+    final accent = await systemAccentColor();
+    return accent == null ? null : SystemDynamicPalette.fromAccent(Color(accent));
   }
 
   /// Opens the fixed project homepage. The native side ignores any argument

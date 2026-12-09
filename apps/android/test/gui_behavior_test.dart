@@ -725,7 +725,7 @@ void main() {
       expect(find.byType(TaskSection), findsOneWidget);
       await tester.tap(
         find.descendant(
-          of: find.byType(NavigationRail),
+          of: find.byType(ExpressiveNavigationRail),
           matching: find.text(strings.tabSetup),
         ),
         warnIfMissed: false,
@@ -1426,7 +1426,7 @@ offer you this license, and
 
     Future<void> openNavTab(String label) async {
       final railTab = find.descendant(
-        of: find.byType(NavigationRail),
+        of: find.byType(ExpressiveNavigationRail),
         matching: find.text(label),
       );
       if (railTab.evaluate().isNotEmpty) {
@@ -1434,7 +1434,7 @@ offer you this license, and
       } else {
         await tester.tap(
           find.descendant(
-            of: find.byType(NavigationBar),
+            of: find.byType(ExpressiveNavigationBar),
             matching: find.text(label),
           ),
         );

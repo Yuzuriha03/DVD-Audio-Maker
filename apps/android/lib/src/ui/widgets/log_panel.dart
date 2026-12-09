@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../services/app_controller.dart';
 import 'common.dart';
+import 'expressive_navigation.dart';
 
 /// Scrollable monospace log that follows the newest line unless the reader
 /// has scrolled up.
@@ -13,6 +14,7 @@ class LogPanel extends StatefulWidget {
     required this.emptyLabel,
     this.maxHeight = 320,
     this.expand = false,
+    this.contentPadding = const EdgeInsets.all(14),
   });
 
   final String text;
@@ -21,6 +23,7 @@ class LogPanel extends StatefulWidget {
 
   /// Fills the available height instead of [maxHeight] (full-screen viewer).
   final bool expand;
+  final EdgeInsetsGeometry contentPadding;
 
   @override
   State<LogPanel> createState() => _LogPanelState();
@@ -112,7 +115,7 @@ class _LogPanelState extends State<LogPanel> {
         controller: _scroll,
         child: SingleChildScrollView(
           controller: _scroll,
-          padding: const EdgeInsets.all(14),
+          padding: widget.contentPadding,
           child: SelectableText(text, style: logTextStyle(context)),
         ),
       );
@@ -132,7 +135,7 @@ class _LogPanelState extends State<LogPanel> {
   }
 }
 
-/// Full-screen, live-updating view of the task log.
+/// Full-screen, live-updating view of the task log with a floating MD3E toolbar.
 class LogViewerPage extends StatefulWidget {
   const LogViewerPage({
     super.key,
@@ -157,44 +160,94 @@ class _LogViewerPageState extends State<LogViewerPage> {
       animation: controller,
       builder: (context, _) {
         final strings = controller.strings;
+        final scheme = Theme.of(context).colorScheme;
         final text = _issuesOnly
             ? controller.problemLogText
             : controller.logText;
         return Scaffold(
+          backgroundColor: scheme.surfaceContainer,
           appBar: AppBar(
+            backgroundColor: scheme.surfaceContainer,
             title: Text(strings.sectionLog),
-            actions: <Widget>[
-              IconButton(
-                tooltip: strings.onlyIssues,
-                isSelected: _issuesOnly,
-                onPressed: () => setState(() => _issuesOnly = !_issuesOnly),
-                icon: const Icon(Icons.filter_list_rounded),
-              ),
-              IconButton(
-                tooltip: strings.copyLog,
-                onPressed: text.isEmpty
-                    ? null
-                    : () async {
-                        await Clipboard.setData(ClipboardData(text: text));
-                        if (context.mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text(strings.logCopied)),
-                          );
-                        }
-                      },
-                icon: const Icon(Icons.copy_rounded),
-              ),
-              const SizedBox(width: 4),
-            ],
           ),
           body: SafeArea(
             top: false,
+            bottom: false,
             child: Padding(
               padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-              child: LogPanel(
-                text: text,
-                emptyLabel: strings.logEmpty,
-                expand: true,
+              child: Stack(
+                alignment: Alignment.bottomCenter,
+                children: <Widget>[
+                  Positioned.fill(
+                    child: LogPanel(
+                      text: text,
+                      emptyLabel: strings.logEmpty,
+                      expand: true,
+                      contentPadding: const EdgeInsets.fromLTRB(14, 14, 14, 96),
+                    ),
+                  ),
+                  SafeArea(
+                    top: false,
+                    child: Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: ExpressiveFloatingToolbar(
+                        actions: <ExpressiveToolbarAction>[
+                          ExpressiveToolbarAction(
+                            icon: Icons.filter_list_rounded,
+                            selectedIcon: Icons.filter_list_rounded,
+                            label: strings.onlyIssues,
+                            selected: _issuesOnly,
+                            showLabel: true,
+                            onPressed: () =>
+                                setState(() => _issuesOnly = !_issuesOnly),
+                          ),
+                          ExpressiveToolbarAction(
+                            icon: Icons.copy_rounded,
+                            label: strings.copyLog,
+                            onPressed: text.isEmpty
+                                ? null
+                                : () async {
+                                    await Clipboard.setData(
+                                      ClipboardData(text: text),
+                                    );
+                                    if (context.mounted) {
+                                      ScaffoldMessenger.of(
+                                        context,
+                                      ).showSnackBar(
+                                        SnackBar(
+                                          content: Text(strings.logCopied),
+                                        ),
+                                      );
+                                    }
+                                  },
+                          ),
+                          ExpressiveToolbarAction(
+                            icon: Icons.download_rounded,
+                            label: strings.exportLog,
+                            onPressed: controller.logText.isEmpty
+                                ? null
+                                : () async {
+                                    final saved = await controller.exportLog();
+                                    if (context.mounted) {
+                                      ScaffoldMessenger.of(
+                                        context,
+                                      ).showSnackBar(
+                                        SnackBar(
+                                          content: Text(
+                                            saved
+                                                ? strings.logExported
+                                                : strings.logExportFailed,
+                                          ),
+                                        ),
+                                      );
+                                    }
+                                  },
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
           ),

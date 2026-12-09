@@ -5,6 +5,7 @@ import '../localization/app_strings.dart';
 import '../services/app_controller.dart';
 import 'widgets/expressive.dart';
 import 'widgets/motion.dart';
+import 'widgets/page_header.dart';
 
 /// App-wide preferences and maintenance actions.
 ///
@@ -38,21 +39,29 @@ class SettingsPage extends StatelessWidget {
         final background = Theme.of(context).colorScheme.surfaceContainer;
         return Scaffold(
           backgroundColor: background,
-          body: CustomScrollView(
-            slivers: <Widget>[
-              SliverAppBar.medium(
-                backgroundColor: background,
-                title: Text(strings.settings),
-              ),
-              SliverPadding(
-                padding: EdgeInsets.fromLTRB(
-                  16,
-                  8,
-                  16,
-                  24 + MediaQuery.paddingOf(context).bottom,
+          body: NotificationListener<ScrollEndNotification>(
+            onNotification: (notification) => PageHeader.snapScrollEnd(
+              context,
+              notification,
+              hasSubtitle: false,
+              hasLeading: true,
+            ),
+            child: CustomScrollView(
+              slivers: <Widget>[
+                PageHeader(
+                  implyLeading: true,
+                  background: background,
+                  title: strings.settings,
                 ),
-                sliver: SliverToBoxAdapter(
-                  child: PageColumn(
+                SliverPadding(
+                  padding: EdgeInsets.fromLTRB(
+                    16,
+                    8,
+                    16,
+                    24 + MediaQuery.paddingOf(context).bottom,
+                  ),
+                  sliver: SliverToBoxAdapter(
+                    child: PageColumn(
                     children: <Widget>[
                       if (running) ...<Widget>[
                         NoteCard(
@@ -183,6 +192,7 @@ class SettingsPage extends StatelessWidget {
                 ),
               ),
             ],
+          ),
           ),
         );
       },

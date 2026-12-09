@@ -3,40 +3,114 @@ import 'dart:ui' show lerpDouble;
 
 import 'package:material_ui/material_ui.dart';
 
-/// Collapsing page header for the main tabs.
+import '../../theme/app_theme.dart';
+import 'motion.dart';
+
+/// Collapsing page header shared by top-level tabs and pushed secondary pages.
 ///
-/// Expanded: a large page title with a one-line description underneath and
-/// the actions on the title's line. While scrolling, the same title scales
-/// down continuously and glides into the pinned top row, the description
-/// fades and slides up with it, and the actions move to the row's center.
+/// Expanded: a bold editorial title with an optional supporting description
+/// underneath. While scrolling, the title glides continuously into the pinned
+/// toolbar row (alongside any leading back button) and interpolates its
+/// tracking and weight smoothly.
 class PageHeader extends StatelessWidget {
   const PageHeader({
     super.key,
     required this.title,
-    required this.subtitle,
+    this.subtitle,
     required this.background,
+    this.leading,
+    this.implyLeading = false,
     this.actions = const <Widget>[],
   });
 
   final String title;
-  final String subtitle;
+  final String? subtitle;
   final Color background;
+  final Widget? leading;
+  final bool implyLeading;
   final List<Widget> actions;
 
   /// Scroll distance over which the title morph completes, for snapping.
-  static double collapseRange(BuildContext context) =>
-      _HeaderMetrics.of(context).morphDistance;
+  static double collapseRange(
+    BuildContext context, {
+    bool hasSubtitle = true,
+    bool hasLeading = false,
+  }) => _HeaderMetrics.of(
+    context,
+    hasSubtitle: hasSubtitle,
+    hasLeading: hasLeading,
+  ).morphDistance;
+
+  /// Lets a partly collapsed [PageHeader] settle fully open or collapsed when
+  /// the user lets go, instead of stopping half-shrunk.
+  static bool snapScrollEnd(
+    BuildContext context,
+    ScrollEndNotification notification, {
+    bool hasSubtitle = true,
+    bool hasLeading = false,
+  }) {
+    final metrics = notification.metrics;
+    if (notification.depth != 0 || metrics.axis != Axis.vertical) {
+      return false;
+    }
+    final range = collapseRange(
+      context,
+      hasSubtitle: hasSubtitle,
+      hasLeading: hasLeading,
+    );
+    final pixels = metrics.pixels;
+    if (pixels <= 0.5 || pixels >= range - 0.5) {
+      return false;
+    }
+    final target = pixels < range / 2
+        ? 0.0
+        : math.min(range, metrics.maxScrollExtent);
+    final scrollContext = notification.context;
+    if (scrollContext == null) {
+      return false;
+    }
+    final position = Scrollable.maybeOf(scrollContext)?.position;
+    final duration = springDuration(context, SpringCurve.defaultEffects) * 2;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (position == null || !position.hasPixels) {
+        return;
+      }
+      if (duration == Duration.zero) {
+        position.jumpTo(target);
+      } else {
+        position.animateTo(
+          target,
+          duration: duration,
+          curve: SpringCurve.defaultEffects,
+        );
+      }
+    });
+    return false;
+  }
 
   @override
   Widget build(BuildContext context) {
+    final effectiveLeading =
+        leading ??
+        (implyLeading &&
+                (ModalRoute.of(context)?.impliesAppBarDismissal ?? false)
+            ? const BackButton()
+            : null);
+    final subtitleText = subtitle;
+    final hasSubtitle = subtitleText != null && subtitleText.isNotEmpty;
     return SliverPersistentHeader(
       pinned: true,
       delegate: _PageHeaderDelegate(
         title: title,
-        subtitle: subtitle,
+        subtitle: hasSubtitle ? subtitleText : null,
         background: background,
+        leading: effectiveLeading,
         actions: actions,
-        metrics: _HeaderMetrics.of(context),
+        metrics: _HeaderMetrics.of(
+          context,
+          hasSubtitle: hasSubtitle,
+          hasLeading: effectiveLeading != null,
+        ),
       ),
     );
   }
@@ -52,9 +126,15 @@ class _HeaderMetrics {
     required this.largeHeight,
     required this.subtitleHeight,
     required this.textScaler,
+    required this.hasSubtitle,
+    required this.hasLeading,
   });
 
-  factory _HeaderMetrics.of(BuildContext context) {
+  factory _HeaderMetrics.of(
+    BuildContext context, {
+    required bool hasSubtitle,
+    required bool hasLeading,
+  }) {
     final media = MediaQuery.of(context);
     final text = Theme.of(context).textTheme;
     final large = text.headlineLarge ?? const TextStyle(fontSize: 32);
@@ -78,8 +158,10 @@ class _HeaderMetrics {
       smallStyle: small,
       subtitleStyle: subtitle,
       largeHeight: lineHeight(large),
-      subtitleHeight: lineHeight(subtitle),
+      subtitleHeight: hasSubtitle ? lineHeight(subtitle) : 0,
       textScaler: media.textScaler,
+      hasSubtitle: hasSubtitle,
+      hasLeading: hasLeading,
     );
   }
 
@@ -95,13 +177,19 @@ class _HeaderMetrics {
   final double largeHeight;
   final double subtitleHeight;
   final TextScaler textScaler;
+  final bool hasSubtitle;
+  final bool hasLeading;
 
   double get minExtent => topPadding + toolbar;
 
-  double get maxExtent => math.max(
-    minExtent,
-    topPadding + top + largeHeight + gap + subtitleHeight + bottom,
-  );
+  double get maxExtent {
+    final subtitlePart = hasSubtitle ? gap + subtitleHeight : 0.0;
+    final leadingOrTop = hasLeading ? toolbar + 2 : top;
+    return math.max(
+      minExtent,
+      topPadding + leadingOrTop + largeHeight + subtitlePart + bottom,
+    );
+  }
 
   /// Extra scroll past the header's own shrink over which the title keeps
   /// scaling, so the morph tracks the finger instead of snapping.
@@ -128,7 +216,9 @@ class _HeaderMetrics {
       other.subtitleStyle == subtitleStyle &&
       other.largeHeight == largeHeight &&
       other.subtitleHeight == subtitleHeight &&
-      other.textScaler == textScaler;
+      other.textScaler == textScaler &&
+      other.hasSubtitle == hasSubtitle &&
+      other.hasLeading == hasLeading;
 
   @override
   int get hashCode => Object.hash(
@@ -139,6 +229,8 @@ class _HeaderMetrics {
     largeHeight,
     subtitleHeight,
     textScaler,
+    hasSubtitle,
+    hasLeading,
   );
 }
 
@@ -147,17 +239,20 @@ class _PageHeaderDelegate extends SliverPersistentHeaderDelegate {
     required this.title,
     required this.subtitle,
     required this.background,
+    required this.leading,
     required this.actions,
     required this.metrics,
   });
 
   final String title;
-  final String subtitle;
+  final String? subtitle;
   final Color background;
+  final Widget? leading;
   final List<Widget> actions;
   final _HeaderMetrics metrics;
 
   static const double _left = 20;
+  static const double _collapsedLeadingLeft = 60;
   static const double _actionsWidth = 60;
 
   @override
@@ -180,42 +275,66 @@ class _PageHeaderDelegate extends SliverPersistentHeaderDelegate {
 
     final scale = lerpDouble(1, metrics.collapsedScale, eased)!;
     final top = metrics.topPadding;
-    // The title's top edge moves from its expanded slot to the position that
-    // centers the scaled title in the pinned row.
-    final expandedTitleTop = top + _HeaderMetrics.top;
+    final expandedTitleTop = metrics.hasLeading
+        ? top + _HeaderMetrics.toolbar + 2
+        : top + _HeaderMetrics.top;
     final collapsedTitleTop =
         top + (_HeaderMetrics.toolbar - metrics.largeHeight * scale) / 2;
     final titleTop = lerpDouble(expandedTitleTop, collapsedTitleTop, eased)!;
+    final titleLeft = metrics.hasLeading
+        ? lerpDouble(_left, _collapsedLeadingLeft, eased)!
+        : _left;
     final subtitleTop =
         titleTop + metrics.largeHeight * scale + _HeaderMetrics.gap;
     // The description leaves over the first ~45% of the morph, before the
     // header reaches its pinned height.
     final subtitleOpacity = (1 - t / 0.45).clamp(0.0, 1.0);
 
-    final actionsCenter = lerpDouble(
-      top + _HeaderMetrics.top + metrics.largeHeight / 2,
-      top + _HeaderMetrics.toolbar / 2,
+    final actionsCenter = metrics.hasLeading
+        ? top + _HeaderMetrics.toolbar / 2
+        : lerpDouble(
+            top + _HeaderMetrics.top + metrics.largeHeight / 2,
+            top + _HeaderMetrics.toolbar / 2,
+            eased,
+          )!;
+    final width = MediaQuery.sizeOf(context).width;
+    final actionsReserve = actions.isEmpty ? 20.0 : _actionsWidth;
+    // The unscaled title may use the available width minus the actions;
+    // scaling happens around its leading edge so it never runs under them.
+    final titleWidth = math.max(0.0, width - titleLeft - actionsReserve);
+
+    final currentStyle = TextStyle.lerp(
+      metrics.largeStyle,
+      metrics.largeStyle.copyWith(
+        fontWeight: metrics.smallStyle.fontWeight,
+        letterSpacing: metrics.smallStyle.letterSpacing,
+      ),
       eased,
     )!;
-    final width = MediaQuery.sizeOf(context).width;
-    // The unscaled title may use the full width minus the actions; scaling
-    // happens around its leading edge so it never runs under the actions.
-    final titleWidth = math.max(0.0, width - _left - _actionsWidth);
+    final subtitleText = subtitle;
 
     return Material(
       color: background,
       child: ClipRect(
         child: Stack(
           children: <Widget>[
-            if (subtitleOpacity > 0)
-              Positioned(
+            if (leading != null)
+              PositionedDirectional(
+                start: 4,
+                top: top + (_HeaderMetrics.toolbar - 48) / 2,
+                width: 48,
+                height: 48,
+                child: Center(child: leading),
+              ),
+            if (subtitleText != null && subtitleOpacity > 0)
+              PositionedDirectional(
                 top: subtitleTop,
-                left: _left,
-                right: _actionsWidth + 12,
+                start: _left,
+                end: actionsReserve + 12,
                 child: Opacity(
                   opacity: subtitleOpacity,
                   child: Text(
-                    subtitle,
+                    subtitleText,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: metrics.subtitleStyle.copyWith(
@@ -224,9 +343,9 @@ class _PageHeaderDelegate extends SliverPersistentHeaderDelegate {
                   ),
                 ),
               ),
-            Positioned(
+            PositionedDirectional(
               top: titleTop,
-              left: _left,
+              start: titleLeft,
               width: titleWidth,
               child: Transform.scale(
                 scale: scale,
@@ -239,17 +358,18 @@ class _PageHeaderDelegate extends SliverPersistentHeaderDelegate {
                     title,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: metrics.largeStyle.copyWith(color: scheme.onSurface),
+                    style: currentStyle.copyWith(color: scheme.onSurface),
                   ),
                 ),
               ),
             ),
-            Positioned(
-              right: 0,
-              top: actionsCenter - 24,
-              height: 48,
-              child: Row(mainAxisSize: MainAxisSize.min, children: actions),
-            ),
+            if (actions.isNotEmpty)
+              PositionedDirectional(
+                end: 0,
+                top: actionsCenter - 24,
+                height: 48,
+                child: Row(mainAxisSize: MainAxisSize.min, children: actions),
+              ),
           ],
         ),
       ),
@@ -261,6 +381,7 @@ class _PageHeaderDelegate extends SliverPersistentHeaderDelegate {
       title != oldDelegate.title ||
       subtitle != oldDelegate.subtitle ||
       background != oldDelegate.background ||
+      leading != oldDelegate.leading ||
       actions != oldDelegate.actions ||
       metrics != oldDelegate.metrics;
 }

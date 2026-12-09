@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -7,17 +9,42 @@ import 'theme/app_theme.dart';
 import 'ui/home_screen.dart';
 import 'ui/update_host.dart';
 
-/// Application root: Material 3 Expressive light/dark theme, Material You
-/// colors when enabled, and the adaptive shell.
-class DvdaMakerApp extends StatelessWidget {
+/// Application root: Material 3 Expressive light/dark theme, live Material You
+/// palette tracking when enabled, and the adaptive shell.
+class DvdaMakerApp extends StatefulWidget {
   const DvdaMakerApp({super.key, required this.controller, this.updateService});
 
   final AppController controller;
   final UpdateService? updateService;
 
+  @override
+  State<DvdaMakerApp> createState() => _DvdaMakerAppState();
+}
+
+class _DvdaMakerAppState extends State<DvdaMakerApp>
+    with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(widget.controller.refreshSystemPalette());
+    }
+  }
+
   Widget _home() {
-    final controller = this.controller;
-    final updateService = this.updateService;
+    final controller = widget.controller;
+    final updateService = widget.updateService;
     final screen = HomeScreen(
       controller: controller,
       updateService: updateService,
@@ -34,16 +61,17 @@ class DvdaMakerApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final controller = widget.controller;
     return AnimatedBuilder(
       animation: controller,
       builder: (context, _) {
         final settings = controller.settings;
-        final seed = settings.dynamicColor ? controller.systemAccent : null;
+        final palette = settings.dynamicColor ? controller.systemPalette : null;
         return MaterialApp(
           title: 'DVD-Audio Maker',
           debugShowCheckedModeBanner: false,
-          theme: AppTheme.light(seed: seed),
-          darkTheme: AppTheme.dark(seed: seed),
+          theme: AppTheme.light(palette: palette),
+          darkTheme: AppTheme.dark(palette: palette),
           themeMode: switch (settings.theme) {
             'light' => ThemeMode.light,
             'dark' => ThemeMode.dark,
