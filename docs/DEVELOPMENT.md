@@ -17,7 +17,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\win-build\cargo-msvc.p
 
 GUI 只提供制作光盘；制作流程内部自动检查音源并验证成品。dry-run 仅属于开发 CLI 诊断入口，不显示在 GUI 中。
 
-Windows GUI 使用 Slint 1.19、WGPU/D3D 和系统原生文件对话框，不再包含 Win32/GDI 自绘控件、无边框窗口或滚动条实现。D3D 窗口在创建时禁用重定向位图，直接呈现以避免透明表面的灰块与边框闪烁。Windows 11 Build 22621+ 的主窗口使用 Mica，独立许可证阅读窗口使用 Acrylic；不支持系统材质时回退为不透明 Fluent 界面。许可证窗口启用 Acrylic 时使用透明背景，正文放在不透明内容卡中，避免叠加半透明底色影响文字对比度。界面声明位于 `rust/crates/dvda-desktop/ui/app.slint`，配色、字号、圆角与间距等设计令牌集中在 `ui/theme.slint`（强调色跟随 Windows 系统强调色），设置卡、分段选择器、展开卡、InfoBar 等可复用控件位于 `ui/components.slint`；页面说明、分组标题和状态标签等纯界面文案位于 `src/ui_text.rs`，单元测试会检查 `app.slint` 引用的每个文案在五种语言下都有译文。`app.rs` 负责回调与生命周期，`profile.rs` 负责方案映射，`task.rs` 负责有界后台任务事件，`logs.rs` 负责日志存储与筛选。制盘、恢复和验证顺序继续由 `dvda-core::gui` 与 Android 共用。修改界面后必须通过 x64/ARM64 构建，并检查原生窗口、键盘、多语言、高 DPI 和任务期间关闭行为。
+Windows GUI 使用 Slint 1.19、WGPU/D3D 和系统原生文件对话框，不再包含 Win32/GDI 自绘控件、无边框窗口或滚动条实现。D3D 窗口在创建时禁用重定向位图，直接呈现以避免透明表面的灰块与边框闪烁。Windows 11 Build 22621+ 的主窗口使用透明基础层叠加原生 DWM Mica，独立许可证阅读窗口使用 Mica Alt（回退为 Mica）；不支持系统材质或启用 Windows 高对比度主题时自动回退为不透明界面。界面声明位于 `rust/crates/dvda-desktop/ui/app.slint`，配色、字号、圆角与间距等设计令牌集中在 `ui/theme.slint`（强调色跟随 Windows 系统强调色），设置卡、分段选择器、展开卡、InfoBar 等可复用控件位于 `ui/components.slint`；页面说明、分组标题和状态标签等纯界面文案位于 `src/ui_text.rs`，单元测试会检查 `app.slint` 引用的每个文案在五种语言下都有译文。`app.rs` 负责回调与生命周期，`profile.rs` 负责方案映射，`task.rs` 负责有界后台任务事件，`logs.rs` 负责日志存储与筛选。制盘、恢复和验证顺序继续由 `dvda-core::gui` 与 Android 共用。修改界面后必须通过 x64/ARM64 构建，并检查原生窗口、键盘、多语言、高 DPI 和任务期间关闭行为。
 
 ## 原生组件
 

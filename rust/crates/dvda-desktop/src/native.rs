@@ -1,12 +1,14 @@
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
     cell::Cell,
+    env,
     ffi::{OsStr, c_void},
     os::windows::ffi::OsStrExt,
     panic::{AssertUnwindSafe, catch_unwind},
-    path::Path,
+    path::{Path, PathBuf},
     ptr,
     rc::Rc,
+    sync::OnceLock,
 };
 
 pub(crate) fn wide(value: &str) -> Vec<u16> {
@@ -25,6 +27,136 @@ pub(crate) fn local_time() -> (u16, u16, u16) {
     let mut value = [0u16; 8];
     unsafe { GetLocalTime(&raw mut value) };
     (value[4], value[5], value[6])
+}
+
+fn fonts_directory() -> PathBuf {
+    env::var_os("SystemRoot")
+        .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from)
+        .join("Fonts")
+}
+
+/// Prefer `Segoe UI Variable` on Windows 11 and fall back cleanly to `Segoe UI`
+/// on Windows 10 where the variable optical-size font is not installed.
+pub(crate) fn ui_font_family() -> &'static str {
+    static FAMILY: OnceLock<&'static str> = OnceLock::new();
+    FAMILY.get_or_init(|| {
+        if fonts_directory().join("SegUIVar.ttf").is_file() {
+            "Segoe UI Variable"
+        } else {
+            "Segoe UI"
+        }
+    })
+}
+
+/// Prefer `Cascadia Mono` on Windows 11 for log output and fall back to
+/// `Consolas` when absent.
+pub(crate) fn mono_font_family() -> &'static str {
+    static FAMILY: OnceLock<&'static str> = OnceLock::new();
+    FAMILY.get_or_init(|| {
+        if fonts_directory().join("CascadiaMono.ttf").is_file() {
+            "Cascadia Mono"
+        } else {
+            "Consolas"
+        }
+    })
+}
+
+/// Read the live Windows "Choose your default app mode" setting
+/// (`AppsUseLightTheme == 0` -> dark).
+pub(crate) fn system_prefers_dark() -> bool {
+    const RRF_RT_REG_DWORD: u32 = 0x0000_0010;
+    let root_key = isize::try_from(0x8000_0001_u32.cast_signed()).unwrap_or(-2_147_483_647);
+    let hkey_current_user = root_key as *mut c_void;
+    let subkey = wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+    let name = wide("AppsUseLightTheme");
+    let mut data: u32 = 1;
+    let mut size = u32::try_from(size_of::<u32>()).unwrap_or(4);
+    let status = unsafe {
+        RegGetValueW(
+            hkey_current_user,
+            subkey.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_DWORD,
+            ptr::null_mut(),
+            (&raw mut data).cast(),
+            &raw mut size,
+        )
+    };
+    status == 0 && data == 0
+}
+
+/// Respect Windows *Settings -> Accessibility -> Visual effects -> Animation effects*.
+pub(crate) fn client_animations_enabled() -> bool {
+    const SPI_GETCLIENTAREAANIMATION: u32 = 0x1042;
+    let mut enabled: i32 = 1;
+    let ok = unsafe {
+        SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut enabled).cast(), 0)
+    };
+    ok == 0 || enabled != 0
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct HighContrastPalette {
+    pub window: [u8; 3],
+    pub text: [u8; 3],
+    pub disabled_text: [u8; 3],
+    pub highlight: [u8; 3],
+    pub highlight_text: [u8; 3],
+    pub button_face: [u8; 3],
+    pub button_text: [u8; 3],
+    pub hotlight: [u8; 3],
+}
+
+impl HighContrastPalette {
+    pub(crate) fn is_dark(&self) -> bool {
+        is_color_dark(self.window)
+    }
+}
+
+#[repr(C)]
+struct HighContrastW {
+    cb_size: u32,
+    dw_flags: u32,
+    lpsz_default_scheme: *mut u16,
+}
+
+const fn rgb_from_colorref(color: u32) -> [u8; 3] {
+    let [r, g, b, _] = color.to_le_bytes();
+    [r, g, b]
+}
+
+fn is_color_dark([r, g, b]: [u8; 3]) -> bool {
+    u32::from(r) * 299 + u32::from(g) * 587 + u32::from(b) * 114 < 128_000
+}
+
+fn sys_rgb(index: i32) -> [u8; 3] {
+    rgb_from_colorref(unsafe { GetSysColor(index) })
+}
+
+/// Query active Windows Contrast Themes (`SPI_GETHIGHCONTRAST`) and system colors.
+pub(crate) fn high_contrast_palette() -> Option<HighContrastPalette> {
+    const SPI_GETHIGHCONTRAST: u32 = 0x0042;
+    const HCF_HIGHCONTRASTON: u32 = 0x0000_0001;
+    let size = u32::try_from(size_of::<HighContrastW>()).unwrap_or(16);
+    let mut info = HighContrastW {
+        cb_size: size,
+        dw_flags: 0,
+        lpsz_default_scheme: ptr::null_mut(),
+    };
+    let ok = unsafe { SystemParametersInfoW(SPI_GETHIGHCONTRAST, size, (&raw mut info).cast(), 0) };
+    if ok == 0 || (info.dw_flags & HCF_HIGHCONTRASTON) == 0 {
+        return None;
+    }
+    Some(HighContrastPalette {
+        window: sys_rgb(5),          // COLOR_WINDOW
+        text: sys_rgb(8),            // COLOR_WINDOWTEXT
+        disabled_text: sys_rgb(17),  // COLOR_GRAYTEXT
+        highlight: sys_rgb(13),      // COLOR_HIGHLIGHT
+        highlight_text: sys_rgb(14), // COLOR_HIGHLIGHTTEXT
+        button_face: sys_rgb(15),    // COLOR_BTNFACE
+        button_text: sys_rgb(18),    // COLOR_BTNTEXT
+        hotlight: sys_rgb(26),       // COLOR_HOTLIGHT
+    })
 }
 
 pub(crate) fn open_path(path: &Path) -> Result<(), String> {
@@ -265,6 +397,14 @@ pub(crate) fn install_smooth_resize(
     true
 }
 
+#[repr(C)]
+struct Margins {
+    left: i32,
+    right: i32,
+    top: i32,
+    bottom: i32,
+}
+
 pub(crate) fn set_dark_title_bar(window: &slint::Window, dark: bool) {
     let Some(hwnd) = window_hwnd(window) else {
         return;
@@ -285,30 +425,103 @@ pub(crate) fn set_dark_title_bar(window: &slint::Window, dark: bool) {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SystemBackdrop {
+    None = 1,
     Mica = 2,
-    Acrylic = 3,
+    MicaAlt = 4,
 }
 
+/// Configure Windows 11 rounded corners, immersive dark title bar, DWM negative
+/// sheet margins, and Mica / Mica Alt system backdrop. Disables translucent
+/// backdrop automatically when a Windows High Contrast theme is active.
 pub(crate) fn apply_system_backdrop(
     window: &slint::Window,
     dark: bool,
+    high_contrast: bool,
     backdrop: SystemBackdrop,
 ) -> bool {
+    const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+    const DWMWCP_ROUND: i32 = 2;
+    const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
+
     set_dark_title_bar(window, dark);
     let Some(hwnd) = window_hwnd(window) else {
         return false;
     };
-    let value = backdrop as i32;
-    (unsafe {
+    let i32_bytes = u32::try_from(size_of::<i32>()).unwrap_or(4);
+    let corner = DWMWCP_ROUND;
+    let _ = unsafe {
         DwmSetWindowAttribute(
             hwnd,
-            38,
-            (&raw const value).cast(),
-            u32::try_from(size_of::<i32>()).unwrap_or(4),
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&raw const corner).cast(),
+            i32_bytes,
         )
-    }) == 0
+    };
+
+    if high_contrast || backdrop == SystemBackdrop::None {
+        let none = SystemBackdrop::None as i32;
+        let _ = unsafe {
+            DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_SYSTEMBACKDROP_TYPE,
+                (&raw const none).cast(),
+                i32_bytes,
+            )
+        };
+        let zero = Margins {
+            left: 0,
+            right: 0,
+            top: 0,
+            bottom: 0,
+        };
+        let _ = unsafe { DwmExtendFrameIntoClientArea(hwnd, &raw const zero) };
+        return false;
+    }
+
+    let full_sheet = Margins {
+        left: -1,
+        right: -1,
+        top: -1,
+        bottom: -1,
+    };
+    let _ = unsafe { DwmExtendFrameIntoClientArea(hwnd, &raw const full_sheet) };
+
+    let requested = backdrop as i32;
+    let applied = (unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            (&raw const requested).cast(),
+            i32_bytes,
+        )
+    }) == 0;
+    if applied {
+        return true;
+    }
+    if backdrop == SystemBackdrop::MicaAlt {
+        let fallback = SystemBackdrop::Mica as i32;
+        if (unsafe {
+            DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_SYSTEMBACKDROP_TYPE,
+                (&raw const fallback).cast(),
+                i32_bytes,
+            )
+        }) == 0
+        {
+            return true;
+        }
+    }
+    let zero = Margins {
+        left: 0,
+        right: 0,
+        top: 0,
+        bottom: 0,
+    };
+    let _ = unsafe { DwmExtendFrameIntoClientArea(hwnd, &raw const zero) };
+    false
 }
 
 struct ClipboardGuard;
@@ -379,6 +592,19 @@ unsafe extern "system" {
     fn GlobalFree(memory: *mut c_void) -> *mut c_void;
 }
 
+#[link(name = "advapi32")]
+unsafe extern "system" {
+    fn RegGetValueW(
+        hkey: *mut c_void,
+        subkey: *const u16,
+        value: *const u16,
+        flags: u32,
+        kind: *mut u32,
+        data: *mut c_void,
+        data_bytes: *mut u32,
+    ) -> i32;
+}
+
 #[link(name = "user32")]
 unsafe extern "system" {
     fn GetWindowThreadProcessId(hwnd: *mut c_void, process_id: *mut u32) -> u32;
@@ -400,6 +626,8 @@ unsafe extern "system" {
     fn EmptyClipboard() -> i32;
     fn CloseClipboard() -> i32;
     fn SetClipboardData(format: u32, memory: *mut c_void) -> *mut c_void;
+    fn SystemParametersInfoW(action: u32, param: u32, value: *mut c_void, win_ini: u32) -> i32;
+    fn GetSysColor(index: i32) -> u32;
 }
 
 #[link(name = "comctl32")]
@@ -444,16 +672,36 @@ unsafe extern "system" {
         value: *const c_void,
         size: u32,
     ) -> i32;
+    fn DwmExtendFrameIntoClientArea(hwnd: *mut c_void, margins: *const Margins) -> i32;
 }
 
 #[cfg(test)]
 mod tests {
-    use super::unpack_size;
+    use super::{
+        client_animations_enabled, high_contrast_palette, is_color_dark, mono_font_family,
+        rgb_from_colorref, system_prefers_dark, ui_font_family, unpack_size,
+    };
 
     #[test]
     fn unpack_size_extracts_low_and_high_words() {
         let lparam = isize::try_from((0x02D0_usize << 16) | 0x044C_usize).unwrap();
         assert_eq!(unpack_size(lparam), (1100, 720));
         assert_eq!(unpack_size(0), (0, 0));
+    }
+
+    #[test]
+    fn colorref_decoding_and_luminance_match_win32_bgr_order() {
+        assert_eq!(rgb_from_colorref(0x00CC_7800), [0x00, 0x78, 0xCC]);
+        assert!(is_color_dark([0x20, 0x20, 0x20]));
+        assert!(!is_color_dark([0xF3, 0xF3, 0xF3]));
+    }
+
+    #[test]
+    fn system_theme_accessibility_and_font_probes_succeed() {
+        let _ = system_prefers_dark();
+        let _ = client_animations_enabled();
+        let _ = high_contrast_palette();
+        assert!(matches!(ui_font_family(), "Segoe UI Variable" | "Segoe UI"));
+        assert!(matches!(mono_font_family(), "Cascadia Mono" | "Consolas"));
     }
 }

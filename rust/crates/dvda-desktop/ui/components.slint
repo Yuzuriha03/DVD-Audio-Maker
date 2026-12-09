@@ -1,4 +1,4 @@
-// Reusable Fluent-style building blocks for the desktop UI.
+// Reusable WinUI 3 / Fluent 2 building blocks for the desktop UI.
 
 import { Button, LineEdit, Spinner } from "std-widgets.slint";
 import { Theme } from "theme.slint";
@@ -7,11 +7,11 @@ export enum Severity { info, success, warning, error }
 
 // Keyboard focus indicator drawn around custom controls. Only shown after
 // keyboard navigation so mouse users do not see a lingering ring.
-component FocusRing inherits Rectangle {
+export component FocusRing inherits Rectangle {
     in property <length> radius: Theme.radius-control;
-    border-radius: self.radius + 3px;
+    border-radius: self.radius + 2px;
     border-width: 2px;
-    border-color: Theme.text;
+    border-color: Theme.focus-ring;
 }
 
 export component Icon inherits Image {
@@ -21,6 +21,45 @@ export component Icon inherits Image {
     image-fit: contain;
     colorize: Theme.text;
     accessible-role: none;
+}
+
+// Floating WinUI 3 tooltip rendered at window root so container clipping never
+// truncates labels on collapsed navigation rails.
+export component FluentTooltip inherits Rectangle {
+    in property <string> text;
+    in property <bool> open: false;
+
+    private property <string> shown-text: root.text;
+    changed text => {
+        if root.text != "" {
+            root.shown-text = root.text;
+        }
+    }
+
+    visible: (root.open || self.opacity > 0.01) && root.shown-text != "";
+    opacity: root.open && root.text != "" ? 1 : 0;
+    animate opacity { duration: Theme.motion-fast; easing: ease-out; }
+
+    width: label.preferred-width + 20px;
+    height: 28px;
+    border-radius: Theme.radius-control;
+    background: Theme.card-solid;
+    border-width: 1px;
+    border-color: Theme.card-elevation-stroke;
+    drop-shadow-blur: 12px;
+    drop-shadow-offset-y: 3px;
+    drop-shadow-color: Theme.shadow;
+    accessible-role: none;
+
+    label := Text {
+        x: 10px;
+        width: parent.width - 20px;
+        height: parent.height;
+        text: root.shown-text;
+        color: Theme.text;
+        font-size: Theme.caption;
+        vertical-alignment: center;
+    }
 }
 
 // Page section header: a short label above a group of cards.
@@ -54,7 +93,8 @@ export component Reveal inherits Rectangle {
 }
 
 // Fluent SettingsCard: icon, title and description on the left, the control on
-// the right. `flat` removes the card chrome for rows nested inside an Expander.
+// the right. `flat` removes card chrome and aligns nested Expander rows to the
+// parent title column at 52px.
 export component SettingsCard inherits Rectangle {
     in property <image> icon;
     in property <bool> has-icon: true;
@@ -71,12 +111,14 @@ export component SettingsCard inherits Rectangle {
     accessible-description: root.description;
     accessible-enabled: root.enabled;
 
-    border-radius: Theme.radius-card;
+    border-radius: root.flat ? 0px : Theme.radius-card;
     border-width: root.flat ? 0px : 1px;
-    border-color: Theme.card-stroke;
-    background: root.flat ? transparent : (root.clickable && touch.pressed ? Theme.card-secondary : root.clickable && touch.has-hover ? Theme.control-hover : Theme.card);
-    animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
-    min-height: root.flat ? 52px : 64px;
+    border-color: Theme.card-elevation-stroke;
+    background: root.flat
+        ? (root.clickable && touch.pressed ? Theme.subtle-pressed : root.clickable && touch.has-hover ? Theme.subtle-hover : transparent)
+        : (root.clickable && touch.pressed ? Theme.card-secondary : root.clickable && touch.has-hover ? Theme.control-hover : Theme.card);
+    animate background { duration: Theme.motion-fast; easing: ease-out; }
+    min-height: root.flat ? 54px : 64px;
 
     touch := TouchArea {
         enabled: root.clickable && root.enabled;
@@ -104,11 +146,11 @@ export component SettingsCard inherits Rectangle {
             reject
         }
     }
-    if focus.has-focus : FocusRing { x: -3px; y: -3px; width: parent.width + 6px; height: parent.height + 6px; radius: Theme.radius-card; }
+    if focus.has-focus : FocusRing { x: -2px; y: -2px; width: parent.width + 4px; height: parent.height + 4px; radius: Theme.radius-card; }
 
     VerticalLayout {
-        padding-left: root.flat ? 0px : Theme.card-padding;
-        padding-right: root.flat ? 0px : Theme.card-padding;
+        padding-left: root.flat ? (root.has-icon ? Theme.card-padding : Theme.expander-indent) : Theme.card-padding;
+        padding-right: Theme.card-padding;
         padding-top: root.flat ? 10px : 13px;
         padding-bottom: root.flat ? 10px : 13px;
         spacing: 12px;
@@ -125,7 +167,7 @@ export component SettingsCard inherits Rectangle {
             }
             VerticalLayout {
                 alignment: center;
-                spacing: 2px;
+                spacing: 3px;
                 horizontal-stretch: 1;
                 Text {
                     text: root.title;
@@ -159,7 +201,7 @@ export component SettingsCard inherits Rectangle {
                         x: touch.has-hover && root.enabled ? 3px : 1px;
                         y: (parent.height - self.height) / 2;
                         source: root.action-icon;
-                        size: 14px;
+                        size: 16px;
                         colorize: touch.has-hover && root.enabled ? Theme.text : Theme.text-secondary;
                         animate x { duration: Theme.motion-normal; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
                         animate colorize { duration: Theme.motion-fast; easing: ease-out; }
@@ -174,6 +216,7 @@ export component SettingsCard inherits Rectangle {
 // for wide controls such as segmented selectors with many options.
 export component StackedCard inherits Rectangle {
     in property <image> icon;
+    in property <bool> has-icon: true;
     in property <string> title;
     in property <string> description;
     in property <bool> enabled: true;
@@ -182,21 +225,21 @@ export component StackedCard inherits Rectangle {
     accessible-role: groupbox;
     accessible-label: root.title;
     accessible-description: root.description;
-    border-radius: Theme.radius-card;
+    border-radius: root.flat ? 0px : Theme.radius-card;
     border-width: root.flat ? 0px : 1px;
-    border-color: Theme.card-stroke;
+    border-color: Theme.card-elevation-stroke;
     background: root.flat ? transparent : Theme.card;
-    animate background, border-color { duration: Theme.motion-normal; easing: ease-out; }
+    animate background { duration: Theme.motion-normal; easing: ease-out; }
 
     VerticalLayout {
-        padding-left: root.flat ? 0px : Theme.card-padding;
-        padding-right: root.flat ? 0px : Theme.card-padding;
+        padding-left: root.flat ? (root.has-icon ? Theme.card-padding : Theme.expander-indent) : Theme.card-padding;
+        padding-right: Theme.card-padding;
         padding-top: root.flat ? 10px : 13px;
         padding-bottom: root.flat ? 10px : 14px;
         spacing: 10px;
         HorizontalLayout {
             spacing: 16px;
-            VerticalLayout {
+            if root.has-icon : VerticalLayout {
                 alignment: center;
                 Icon {
                     source: root.icon;
@@ -207,7 +250,7 @@ export component StackedCard inherits Rectangle {
             }
             VerticalLayout {
                 alignment: center;
-                spacing: 2px;
+                spacing: 3px;
                 horizontal-stretch: 1;
                 Text {
                     text: root.title;
@@ -226,7 +269,7 @@ export component StackedCard inherits Rectangle {
             }
         }
         HorizontalLayout {
-            padding-left: 36px;
+            padding-left: root.has-icon ? 36px : 0px;
             @children
         }
     }
@@ -236,6 +279,7 @@ export component StackedCard inherits Rectangle {
 // with a Browse button, and the editable path on its own full-width row.
 export component PathCard inherits Rectangle {
     in property <image> icon;
+    in property <bool> has-icon: true;
     in property <string> title;
     in property <string> description;
     in-out property <string> text;
@@ -247,21 +291,21 @@ export component PathCard inherits Rectangle {
 
     accessible-role: groupbox;
     accessible-label: root.title;
-    border-radius: Theme.radius-card;
+    border-radius: root.flat ? 0px : Theme.radius-card;
     border-width: root.flat ? 0px : 1px;
-    border-color: Theme.card-stroke;
+    border-color: Theme.card-elevation-stroke;
     background: root.flat ? transparent : Theme.card;
-    animate background, border-color { duration: Theme.motion-normal; easing: ease-out; }
+    animate background { duration: Theme.motion-normal; easing: ease-out; }
 
     VerticalLayout {
-        padding-left: root.flat ? 0px : Theme.card-padding;
-        padding-right: root.flat ? 0px : Theme.card-padding;
+        padding-left: root.flat ? (root.has-icon ? Theme.card-padding : Theme.expander-indent) : Theme.card-padding;
+        padding-right: Theme.card-padding;
         padding-top: root.flat ? 10px : 13px;
         padding-bottom: root.flat ? 10px : 14px;
         spacing: 10px;
         HorizontalLayout {
             spacing: 16px;
-            VerticalLayout {
+            if root.has-icon : VerticalLayout {
                 alignment: center;
                 Icon {
                     source: root.icon;
@@ -272,7 +316,7 @@ export component PathCard inherits Rectangle {
             }
             VerticalLayout {
                 alignment: center;
-                spacing: 2px;
+                spacing: 3px;
                 horizontal-stretch: 1;
                 Text {
                     text: root.title;
@@ -302,7 +346,7 @@ export component PathCard inherits Rectangle {
             }
         }
         HorizontalLayout {
-            padding-left: 36px;
+            padding-left: root.has-icon ? 36px : 0px;
             LineEdit {
                 text <=> root.text;
                 placeholder-text: root.placeholder;
@@ -315,16 +359,18 @@ export component PathCard inherits Rectangle {
     }
 }
 
-// Collapsible card (Fluent SettingsExpander). Nested rows use `flat` cards.
+// Collapsible card (WinUI 3 SettingsExpander). Nested rows use `flat: true`
+// with full-bleed 100% RowDividers and 52px title alignment.
 export component Expander inherits Rectangle {
     in property <image> icon;
     in property <string> title;
     in property <string> description;
+    in property <bool> enabled: true;
     in-out property <bool> expanded: false;
 
     border-radius: Theme.radius-card;
     border-width: 1px;
-    border-color: Theme.card-stroke;
+    border-color: Theme.card-elevation-stroke;
     background: Theme.card;
     clip: true;
 
@@ -334,20 +380,24 @@ export component Expander inherits Rectangle {
             accessible-role: button;
             accessible-label: root.title;
             accessible-description: root.description;
+            accessible-enabled: root.enabled;
             accessible-expandable: true;
             accessible-expanded: root.expanded;
-            accessible-action-default => { root.expanded = !root.expanded; }
-            accessible-action-expand => { root.expanded = !root.expanded; }
+            accessible-action-default => { if root.enabled { root.expanded = !root.expanded; } }
+            accessible-action-expand => { if root.enabled { root.expanded = !root.expanded; } }
             background: header-touch.pressed ? Theme.subtle-pressed : header-touch.has-hover ? Theme.subtle-hover : transparent;
             border-top-left-radius: Theme.radius-card;
             border-top-right-radius: Theme.radius-card;
             animate background { duration: Theme.motion-fast; easing: ease-out; }
             header-touch := TouchArea {
-                mouse-cursor: pointer;
+                enabled: root.enabled;
+                mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
                 clicked => { root.expanded = !root.expanded; }
             }
             header-focus := FocusScope {
+                enabled: root.enabled;
                 focus-on-click: false;
+                focus-on-tab-navigation: root.enabled;
                 key-pressed(event) => {
                     if event.text == Key.Return || event.text == " " {
                         root.expanded = !root.expanded;
@@ -356,7 +406,7 @@ export component Expander inherits Rectangle {
                     reject
                 }
             }
-            if header-focus.has-focus : FocusRing { x: 0px; y: 0px; width: parent.width; height: parent.height; radius: Theme.radius-card - 3px; }
+            if header-focus.has-focus : FocusRing { x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px; radius: Theme.radius-card; }
             HorizontalLayout {
                 padding-left: Theme.card-padding;
                 padding-right: Theme.card-padding;
@@ -369,7 +419,7 @@ export component Expander inherits Rectangle {
                 }
                 VerticalLayout {
                     alignment: center;
-                    spacing: 2px;
+                    spacing: 3px;
                     horizontal-stretch: 1;
                     Text { text: root.title; color: Theme.text; font-size: Theme.body; wrap: word-wrap; }
                     if root.description != "" : Text {
@@ -389,10 +439,10 @@ export component Expander inherits Rectangle {
                         animate background { duration: Theme.motion-fast; easing: ease-out; }
                         Icon {
                             source: @image-url("icons/chevron-down.svg");
-                            size: 14px;
+                            size: 16px;
                             colorize: Theme.text-secondary;
                             transform-rotation: root.expanded ? 180deg : 0deg;
-                            animate transform-rotation { duration: 220ms; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
+                            animate transform-rotation { duration: Theme.motion-pane; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
                         }
                     }
                 }
@@ -415,10 +465,8 @@ export component Expander inherits Rectangle {
                 y: root.expanded ? 0px : -8px;
                 animate y { duration: Theme.motion-slow; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
                 height: self.preferred-height;
-                padding-left: Theme.card-padding;
-                padding-right: Theme.card-padding;
-                padding-top: 4px;
-                padding-bottom: 10px;
+                padding-top: 2px;
+                padding-bottom: 6px;
                 spacing: 0px;
                 @children
             }
@@ -426,14 +474,13 @@ export component Expander inherits Rectangle {
     }
 }
 
-// Thin divider between rows inside an Expander.
+// Full-bleed 1px divider between rows inside an Expander.
 export component RowDivider inherits Rectangle {
     height: 1px;
     background: Theme.divider;
 }
 
-// Segmented selector with a sliding selection indicator. Segments share the
-// width equally so the indicator can animate between them.
+// Segmented selector with a sliding selection indicator.
 export component Segmented inherits Rectangle {
     in property <[string]> model;
     in-out property <int> current-index;
@@ -458,7 +505,9 @@ export component Segmented inherits Rectangle {
     accessible-enabled: root.enabled;
     min-width: root.count * root.segment-min-width + 4px;
     height: 32px;
-    border-radius: Theme.radius-control + 1px;
+    border-radius: Theme.radius-control;
+    border-width: Theme.high-contrast ? 1px : 0px;
+    border-color: Theme.control-stroke;
     background: Theme.control-track;
     opacity: root.enabled ? 1 : 0.5;
     animate opacity { duration: Theme.motion-normal; easing: ease-out; }
@@ -486,7 +535,7 @@ export component Segmented inherits Rectangle {
             reject
         }
     }
-    if focus.has-focus : FocusRing { x: -3px; y: -3px; width: parent.width + 6px; height: parent.height + 6px; radius: Theme.radius-control + 1px; }
+    if focus.has-focus : FocusRing { x: -2px; y: -2px; width: parent.width + 4px; height: parent.height + 4px; radius: Theme.radius-control; }
 
     thumb := Rectangle {
         visible: root.current-index >= 0 && root.current-index < root.model.length;
@@ -497,11 +546,11 @@ export component Segmented inherits Rectangle {
         border-radius: Theme.radius-control;
         background: Theme.control-thumb;
         border-width: 1px;
-        border-color: Theme.control-stroke;
-        animate x { duration: 220ms; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
-        animate width { duration: 220ms; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
-        animate background, border-color { duration: Theme.motion-normal; easing: ease-out; }
-        Rectangle {
+        border-color: Theme.control-elevation-stroke;
+        animate x { duration: Theme.motion-pane; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
+        animate width { duration: Theme.motion-pane; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
+        animate background { duration: Theme.motion-normal; easing: ease-out; }
+        if !Theme.high-contrast : Rectangle {
             x: (parent.width - self.width) / 2;
             y: parent.height - 4px;
             width: root.active-pressed ? 10px : 16px;
@@ -518,7 +567,9 @@ export component Segmented inherits Rectangle {
         width: root.segment-width;
         height: root.height - 4px;
         border-radius: Theme.radius-control;
-        background: index != root.current-index && root.enabled ? (segment-touch.pressed ? Theme.subtle-pressed : segment-touch.has-hover ? Theme.subtle-hover : transparent) : transparent;
+        background: index != root.current-index && root.enabled
+            ? (segment-touch.pressed ? Theme.subtle-pressed : segment-touch.has-hover ? Theme.subtle-hover : transparent)
+            : transparent;
         animate background { duration: Theme.motion-fast; easing: ease-out; }
         accessible-role: radio-button;
         accessible-label: item;
@@ -541,15 +592,270 @@ export component Segmented inherits Rectangle {
         Text {
             x: 8px;
             width: parent.width - 16px;
-            height: parent.height - 2px;
+            height: parent.height - (Theme.high-contrast ? 0px : 2px);
             text: item;
-            color: index == root.current-index ? Theme.text : Theme.text-secondary;
+            color: index == root.current-index
+                ? (Theme.high-contrast ? Theme.text-on-accent : Theme.text)
+                : Theme.text-secondary;
             font-size: 13px;
             font-weight: index == root.current-index ? 600 : 400;
             horizontal-alignment: center;
             vertical-alignment: center;
             overflow: elide;
             animate color { duration: Theme.motion-normal; easing: ease-out; }
+        }
+    }
+}
+
+// WinUI 3 Slider with interactive inner thumb spring sizing and keyboard seeking.
+export component FluentSlider inherits HorizontalLayout {
+    in-out property <int> value: 35;
+    in property <int> minimum: 0;
+    in property <int> maximum: 100;
+    in property <string> suffix: "%";
+    in property <string> label;
+    in property <bool> enabled: true;
+    callback edited(int);
+
+    property <int> span: max(1, root.maximum - root.minimum);
+    property <float> ratio: clamp((root.value - root.minimum) / root.span, 0.0, 1.0);
+
+    function set-clamped(next: int) {
+        if root.enabled {
+            let clamped = clamp(next, root.minimum, root.maximum);
+            if clamped != root.value {
+                root.value = clamped;
+                root.edited(clamped);
+            }
+        }
+    }
+
+    function update-from-x(px: length) {
+        let usable = max(1px, track-area.width - 20px);
+        let frac = clamp((px - 10px) / usable, 0.0, 1.0);
+        root.set-clamped(root.minimum + round(frac * root.span));
+    }
+
+    spacing: 12px;
+    alignment: end;
+    opacity: root.enabled ? 1 : 0.5;
+    animate opacity { duration: Theme.motion-normal; easing: ease-out; }
+
+    Text {
+        min-width: 42px;
+        text: root.value + root.suffix;
+        color: root.enabled ? Theme.text-secondary : Theme.text-disabled;
+        font-size: Theme.body;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+
+    track-area := Rectangle {
+        width: 184px;
+        height: 32px;
+        accessible-role: slider;
+        accessible-label: root.label;
+        accessible-enabled: root.enabled;
+        accessible-value: root.value + root.suffix;
+        accessible-value-minimum: root.minimum;
+        accessible-value-maximum: root.maximum;
+
+        focus := FocusScope {
+            enabled: root.enabled;
+            focus-on-click: false;
+            key-pressed(event) => {
+                if event.text == Key.LeftArrow || event.text == Key.DownArrow {
+                    root.set-clamped(root.value - 1);
+                    return accept;
+                }
+                if event.text == Key.RightArrow || event.text == Key.UpArrow {
+                    root.set-clamped(root.value + 1);
+                    return accept;
+                }
+                if event.text == Key.PageDown {
+                    root.set-clamped(root.value - 10);
+                    return accept;
+                }
+                if event.text == Key.PageUp {
+                    root.set-clamped(root.value + 10);
+                    return accept;
+                }
+                if event.text == Key.Home {
+                    root.set-clamped(root.minimum);
+                    return accept;
+                }
+                if event.text == Key.End {
+                    root.set-clamped(root.maximum);
+                    return accept;
+                }
+                reject
+            }
+        }
+        if focus.has-focus : FocusRing { x: -2px; y: 0px; width: parent.width + 4px; height: parent.height; radius: Theme.radius-control; }
+
+        // Inactive track
+        Rectangle {
+            x: 10px;
+            y: (parent.height - self.height) / 2;
+            width: parent.width - 20px;
+            height: 4px;
+            border-radius: 2px;
+            background: Theme.control-stroke;
+        }
+
+        // Active filled track
+        Rectangle {
+            x: 10px;
+            y: (parent.height - self.height) / 2;
+            width: (parent.width - 20px) * root.ratio;
+            height: 4px;
+            border-radius: 2px;
+            background: Theme.accent;
+        }
+
+        // WinUI 3 outer & inner thumb
+        Rectangle {
+            x: (parent.width - 20px) * root.ratio;
+            y: (parent.height - self.height) / 2;
+            width: 20px;
+            height: 20px;
+            border-radius: 10px;
+            background: Theme.high-contrast ? Theme.hc-window : (Theme.dark ? #454545 : #ffffff);
+            border-width: 1px;
+            border-color: Theme.control-elevation-stroke;
+            drop-shadow-blur: 4px;
+            drop-shadow-offset-y: 1px;
+            drop-shadow-color: Theme.shadow;
+
+            Rectangle {
+                property <length> dot-size: !root.enabled
+                    ? 10px
+                    : (slider-touch.pressed ? 8px : (slider-touch.has-hover ? 14px : 10px));
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: self.dot-size;
+                height: self.dot-size;
+                border-radius: self.dot-size / 2;
+                background: Theme.accent;
+                animate width, height { duration: Theme.motion-fast; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
+            }
+        }
+
+        slider-touch := TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+            changed pressed => {
+                if self.pressed {
+                    root.update-from-x(self.mouse-x);
+                }
+            }
+            moved => {
+                if self.pressed {
+                    root.update-from-x(self.mouse-x);
+                }
+            }
+        }
+    }
+}
+
+// WinUI 3 NumberBox with inline Up/Down steppers and live inline validation.
+export component NumberBox inherits HorizontalLayout {
+    in-out property <string> text;
+    in property <bool> valid: true;
+    in property <string> range-hint: "";
+    in property <string> label;
+    in property <bool> enabled: true;
+    in property <bool> show-spinners: true;
+    in property <length> input-width: 108px;
+    callback step(int);
+
+    spacing: 8px;
+    alignment: end;
+
+    if !root.valid && root.range-hint != "" : VerticalLayout {
+        alignment: center;
+        Text {
+            text: root.range-hint;
+            color: Theme.critical;
+            font-size: Theme.caption;
+            font-weight: 600;
+        }
+    }
+
+    Rectangle {
+        width: root.input-width + (root.show-spinners ? 62px : 0px);
+        height: 34px;
+        border-radius: Theme.radius-control;
+        border-width: !root.valid ? 2px : 0px;
+        border-color: Theme.critical;
+
+        HorizontalLayout {
+            x: 1px;
+            y: 1px;
+            width: parent.width - 2px;
+            height: parent.height - 2px;
+            spacing: 4px;
+
+            LineEdit {
+                horizontal-stretch: 1;
+                text <=> root.text;
+                input-type: number;
+                enabled: root.enabled;
+                accessible-label: root.label;
+                accessible-description: root.range-hint;
+            }
+
+            if root.show-spinners : Rectangle {
+                width: 27px;
+                height: 30px;
+                y: 1px;
+                border-radius: Theme.radius-control;
+                border-width: 1px;
+                border-color: Theme.control-elevation-stroke;
+                background: up-touch.pressed ? Theme.subtle-pressed : up-touch.has-hover ? Theme.control-hover : Theme.control;
+                opacity: root.enabled ? 1 : 0.45;
+                animate background { duration: Theme.motion-fast; easing: ease-out; }
+                accessible-role: button;
+                accessible-label: root.label + " +1";
+                accessible-enabled: root.enabled;
+                accessible-action-default => { if root.enabled { root.step(1); } }
+                up-touch := TouchArea {
+                    enabled: root.enabled;
+                    mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+                    clicked => { root.step(1); }
+                }
+                Icon {
+                    source: @image-url("icons/chevron-up.svg");
+                    size: 14px;
+                    colorize: root.enabled ? Theme.text : Theme.text-disabled;
+                }
+            }
+
+            if root.show-spinners : Rectangle {
+                width: 27px;
+                height: 30px;
+                y: 1px;
+                border-radius: Theme.radius-control;
+                border-width: 1px;
+                border-color: Theme.control-elevation-stroke;
+                background: down-touch.pressed ? Theme.subtle-pressed : down-touch.has-hover ? Theme.control-hover : Theme.control;
+                opacity: root.enabled ? 1 : 0.45;
+                animate background { duration: Theme.motion-fast; easing: ease-out; }
+                accessible-role: button;
+                accessible-label: root.label + " -1";
+                accessible-enabled: root.enabled;
+                accessible-action-default => { if root.enabled { root.step(-1); } }
+                down-touch := TouchArea {
+                    enabled: root.enabled;
+                    mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+                    clicked => { root.step(-1); }
+                }
+                Icon {
+                    source: @image-url("icons/chevron-down.svg");
+                    size: 14px;
+                    colorize: root.enabled ? Theme.text : Theme.text-disabled;
+                }
+            }
         }
     }
 }
@@ -576,10 +882,14 @@ export component ChoiceCard inherits Rectangle {
 
     border-radius: Theme.radius-card;
     border-width: root.selected ? 2px : 1px;
-    border-color: root.selected ? Theme.accent : (touch.has-hover && root.enabled ? Theme.control-stroke : Theme.card-stroke);
-    background: root.selected ? Theme.accent-subtle : (touch.pressed ? Theme.card-secondary : touch.has-hover && root.enabled ? Theme.control-hover : Theme.card);
+    border-color: root.selected
+        ? Theme.accent
+        : (touch.has-hover && root.enabled ? Theme.control-elevation-stroke : Theme.card-elevation-stroke);
+    background: root.selected
+        ? Theme.accent-subtle
+        : (touch.pressed ? Theme.card-secondary : touch.has-hover && root.enabled ? Theme.control-hover : Theme.card);
     opacity: root.enabled ? 1 : 0.5;
-    animate background, border-color { duration: Theme.motion-normal; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
+    animate background { duration: Theme.motion-normal; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
     animate opacity { duration: Theme.motion-normal; easing: ease-out; }
 
     touch := TouchArea {
@@ -598,7 +908,7 @@ export component ChoiceCard inherits Rectangle {
             reject
         }
     }
-    if focus.has-focus : FocusRing { x: -3px; y: -3px; width: parent.width + 6px; height: parent.height + 6px; radius: Theme.radius-card; }
+    if focus.has-focus : FocusRing { x: -2px; y: -2px; width: parent.width + 4px; height: parent.height + 4px; radius: Theme.radius-card; }
 
     VerticalLayout {
         padding: 16px;
@@ -608,7 +918,7 @@ export component ChoiceCard inherits Rectangle {
                 width: 36px;
                 height: 36px;
                 border-radius: 18px;
-                background: root.selected ? Theme.accent : Theme.subtle-selected;
+                background: root.selected ? Theme.accent : (Theme.high-contrast ? Theme.hc-button-face : Theme.subtle-selected);
                 animate background { duration: Theme.motion-normal; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
                 Icon {
                     source: root.icon;
@@ -656,11 +966,13 @@ export component ChoiceCard inherits Rectangle {
     }
 }
 
-// Borderless square button that shows only an icon.
+// Borderless button that shows an icon with full keyboard FocusScope support.
 export component IconButton inherits Rectangle {
     in property <image> icon;
     in property <string> label;
     in property <bool> enabled: true;
+    in property <length> icon-size: 16px;
+    out property <bool> has-hover: touch.has-hover;
     callback clicked();
 
     accessible-role: button;
@@ -674,44 +986,70 @@ export component IconButton inherits Rectangle {
     border-radius: Theme.radius-control;
     background: touch.pressed ? Theme.subtle-pressed : touch.has-hover ? Theme.subtle-hover : transparent;
     animate background { duration: Theme.motion-fast; easing: ease-out; }
+
     touch := TouchArea {
         enabled: root.enabled;
         mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
         clicked => { root.clicked(); }
     }
+    focus := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        focus-on-tab-navigation: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    if focus.has-focus : FocusRing { x: -2px; y: -2px; width: parent.width + 4px; height: parent.height + 4px; radius: Theme.radius-control; }
+
     Icon {
         source: root.icon;
-        size: 14px;
+        size: root.icon-size;
         colorize: root.enabled ? (touch.has-hover ? Theme.text : Theme.text-secondary) : Theme.text-disabled;
         animate colorize { duration: Theme.motion-fast; easing: ease-out; }
     }
 }
 
-// Fluent InfoBar for persistent, inline notifications.
+// WinUI 3 InfoBar for persistent, inline notifications (neutral surface for
+// Informational severity, full multi-line message wrapping, localized Close).
 export component InfoBar inherits Rectangle {
     in property <Severity> severity: Severity.info;
     in property <string> title;
     in property <string> message;
     in property <string> action-label;
+    in property <string> close-label: "Close";
     in property <bool> closable: false;
+    in property <bool> enabled: true;
     callback action();
     callback closed();
 
-    property <brush> tint: root.severity == Severity.success ? Theme.success : root.severity == Severity.warning ? Theme.caution : root.severity == Severity.error ? Theme.critical : Theme.accent;
+    property <brush> tint: root.severity == Severity.success
+        ? Theme.success
+        : root.severity == Severity.warning
+            ? Theme.caution
+            : root.severity == Severity.error ? Theme.critical : Theme.accent;
 
     accessible-role: groupbox;
     accessible-label: root.title;
     accessible-description: root.message;
     border-radius: Theme.radius-card;
     border-width: 1px;
-    border-color: Theme.card-stroke;
-    background: root.severity == Severity.success ? Theme.success-background : root.severity == Severity.warning ? Theme.caution-background : root.severity == Severity.error ? Theme.critical-background : Theme.accent-subtle;
+    border-color: Theme.card-elevation-stroke;
+    background: root.severity == Severity.success
+        ? Theme.success-background
+        : root.severity == Severity.warning
+            ? Theme.caution-background
+            : root.severity == Severity.error ? Theme.critical-background : Theme.card-solid;
 
     HorizontalLayout {
         padding-left: 16px;
-        padding-right: root.closable ? 6px : 16px;
-        padding-top: 8px;
-        padding-bottom: 8px;
+        padding-right: root.closable ? 8px : 16px;
+        padding-top: 10px;
+        padding-bottom: 10px;
         spacing: 12px;
         min-height: 48px;
         VerticalLayout {
@@ -719,27 +1057,31 @@ export component InfoBar inherits Rectangle {
             Icon {
                 size: 18px;
                 colorize: root.tint;
-                source: root.severity == Severity.success ? @image-url("icons/success.svg") : root.severity == Severity.warning ? @image-url("icons/warning.svg") : root.severity == Severity.error ? @image-url("icons/error.svg") : @image-url("icons/about.svg");
+                source: root.severity == Severity.success
+                    ? @image-url("icons/success.svg")
+                    : root.severity == Severity.warning
+                        ? @image-url("icons/warning.svg")
+                        : root.severity == Severity.error
+                            ? @image-url("icons/error.svg")
+                            : @image-url("icons/about-filled.svg");
             }
         }
-        HorizontalLayout {
+        VerticalLayout {
             horizontal-stretch: 1;
-            spacing: 10px;
-            alignment: start;
+            alignment: center;
+            spacing: 2px;
             Text {
                 text: root.title;
                 color: Theme.text;
                 font-size: Theme.body;
                 font-weight: 600;
-                vertical-alignment: center;
+                wrap: word-wrap;
             }
-            Text {
+            if root.message != "" : Text {
                 text: root.message;
                 color: Theme.text-secondary;
-                font-size: Theme.body;
-                vertical-alignment: center;
-                overflow: elide;
-                horizontal-stretch: 1;
+                font-size: Theme.caption;
+                wrap: word-wrap;
             }
         }
         if root.action-label != "" : VerticalLayout {
@@ -747,6 +1089,7 @@ export component InfoBar inherits Rectangle {
             Button {
                 text: root.action-label;
                 primary: true;
+                enabled: root.enabled;
                 clicked => { root.action(); }
             }
         }
@@ -754,25 +1097,41 @@ export component InfoBar inherits Rectangle {
             alignment: center;
             IconButton {
                 icon: @image-url("icons/close.svg");
-                label: "×";
+                icon-size: 14px;
+                label: root.close-label;
+                enabled: root.enabled;
                 clicked => { root.closed(); }
             }
         }
     }
 }
 
-// Navigation pane item with a sliding selection pill, optional count badge and
-// activity dot. In compact mode only the icon is drawn.
+// WinUI 3 NavigationViewItem: 36px height, 4px radius, Regular/Filled icon
+// transition, semantic InfoBadge color, and hover signal for collapsed rail tooltips.
 export component NavItem inherits Rectangle {
     in property <string> label;
     in property <image> icon;
+    in property <image> filled-icon: root.icon;
     in property <bool> selected;
     in property <bool> enabled: true;
     in property <bool> compact: false;
     in property <string> help: "";
     in property <int> badge: 0;
+    in property <Severity> badge-severity: Severity.warning;
     in property <bool> active: false;
+    out property <bool> has-hover: touch.has-hover;
     callback activated();
+
+    property <brush> badge-fill: Theme.high-contrast
+        ? Theme.hc-highlight
+        : (root.badge-severity == Severity.warning
+            ? Theme.caution
+            : root.badge-severity == Severity.error ? Theme.critical : Theme.accent);
+    property <color> badge-fg: Theme.high-contrast
+        ? Theme.hc-highlight-text
+        : (root.badge-severity == Severity.warning
+            ? (Theme.dark ? #000000 : #ffffff)
+            : Theme.text-on-accent);
 
     accessible-role: tab;
     accessible-label: root.label;
@@ -782,10 +1141,14 @@ export component NavItem inherits Rectangle {
     accessible-action-default => {
         if root.enabled { root.activated(); }
     }
-    height: 40px;
-    border-radius: 5px;
+    height: 36px;
+    border-radius: Theme.radius-control;
     clip: true;
-    background: touch.pressed ? Theme.subtle-pressed : (root.selected ? (touch.has-hover ? Theme.subtle-hover : Theme.subtle-selected) : (touch.has-hover && root.enabled ? Theme.subtle-hover : transparent));
+    background: touch.pressed
+        ? Theme.subtle-pressed
+        : (root.selected
+            ? (Theme.high-contrast ? Theme.hc-highlight : (touch.has-hover ? Theme.subtle-hover : Theme.subtle-selected))
+            : (touch.has-hover && root.enabled ? Theme.subtle-hover : transparent));
     opacity: root.enabled ? 1 : 0.45;
     animate background { duration: Theme.motion-fast; easing: ease-out; }
     animate opacity { duration: Theme.motion-normal; easing: ease-out; }
@@ -806,7 +1169,7 @@ export component NavItem inherits Rectangle {
             reject
         }
     }
-    if focus.has-focus : FocusRing { x: -3px; y: -3px; width: parent.width + 6px; height: parent.height + 6px; radius: 5px; }
+    if focus.has-focus : FocusRing { x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px; radius: Theme.radius-control; }
 
     Rectangle {
         x: 0px;
@@ -815,52 +1178,54 @@ export component NavItem inherits Rectangle {
         height: root.selected ? (touch.pressed ? 10px : 16px) : 0px;
         opacity: root.selected ? 1 : 0;
         border-radius: 1.5px;
-        background: Theme.accent;
+        background: Theme.high-contrast ? Theme.hc-highlight-text : Theme.accent;
         animate height { duration: Theme.motion-normal; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
-        animate opacity { duration: 110ms; easing: ease-out; }
+        animate opacity { duration: Theme.motion-fast; easing: ease-out; }
     }
     icon-image := Icon {
-        x: 15px;
+        x: 11px;
         y: (parent.height - self.height) / 2;
-        source: root.icon;
+        source: root.selected ? root.filled-icon : root.icon;
         size: 18px;
-        colorize: root.selected ? Theme.accent : (touch.has-hover && root.enabled ? Theme.text : Theme.text-secondary);
+        colorize: root.selected
+            ? (Theme.high-contrast ? Theme.text-on-accent : Theme.accent)
+            : (touch.has-hover && root.enabled ? Theme.text : Theme.text-secondary);
         animate colorize { duration: Theme.motion-normal; easing: ease-out; }
     }
     Text {
-        x: 46px;
-        width: max(0px, parent.width - 46px - (root.badge > 0 ? 40px : 12px));
+        x: 42px;
+        width: max(0px, parent.width - 42px - (root.badge > 0 ? 40px : 12px));
         height: parent.height;
         opacity: root.compact ? 0 : 1;
-        animate opacity { duration: 130ms; easing: ease-out; }
+        animate opacity { duration: Theme.motion-normal; easing: ease-out; }
         text: root.label;
-        color: Theme.text;
+        color: root.selected && Theme.high-contrast ? Theme.text-on-accent : Theme.text;
         font-size: Theme.body;
         font-weight: root.selected ? 600 : 400;
         vertical-alignment: center;
         overflow: elide;
     }
-    // Count badge (expanded) or dot (compact) for notices.
+    // Count InfoBadge (expanded) or dot (compact).
     if root.badge > 0 : Rectangle {
         x: parent.width - self.width - 10px;
         y: (parent.height - self.height) / 2;
-        width: max(20px, badge-text.preferred-width + 10px);
+        width: max(18px, badge-text.preferred-width + 10px);
         height: 18px;
         opacity: root.compact ? 0 : 1;
         visible: !root.compact || self.opacity > 0.01;
-        animate opacity { duration: 120ms; easing: ease-out; }
+        animate opacity { duration: Theme.motion-fast; easing: ease-out; }
         border-radius: 9px;
-        background: Theme.caution;
+        background: root.badge-fill;
         badge-text := Text {
             text: root.badge > 99 ? "99+" : "\{root.badge}";
-            color: Theme.dark ? #000000 : #ffffff;
+            color: root.badge-fg;
             font-size: 11px;
             font-weight: 600;
             horizontal-alignment: center;
             vertical-alignment: center;
         }
     }
-    // Activity indicator while a task is running.
+    // Activity indicator while a task is running, or compact badge dot.
     if root.active || (root.badge > 0 && root.compact) : Rectangle {
         x: icon-image.x + icon-image.width - 3px;
         y: icon-image.y - 3px;
@@ -869,8 +1234,10 @@ export component NavItem inherits Rectangle {
         border-radius: 4px;
         border-width: 1px;
         border-color: Theme.window-background;
-        background: root.active ? Theme.accent : Theme.caution;
-        opacity: root.active ? (0.55 + 0.45 * sin(mod(animation-tick(), 1400ms) / 1400ms * 360deg)) : 1;
+        background: root.active ? Theme.accent : root.badge-fill;
+        opacity: root.active && Theme.animations-enabled
+            ? (0.55 + 0.45 * sin(mod(animation-tick(), 1400ms) / 1400ms * 360deg))
+            : 1;
     }
 }
 
@@ -887,7 +1254,7 @@ export component StatTile inherits Rectangle {
     accessible-value: root.value;
     border-radius: Theme.radius-card;
     border-width: 1px;
-    border-color: Theme.card-stroke;
+    border-color: Theme.card-elevation-stroke;
     background: Theme.card;
     min-width: 140px;
     VerticalLayout {
@@ -939,7 +1306,14 @@ export component ProgressBar inherits Rectangle {
         animate width { duration: Theme.motion-slow; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
         animate background { duration: Theme.motion-normal; easing: ease-out; }
     }
-    if root.indeterminate : Rectangle {
+    if root.indeterminate && !Theme.animations-enabled : Rectangle {
+        x: parent.width * 0.3;
+        width: parent.width * 0.4;
+        height: parent.height;
+        border-radius: parent.border-radius;
+        background: root.fill;
+    }
+    if root.indeterminate && Theme.animations-enabled : Rectangle {
         width: 100%;
         height: 100%;
         property <float> phase: mod(animation-tick(), 2000ms) / 2000ms;

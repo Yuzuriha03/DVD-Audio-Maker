@@ -15,15 +15,19 @@ use std::{
 use dvda_core::app::AppOptions;
 use slint::winit_030::winit::platform::windows::WindowAttributesExtWindows;
 use slint::{
-    CloseRequestResponse, ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel, Weak,
+    CloseRequestResponse, Color, ComponentHandle, ModelRc, SharedString, Timer, TimerMode,
+    VecModel, Weak,
 };
 
 use crate::{
-    AppWindow, LicenseParagraph, LicenseParagraphKind, LicenseWindow,
+    AppWindow, LicenseParagraph, LicenseParagraphKind, LicenseWindow, Theme,
     i18n::{Lang, tr},
     logs::LogStore,
-    native,
-    profile::{ProfileForm, normalized_profile_path, profile_language},
+    native::{self, HighContrastPalette},
+    profile::{
+        ProfileForm, normalized_profile_path, profile_language, step_field_number,
+        valid_field_number,
+    },
     task::{self, TaskFinished, TaskStatus, WorkerEvent, WorkerEventSender},
     ui_text::ui_text,
     updates::{self, UpdateCheckError},
@@ -54,6 +58,35 @@ const fn status_kind(status: TaskStatus) -> i32 {
     }
 }
 type UpdateResult = Result<Option<dvda_core::updates::Update>, UpdateCheckError>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct OsVisualEnv {
+    system_dark: bool,
+    animations_enabled: bool,
+    high_contrast: Option<HighContrastPalette>,
+}
+
+impl OsVisualEnv {
+    fn query() -> Self {
+        Self {
+            system_dark: native::system_prefers_dark(),
+            animations_enabled: native::client_animations_enabled(),
+            high_contrast: native::high_contrast_palette(),
+        }
+    }
+
+    fn effective_dark(&self, theme_mode: i32) -> bool {
+        if let Some(hc) = &self.high_contrast {
+            hc.is_dark()
+        } else {
+            match theme_mode {
+                1 => false,
+                2 => true,
+                _ => self.system_dark,
+            }
+        }
+    }
+}
 
 enum DialogAction {
     None,
@@ -87,6 +120,9 @@ struct AppState {
     update_url: Option<String>,
     toast_timer: Option<Timer>,
     license_window: Option<Weak<LicenseWindow>>,
+    os_env: OsVisualEnv,
+    applied_dark: Option<bool>,
+    os_poll_ticks: u8,
 }
 
 impl AppState {
@@ -112,6 +148,9 @@ impl AppState {
             update_url: None,
             toast_timer: None,
             license_window: None,
+            os_env: OsVisualEnv::query(),
+            applied_dark: None,
+            os_poll_ticks: 0,
         }
     }
 }
@@ -148,17 +187,20 @@ pub(crate) fn run(profile: Option<PathBuf>, language: Option<&str>) -> Result<()
         .select()
         .map_err(|error| error.to_string())?;
     let window = AppWindow::new().map_err(|error| error.to_string())?;
+    window.set_ui_font_family(native::ui_font_family().into());
+    window.set_mono_font_family(native::mono_font_family().into());
     window.set_version(updates::display_version().as_str().into());
     window.set_language(language_index(lang));
     window.set_status_text(tr(lang, "ready").into());
     window.set_activity_text(tr(lang, "ready_hint").into());
+    let state = Rc::new(RefCell::new(AppState::new(lang, Some(options))));
+    state.borrow_mut().logs.ensure_file()?;
+    bind_callbacks(&window, &state);
     form.apply(&window);
     if let Some(path) = selected {
         window.set_profile_path(path.to_string_lossy().as_ref().into());
     }
-    let state = Rc::new(RefCell::new(AppState::new(lang, Some(options))));
-    state.borrow_mut().logs.ensure_file()?;
-    bind_callbacks(&window, &state);
+    sync_visual_environment(&state, &window, false);
 
     let timer = Timer::default();
     timer.start(TimerMode::Repeated, Duration::from_millis(100), {
@@ -172,13 +214,11 @@ pub(crate) fn run(profile: Option<PathBuf>, language: Option<&str>) -> Result<()
     });
     start_update_check(&state, &window, false);
     window.show().map_err(|error| error.to_string())?;
-    schedule_native_window_setup(window.as_weak(), 0, |window| {
-        let enabled = native::apply_system_backdrop(
-            window.window(),
-            window.get_dark(),
-            native::SystemBackdrop::Mica,
-        );
-        window.set_mica_enabled(enabled);
+    schedule_native_window_setup(window.as_weak(), 0, {
+        let state = Rc::clone(&state);
+        move |window| {
+            sync_visual_environment(&state, window, true);
+        }
     });
     slint::run_event_loop().map_err(|error| error.to_string())?;
     drop(timer);
@@ -186,9 +226,80 @@ pub(crate) fn run(profile: Option<PathBuf>, language: Option<&str>) -> Result<()
     Ok(())
 }
 
+fn rgb_color([r, g, b]: [u8; 3]) -> Color {
+    Color::from_rgb_u8(r, g, b)
+}
+
+fn apply_theme_globals(theme: &Theme, env: &OsVisualEnv) {
+    theme.set_animations_enabled(env.animations_enabled);
+    if let Some(hc) = &env.high_contrast {
+        theme.set_high_contrast(true);
+        theme.set_hc_window(rgb_color(hc.window));
+        theme.set_hc_text(rgb_color(hc.text));
+        theme.set_hc_disabled(rgb_color(hc.disabled_text));
+        theme.set_hc_highlight(rgb_color(hc.highlight));
+        theme.set_hc_highlight_text(rgb_color(hc.highlight_text));
+        theme.set_hc_button_face(rgb_color(hc.button_face));
+        theme.set_hc_button_text(rgb_color(hc.button_text));
+        theme.set_hc_hotlight(rgb_color(hc.hotlight));
+    } else {
+        theme.set_high_contrast(false);
+    }
+}
+
+fn sync_visual_environment(state: &SharedState, window: &AppWindow, force_backdrop: bool) {
+    let env = OsVisualEnv::query();
+    let dark = env.effective_dark(window.get_theme_mode());
+    let high_contrast = env.high_contrast.is_some();
+
+    let (backdrop_needed, license) = {
+        let mut state_ref = state.borrow_mut();
+        let hc_changed = state_ref.os_env.high_contrast.is_some() != high_contrast;
+        let dark_changed = state_ref.applied_dark != Some(dark);
+        state_ref.os_env = env;
+        state_ref.applied_dark = Some(dark);
+        (
+            force_backdrop || hc_changed || dark_changed,
+            state_ref.license_window.as_ref().and_then(Weak::upgrade),
+        )
+    };
+
+    apply_theme_globals(&window.global::<Theme>(), &env);
+    if window.get_dark() != dark {
+        window.set_dark(dark);
+    }
+    if backdrop_needed && native::has_window_hwnd(window.window()) {
+        let mica = native::apply_system_backdrop(
+            window.window(),
+            dark,
+            high_contrast,
+            native::SystemBackdrop::Mica,
+        );
+        window.set_mica_enabled(mica);
+    }
+
+    if let Some(license) = license {
+        apply_theme_globals(&license.global::<Theme>(), &env);
+        if license.get_dark() != dark {
+            license.set_dark(dark);
+        }
+        if backdrop_needed && native::has_window_hwnd(license.window()) {
+            let mica = native::apply_system_backdrop(
+                license.window(),
+                dark,
+                high_contrast,
+                native::SystemBackdrop::MicaAlt,
+            );
+            license.set_mica_enabled(mica);
+        }
+    }
+}
+
 fn bind_callbacks(window: &AppWindow, state: &SharedState) {
     window.on_lookup(|key, language| interface_text(lang_from_index(language), &key).into());
     window.on_field_help(|key, language| setting_help(lang_from_index(language), &key).into());
+    window.on_valid_number(|value, field| valid_field_number(&value, field));
+    window.on_step_number(|value, field, delta| step_field_number(&value, field, delta).into());
     window.on_browse_target({
         let state = Rc::clone(state);
         let window = window.as_weak();
@@ -254,6 +365,10 @@ fn bind_callbacks(window: &AppWindow, state: &SharedState) {
     window.on_dialog_secondary(bind(state, window, |state, window| {
         resolve_dialog(state, window, false);
     }));
+    bind_close_handler(window, state);
+}
+
+fn bind_close_handler(window: &AppWindow, state: &SharedState) {
     window.window().on_close_requested({
         let state = Rc::clone(state);
         let window = window.as_weak();
@@ -283,21 +398,14 @@ fn bind_callbacks(window: &AppWindow, state: &SharedState) {
 }
 
 fn bind_native_theme(window: &AppWindow, state: &SharedState) {
-    window.on_theme_changed({
+    window.on_theme_mode_changed({
         let window = window.as_weak();
         let state = Rc::clone(state);
-        move |dark| {
+        move |mode| {
             if let Some(window) = window.upgrade() {
-                native::set_dark_title_bar(window.window(), dark);
-            }
-            let license = state
-                .borrow()
-                .license_window
-                .as_ref()
-                .and_then(Weak::upgrade);
-            if let Some(license) = license {
-                license.set_dark(dark);
-                native::set_dark_title_bar(license.window(), dark);
+                window.set_theme_mode(mode);
+                sync_visual_environment(&state, &window, true);
+                autosave(&state, &window);
             }
         }
     });
@@ -369,6 +477,7 @@ fn open_profile(state: &SharedState, window: &AppWindow) {
         Ok(options) => {
             let form = ProfileForm::from_options(&options);
             form.apply(window);
+            sync_visual_environment(state, window, true);
             window.set_profile_path(path.to_string_lossy().as_ref().into());
             if let Some(code) = profile_language(&path) {
                 let lang = Lang::from_code(&code);
@@ -476,6 +585,14 @@ fn change_language(state: &SharedState, window: &AppWindow) {
     } else {
         window.set_activity_text(activity.into());
     }
+    let license = state
+        .borrow()
+        .license_window
+        .as_ref()
+        .and_then(Weak::upgrade);
+    if let Some(license) = license {
+        license.set_language(language_index(lang));
+    }
     refresh_logs(state, window);
     autosave(state, window);
 }
@@ -500,8 +617,13 @@ fn open_license_window(state: &SharedState, main: &AppWindow) {
             return;
         }
     };
-    let lang = state.borrow().lang;
+    let (lang, env) = {
+        let state_ref = state.borrow();
+        (state_ref.lang, state_ref.os_env)
+    };
+    window.set_ui_font_family(native::ui_font_family().into());
     window.set_language(language_index(lang));
+    apply_theme_globals(&window.global::<Theme>(), &env);
     window.set_dark(main.get_dark());
     let names = Rc::new(VecModel::from(
         DOCUMENTS
@@ -527,26 +649,24 @@ fn open_license_window(state: &SharedState, main: &AppWindow) {
             }
         }
     });
-    window.on_theme_changed({
-        let window = window.as_weak();
-        move |dark| {
-            if let Some(window) = window.upgrade() {
-                native::set_dark_title_bar(window.window(), dark);
-            }
-        }
-    });
     if let Err(error) = window.show() {
         show_error(state, main, error.to_string());
         return;
     }
     state.borrow_mut().license_window = Some(window.as_weak());
-    schedule_native_window_setup(window.as_weak(), 0, |window| {
-        let enabled = native::apply_system_backdrop(
-            window.window(),
-            window.get_dark(),
-            native::SystemBackdrop::Acrylic,
-        );
-        window.set_acrylic_enabled(enabled);
+    schedule_native_window_setup(window.as_weak(), 0, {
+        let state = Rc::clone(state);
+        move |window| {
+            let env = state.borrow().os_env;
+            apply_theme_globals(&window.global::<Theme>(), &env);
+            let enabled = native::apply_system_backdrop(
+                window.window(),
+                window.get_dark(),
+                env.high_contrast.is_some(),
+                native::SystemBackdrop::MicaAlt,
+            );
+            window.set_mica_enabled(enabled);
+        }
     });
 }
 
@@ -893,6 +1013,18 @@ fn poll(state: &SharedState, window: &AppWindow) {
     }
     update_elapsed(state, window);
     poll_update(state, window);
+    poll_os_visual_environment(state, window);
+}
+
+fn poll_os_visual_environment(state: &SharedState, window: &AppWindow) {
+    let should_check = {
+        let mut state_ref = state.borrow_mut();
+        state_ref.os_poll_ticks = state_ref.os_poll_ticks.wrapping_add(1);
+        state_ref.os_poll_ticks.is_multiple_of(5)
+    };
+    if should_check && OsVisualEnv::query() != state.borrow().os_env {
+        sync_visual_environment(state, window, true);
+    }
 }
 
 fn refresh_logs(state: &SharedState, window: &AppWindow) {
@@ -1141,6 +1273,7 @@ fn show_dialog(
     window.set_dialog_secondary_label(secondary.unwrap_or_default().into());
     window.set_dialog_show_secondary(show_secondary);
     window.set_dialog_open(true);
+    window.invoke_focus_dialog();
 }
 
 fn notify_text(state: &SharedState, window: &AppWindow, text: String) {
@@ -1377,6 +1510,27 @@ mod tests {
         for lang in [Lang::Zh, Lang::ZhHant, Lang::En, Lang::Ja, Lang::Ko] {
             assert_eq!(lang_from_index(language_index(lang)), lang);
         }
+    }
+
+    #[test]
+    fn os_visual_env_resolves_three_state_theme_and_high_contrast() {
+        let light_os = OsVisualEnv {
+            system_dark: false,
+            animations_enabled: true,
+            high_contrast: None,
+        };
+        assert!(!light_os.effective_dark(0));
+        assert!(!light_os.effective_dark(1));
+        assert!(light_os.effective_dark(2));
+
+        let dark_os = OsVisualEnv {
+            system_dark: true,
+            animations_enabled: false,
+            high_contrast: None,
+        };
+        assert!(dark_os.effective_dark(0));
+        assert!(!dark_os.effective_dark(1));
+        assert!(dark_os.effective_dark(2));
     }
 
     #[test]

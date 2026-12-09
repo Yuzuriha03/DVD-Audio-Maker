@@ -24,8 +24,17 @@ const fn pick(lang: Lang, labels: &Labels) -> &'static str {
 )]
 pub(crate) fn ui_text(lang: Lang, key: &str) -> Option<&'static str> {
     let labels: &Labels = match key {
+        "system_theme" => &["跟随系统", "跟隨系統", "System", "システム", "시스템"],
         "light_theme" => &["浅色", "淺色", "Light", "ライト", "라이트"],
         "dark_theme" => &["深色", "深色", "Dark", "ダーク", "다크"],
+        "toggle_nav" => &[
+            "切换导航栏",
+            "切換導覽列",
+            "Toggle navigation",
+            "ナビゲーションの切り替え",
+            "탐색 창 전환",
+        ],
+        "close_notice" => &["关闭", "關閉", "Close", "閉じる", "닫기"],
         "theme" => &[
             "应用主题",
             "應用程式主題",
@@ -34,11 +43,11 @@ pub(crate) fn ui_text(lang: Lang, key: &str) -> Option<&'static str> {
             "앱 테마",
         ],
         "theme_desc" => &[
-            "选择界面的显示外观。",
-            "選擇介面的顯示外觀。",
-            "Choose how the app looks.",
-            "アプリの外観を選択します。",
-            "앱의 모양을 선택합니다.",
+            "选择浅色、深色，或跟随系统默认应用模式。",
+            "選擇淺色、深色，或跟隨系統預設應用程式模式。",
+            "Choose Light, Dark, or follow the system app mode.",
+            "ライト、ダーク、またはシステムの既定モードに従います。",
+            "라이트, 다크 또는 시스템 기본 앱 모드를 따릅니다.",
         ],
         "language_desc" => &[
             "界面、日志与提示所用的语言。",
@@ -231,8 +240,11 @@ mod tests {
     use super::*;
 
     const KEYS: &[&str] = &[
+        "system_theme",
         "light_theme",
         "dark_theme",
+        "toggle_nav",
+        "close_notice",
         "theme",
         "theme_desc",
         "language_desc",

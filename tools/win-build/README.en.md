@@ -68,6 +68,16 @@ the EXE. Static linkage alone is not a measured encoding speed improvement.
 
 Format parsing, MLP CRC/parity, PCM comparison and read-only AOB disc verification are implemented in Rust. No format or verifier DLL is required; packaging no longer accepts `--formats-runtime`.
 
+## Application icon
+
+The Windows desktop icon raster master is [PNG](../../assets/dvd-audio-maker.png) (1024×1024 transparent PNG matching the [SVG](../../assets/dvd-audio-maker.svg) Windows 11 Fluent vector design). [ICO](../../assets/dvd-audio-maker.ico) (16, 20, 24, 32, 40, 48, 64, 96, 128, and 256 px) is generated from that PNG by `generate-app-icon.ps1`:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\win-build\generate-app-icon.ps1
+```
+
+Desktop builds embed the ICO into the executable resources and load the same icon for application windows. Android icons are decoupled from root `assets/` and generated independently by `tools/android/generate-icons.py` alongside the adaptive vector drawables under `apps/android/`.
+
 ## Release (single EXE)
 
 Windows publishes one single EXE per architecture; no ZIP is generated or uploaded. Build the x64 packaging tool first (x64 and WoA share the same x64 tool):

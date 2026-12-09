@@ -15,12 +15,60 @@ pub(crate) const MLP_BITS: &[i64] = dvda_core::profile::MLP_BITS;
 pub(crate) const LPCM_BITS: &[i64] = dvda_core::profile::LPCM_BITS;
 pub(crate) const MENU_NORMS: &[&str] = dvda_core::profile::MENU_NORMS;
 
+pub(crate) fn parse_theme_mode(value: &str) -> i32 {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "light" => 1,
+        "dark" => 2,
+        _ => 0,
+    }
+}
+
+pub(crate) const fn theme_mode_code(mode: i32) -> &'static str {
+    match mode {
+        1 => "light",
+        2 => "dark",
+        _ => "system",
+    }
+}
+
+/// Live 64-bit validation for Slint `NumberBox` fields:
+/// `0` = group track limit (`1..=99`), `1` = menu tracks per page (`1..=32`),
+/// `2` = custom disc capacity in bytes (`0..=10_000_000_000`).
+pub(crate) fn valid_field_number(value: &str, field: i32) -> bool {
+    match field {
+        0 => valid_integer(value, 1, 99),
+        1 => valid_integer(value, 1, 32),
+        2 => valid_integer(value, 0, 10_000_000_000),
+        _ => false,
+    }
+}
+
+pub(crate) fn step_field_number(value: &str, field: i32, delta: i32) -> String {
+    let (fallback, min, max, scale) = match field {
+        0 => (99_i64, 1_i64, 99_i64, 1_i64),
+        1 => (12, 1, 32, 1),
+        2 => (
+            dvda_core::profile::DVD5_BYTES,
+            0,
+            10_000_000_000,
+            100_000_000,
+        ),
+        _ => return value.trim().to_owned(),
+    };
+    let current = value.trim().parse::<i64>().unwrap_or(fallback);
+    current
+        .saturating_add(i64::from(delta).saturating_mul(scale))
+        .clamp(min, max)
+        .to_string()
+}
+
 #[allow(
     clippy::struct_excessive_bools,
     reason = "Each switch is an independent, persisted profile option rather than workflow state"
 )]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ProfileForm {
+    pub theme_mode: i32,
     pub source: String,
     pub final_dir: String,
     pub title: String,
@@ -61,6 +109,7 @@ impl ProfileForm {
             .position(|value| *value == bits)
             .unwrap_or(0);
         Self {
+            theme_mode: parse_theme_mode(&raw_or_environment(&raw, "DVDA_UI_THEME")),
             source: options.text("SourceDirectory"),
             final_dir: options.text("FinalDirectory"),
             title: options.text("Title"),
@@ -97,6 +146,7 @@ impl ProfileForm {
 
     pub(crate) fn from_window(window: &AppWindow) -> Self {
         Self {
+            theme_mode: window.get_theme_mode(),
             source: window.get_source().into(),
             final_dir: window.get_final_dir().into(),
             title: window.get_disc_title().into(),
@@ -123,6 +173,7 @@ impl ProfileForm {
     }
 
     pub(crate) fn apply(&self, window: &AppWindow) {
+        window.set_theme_mode(self.theme_mode);
         window.set_source(self.source.as_str().into());
         window.set_final_dir(self.final_dir.as_str().into());
         window.set_disc_title(self.title.as_str().into());
@@ -140,6 +191,9 @@ impl ProfileForm {
         window.set_menu_enabled(self.menu_enabled);
         window.set_stills(self.stills);
         window.set_tracks_per_page(self.tracks_per_page.as_str().into());
+        let cover_dim_int =
+            i32::try_from(parse_i64(&self.cover_dim, 35).clamp(0, 100)).unwrap_or(35);
+        window.set_cover_dim_value(cover_dim_int);
         window.set_cover_dim(self.cover_dim.as_str().into());
         window.set_norm_index(self.norm_index);
         window.set_font_sc(self.font_sc.as_str().into());
@@ -208,6 +262,7 @@ impl ProfileForm {
         let normalized = self.normalized_values();
         for (key, value) in normalized {
             let raw = match key.as_str() {
+                "UiTheme" => "DVDA_UI_THEME",
                 "SourceDirectory" => "DVDA_SRC",
                 "FinalDirectory" => "DVDA_FINAL_DIR",
                 "Title" => "DVDA_TITLE",
@@ -247,6 +302,7 @@ impl ProfileForm {
         let mut put = |key: &str, value: Value| {
             values.insert(key.into(), value);
         };
+        put("UiTheme", json!(theme_mode_code(self.theme_mode)));
         put("SourceDirectory", json!(self.source.trim()));
         put("FinalDirectory", json!(self.final_dir.trim()));
         put("Title", json!(self.title.trim()));
@@ -402,11 +458,34 @@ mod tests {
     }
 
     #[test]
-    fn numeric_validation_preserves_ranges() {
+    fn numeric_validation_and_stepping_handle_64bit_bounds() {
         assert!(valid_integer(" 12 ", 1, 32));
         assert!(!valid_integer("0", 1, 32));
         assert!(!valid_integer("12.5", 1, 32));
         assert!(!valid_integer("", 0, 100));
+
+        assert!(valid_field_number("99", 0));
+        assert!(!valid_field_number("100", 0));
+        assert!(valid_field_number("32", 1));
+        assert!(!valid_field_number("33", 1));
+        assert!(valid_field_number("8540123136", 2));
+        assert!(!valid_field_number("10000000001", 2));
+
+        assert_eq!(step_field_number("99", 0, 1), "99");
+        assert_eq!(step_field_number("1", 0, -1), "1");
+        assert_eq!(step_field_number("12", 1, 1), "13");
+        assert_eq!(step_field_number("bad", 1, 0), "12");
+    }
+
+    #[test]
+    fn theme_mode_codes_round_trip() {
+        assert_eq!(parse_theme_mode(""), 0);
+        assert_eq!(parse_theme_mode("system"), 0);
+        assert_eq!(parse_theme_mode("Light"), 1);
+        assert_eq!(parse_theme_mode("DARK"), 2);
+        assert_eq!(theme_mode_code(0), "system");
+        assert_eq!(theme_mode_code(1), "light");
+        assert_eq!(theme_mode_code(2), "dark");
     }
 
     #[test]
@@ -429,6 +508,8 @@ mod tests {
         fs::write(&path, r#"{"Version":1,"Language":"en","Values":{}}"#).unwrap();
         let base = AppOptions::load(Some(&path)).unwrap();
         let mut form = ProfileForm::from_options(&base);
+        assert_eq!(form.theme_mode, 0);
+        form.theme_mode = 2;
         form.source = "source".into();
         form.final_dir = "output".into();
         form.title = "Demo".into();
@@ -446,6 +527,7 @@ mod tests {
         form.save(&path, Some(&base), Lang::En).unwrap();
 
         let loaded = ProfileForm::from_options(&AppOptions::load(Some(&path)).unwrap());
+        assert_eq!(loaded.theme_mode, 2);
         assert_eq!(loaded.source, "source");
         assert_eq!(loaded.final_dir, "output");
         assert_eq!(loaded.title, "Demo");

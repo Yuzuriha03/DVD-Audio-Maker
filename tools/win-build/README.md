@@ -41,16 +41,15 @@ FFmpeg 显式禁用原生 zlib；普通 M4A/ALAC 不受影响，但不再支持�
 
 ## 应用图标
 
-全平台唯一图标母版为 [PNG](../../assets/dvd-audio-maker.png)（透明背景栅格母版）。[ICO](../../assets/dvd-audio-maker.ico) 由 `generate-app-icon.ps1` 从该 PNG 生成（16、20、24、32、40、48、64、96、128、256 像素）；Android launcher mipmap 与通知栏小图标均由 `tools/android/generate-icons.py` 从同一 PNG 生成。[SVG](../../assets/dvd-audio-maker.svg) 仅为同一设计的矢量预览，不作为构建输入。更新图标时只修改 PNG，再重新生成派生资源：
+Windows 桌面端图标母版为 [PNG](../../assets/dvd-audio-maker.png)（1024×1024 透明背景栅格母版，与 [SVG](../../assets/dvd-audio-maker.svg) Windows 11 Fluent 矢量设计一致）。[ICO](../../assets/dvd-audio-maker.ico) 由 `generate-app-icon.ps1` 从该 PNG 生成（16、20、24、32、40、48、64、96、128、256 像素）：
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\win-build\generate-app-icon.ps1
-python tools/android/generate-icons.py
 ```
 
-桌面构建将 ICO 嵌入 EXE 的 Windows 资源，主窗口也加载同一资源，因此资源管理器、任务栏和发布单 EXE 使用同一图标，无需旁置图标文件。打包记录包含图标素材摘要。标识使用普通项目名称文字，不是官方格式或认证 Logo，也不代表取得商标授权。
+桌面构建将 ICO 嵌入 EXE 的 Windows 资源，主窗口也加载同一图标，因此资源管理器、任务栏和发布单 EXE 使用同一图标，无需旁置图标文件。打包记录包含图标素材摘要。标识为原创项目图标，不是官方格式或认证 Logo，也不代表取得商标授权。
 
-Android 只从同一 PNG 派生两类图标：launcher mipmap（48/72/96/144/192 像素）和 24dp 通知栏小图标 `ic_stat_dvda.png`（24/36/48/72/96 像素，白色 alpha 蒙版）。这 10 个派生 PNG 必须随仓库提交；`tools/android/build-flutter.ps1` 会在构建前拒绝缺失的密度，`tools/android/release-metadata.ps1` 会把母版与全部派生 PNG 的 SHA-256（以及是否已被 Git 跟踪）写入 `release-build.json`。
+Android 端已与根目录 `assets/` 解耦，使用独立的 Material 3 Expressive 自适应矢量图层（`res/mipmap-anydpi-v26`、`res/drawable/ic_launcher_*.xml`）与 `tools/android/generate-icons.py` 渲染的品牌图标、旧版 launcher mipmap（48/72/96/144/192 像素）和 24dp 通知栏小图标 `ic_stat_dvda.png`（24/36/48/72/96 像素）；`tools/android/build-flutter.ps1` 与 `tools/android/release-metadata.ps1` 单独校验并记录 Android 图标资产的 SHA-256。
 
 ## 发布（单 EXE）
 

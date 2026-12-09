@@ -1,86 +1,111 @@
 // Design tokens for the desktop UI.
 //
-// Colors follow the WinUI 3 / Windows 11 Fluent token set. Surfaces are
-// translucent layers so they read correctly both on Mica/Acrylic backdrops and
-// on the opaque fallback background. The accent follows the Windows accent
-// color through the Fluent style palette.
+// Colors, corner radii, type ramp, and motion durations follow the Windows 11
+// WinUI 3 / Fluent 2 token specification. Surfaces are translucent layers over
+// native DWM Mica / Mica Alt backdrops, falling back cleanly to opaque Fluent
+// surfaces on Windows 10 or Windows High Contrast themes.
 
 import { Palette } from "std-widgets.slint";
 
 export global Theme {
     out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
 
+    // Live OS accessibility flags synchronized from Win32 SystemParametersInfoW
+    in-out property <bool> animations-enabled: true;
+    in-out property <bool> high-contrast: false;
+    in-out property <color> hc-window: #000000;
+    in-out property <color> hc-text: #ffffff;
+    in-out property <color> hc-disabled: #3ff23f;
+    in-out property <color> hc-highlight: #1aebff;
+    in-out property <color> hc-highlight-text: #000000;
+    in-out property <color> hc-button-face: #000000;
+    in-out property <color> hc-button-text: #ffffff;
+    in-out property <color> hc-hotlight: #ffff00;
+
     // Window and layers
-    out property <color> window-background: dark ? #202020 : #f3f3f3;
-    out property <color> window-backdrop: dark ? #202020c0 : #f3f3f3c0;
-    out property <color> pane-background: dark ? #1c1c1c : #eeeeee;
-    out property <color> pane-backdrop: dark ? #00000030 : #ffffff38;
-    out property <color> layer: dark ? #3a3a3a4c : #ffffff80;
-    out property <color> layer-stroke: dark ? #0000002e : #0000000f;
-    out property <color> card: dark ? #ffffff0d : #ffffffb3;
-    out property <color> card-secondary: dark ? #ffffff08 : #f6f6f680;
-    out property <color> card-stroke: dark ? #ffffff12 : #0000000f;
-    out property <color> card-solid: dark ? #2b2b2b : #ffffff;
-    out property <color> card-solid-secondary: dark ? #202020 : #f3f3f3;
-    out property <color> divider: dark ? #ffffff15 : #0000000f;
+    out property <color> window-background: high-contrast ? hc-window : (dark ? #202020 : #f3f3f3);
+    out property <color> pane-background: high-contrast ? hc-window : (dark ? #1c1c1c : #eeeeee);
+    out property <color> layer: high-contrast ? hc-window : (dark ? #3a3a3a4c : #ffffff80);
+    out property <color> layer-stroke: high-contrast ? hc-text : (dark ? #0000002e : #0000000f);
+    out property <color> card: high-contrast ? hc-window : (dark ? #ffffff0d : #ffffffb3);
+    out property <color> card-secondary: high-contrast ? hc-button-face : (dark ? #ffffff08 : #f6f6f680);
+    out property <color> card-stroke: high-contrast ? hc-text : (dark ? #ffffff12 : #0000000f);
+    out property <brush> card-elevation-stroke: high-contrast
+        ? hc-text
+        : (dark
+            ? @linear-gradient(180deg, #ffffff18 0%, #ffffff0d 100%)
+            : @linear-gradient(180deg, #0000000d 0%, #0000001e 100%));
+    out property <color> card-solid: high-contrast ? hc-window : (dark ? #2c2c2c : #ffffff);
+    out property <color> card-solid-secondary: high-contrast ? hc-button-face : (dark ? #202020 : #f3f3f3);
+    out property <color> divider: high-contrast ? hc-text : (dark ? #ffffff15 : #0000000f);
 
     // Subtle (transparent) fills for list items, nav items and hover states
-    out property <color> subtle-hover: dark ? #ffffff0f : #00000009;
-    out property <color> subtle-pressed: dark ? #ffffff0a : #00000006;
-    out property <color> subtle-selected: dark ? #ffffff12 : #0000000b;
+    out property <color> subtle-hover: high-contrast ? hc-button-face : (dark ? #ffffff0f : #00000009);
+    out property <color> subtle-pressed: high-contrast ? hc-button-face : (dark ? #ffffff0a : #00000006);
+    out property <color> subtle-selected: high-contrast ? hc-button-face : (dark ? #ffffff12 : #0000000b);
 
-    // Control fills (segmented control track, input-like surfaces)
-    out property <color> control: dark ? #ffffff0f : #ffffffb3;
-    out property <color> control-hover: dark ? #ffffff15 : #f9f9f980;
-    out property <color> control-stroke: dark ? #ffffff14 : #0000001a;
-    out property <color> control-track: dark ? #00000033 : #0000000a;
-    out property <color> control-thumb: dark ? #ffffff1c : #ffffff;
+    // Control fills and directional elevation strokes
+    out property <color> control: high-contrast ? hc-button-face : (dark ? #ffffff0f : #ffffffb3);
+    out property <color> control-hover: high-contrast ? hc-button-face : (dark ? #ffffff15 : #f9f9f980);
+    out property <color> control-stroke: high-contrast ? hc-text : (dark ? #ffffff14 : #0000001a);
+    out property <brush> control-elevation-stroke: high-contrast
+        ? hc-text
+        : (dark
+            ? @linear-gradient(180deg, #ffffff20 0%, #ffffff10 100%)
+            : @linear-gradient(180deg, #0000000f 0%, #0000002b 100%));
+    out property <color> control-track: high-contrast ? hc-button-face : (dark ? #00000033 : #0000000d);
+    out property <color> control-thumb: high-contrast ? hc-highlight : (dark ? #ffffff1f : #ffffff);
 
     // Text
-    out property <color> text: dark ? #ffffff : #000000e4;
-    out property <color> text-secondary: dark ? #ffffffc8 : #0000009e;
-    out property <color> text-tertiary: dark ? #ffffff8b : #00000072;
-    out property <color> text-disabled: dark ? #ffffff5d : #0000005c;
-    out property <color> text-on-accent: dark ? #000000 : #ffffff;
+    out property <color> text: high-contrast ? hc-text : (dark ? #ffffff : #000000e4);
+    out property <color> text-secondary: high-contrast ? hc-text : (dark ? #ffffffc8 : #0000009e);
+    out property <color> text-tertiary: high-contrast ? hc-text : (dark ? #ffffff8b : #00000072);
+    out property <color> text-disabled: high-contrast ? hc-disabled : (dark ? #ffffff5d : #0000005c);
+    out property <color> text-on-accent: high-contrast ? hc-highlight-text : (dark ? #000000 : #ffffff);
 
-    // Accent (follows the system accent color)
-    out property <brush> accent: Palette.accent-background;
-    out property <brush> accent-subtle: dark ? #60cdff26 : #005fb81a;
+    // Accent (follows the Windows accent color, or Highlight in High Contrast)
+    out property <brush> accent: high-contrast ? hc-highlight : Palette.accent-background;
+    out property <brush> accent-subtle: high-contrast ? hc-button-face : (dark ? #60cdff26 : #005fb81a);
+    out property <color> focus-ring: high-contrast ? hc-hotlight : (dark ? #ffffff : #000000e4);
 
     // Status
-    out property <color> success: dark ? #6ccb5f : #0f7b0f;
-    out property <color> success-background: dark ? #393d1b : #dff6dd;
-    out property <color> caution: dark ? #fce100 : #9d5d00;
-    out property <color> caution-background: dark ? #433519 : #fff4ce;
-    out property <color> critical: dark ? #ff99a4 : #c42b1c;
-    out property <color> critical-background: dark ? #442726 : #fde7e9;
-    out property <color> neutral-background: dark ? #2e2e2e : #f6f6f6;
+    out property <color> success: high-contrast ? hc-highlight : (dark ? #6ccb5f : #0f7b0f);
+    out property <color> success-background: high-contrast ? hc-window : (dark ? #393d1b : #dff6dd);
+    out property <color> caution: high-contrast ? hc-hotlight : (dark ? #fce100 : #9d5d00);
+    out property <color> caution-background: high-contrast ? hc-window : (dark ? #433519 : #fff4ce);
+    out property <color> critical: high-contrast ? hc-hotlight : (dark ? #ff99a4 : #c42b1c);
+    out property <color> critical-background: high-contrast ? hc-window : (dark ? #442726 : #fde7e9);
+    out property <color> neutral-background: high-contrast ? hc-button-face : (dark ? #2e2e2e : #f6f6f6);
 
     // Elevation
-    out property <color> shadow: dark ? #00000066 : #00000024;
+    out property <color> shadow: high-contrast ? #00000000 : (dark ? #00000066 : #00000024);
     out property <color> smoke: dark ? #0000008a : #0000004d;
 
-    // Shape
+    // Strict WinUI 3 Geometry (4px in-page controls & cards, 8px top-level layers & overlays)
     out property <length> radius-control: 4px;
-    out property <length> radius-card: 7px;
+    out property <length> radius-card: 4px;
     out property <length> radius-overlay: 8px;
 
-    // Typography
+    // WinUI 3 Typography Ramp
     out property <length> caption: 12px;
     out property <length> body: 14px;
+    out property <length> body-large: 18px;
     out property <length> subtitle: 20px;
     out property <length> title: 28px;
-    out property <length> display: 36px;
+    out property <length> title-large: 40px;
+    out property <length> display: 68px;
 
     // Layout
     out property <length> content-max-width: 1000px;
     out property <length> page-padding: 32px;
     out property <length> card-padding: 16px;
+    out property <length> expander-indent: 52px;
     out property <length> card-gap: 4px;
     out property <length> group-gap: 28px;
 
-    // Windows 11 / WinUI 3 Fluent motion durations
-    out property <duration> motion-fast: 83ms;
-    out property <duration> motion-normal: 167ms;
-    out property <duration> motion-slow: 250ms;
+    // Windows 11 / WinUI 3 Fluent motion durations (zeroed when OS animations are disabled)
+    out property <duration> motion-fast: animations-enabled ? 83ms : 0ms;
+    out property <duration> motion-normal: animations-enabled ? 167ms : 0ms;
+    out property <duration> motion-pane: animations-enabled ? 220ms : 0ms;
+    out property <duration> motion-slow: animations-enabled ? 250ms : 0ms;
 }
