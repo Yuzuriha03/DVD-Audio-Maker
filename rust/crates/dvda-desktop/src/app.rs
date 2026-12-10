@@ -214,6 +214,7 @@ pub(crate) fn run(profile: Option<PathBuf>, language: Option<&str>) -> Result<()
     });
     start_update_check(&state, &window, false);
     window.show().map_err(|error| error.to_string())?;
+    window.invoke_sync_color_scheme();
     schedule_native_window_setup(window.as_weak(), 0, {
         let state = Rc::clone(&state);
         move |window| {
@@ -268,6 +269,7 @@ fn sync_visual_environment(state: &SharedState, window: &AppWindow, force_backdr
     if window.get_dark() != dark {
         window.set_dark(dark);
     }
+    window.invoke_sync_color_scheme();
     if backdrop_needed && native::has_window_hwnd(window.window()) {
         let mica = native::apply_system_backdrop(
             window.window(),
@@ -283,6 +285,7 @@ fn sync_visual_environment(state: &SharedState, window: &AppWindow, force_backdr
         if license.get_dark() != dark {
             license.set_dark(dark);
         }
+        license.invoke_sync_color_scheme();
         if backdrop_needed && native::has_window_hwnd(license.window()) {
             let mica = native::apply_system_backdrop(
                 license.window(),
@@ -625,6 +628,7 @@ fn open_license_window(state: &SharedState, main: &AppWindow) {
     window.set_language(language_index(lang));
     apply_theme_globals(&window.global::<Theme>(), &env);
     window.set_dark(main.get_dark());
+    window.invoke_sync_color_scheme();
     let names = Rc::new(VecModel::from(
         DOCUMENTS
             .iter()
@@ -653,12 +657,14 @@ fn open_license_window(state: &SharedState, main: &AppWindow) {
         show_error(state, main, error.to_string());
         return;
     }
+    window.invoke_sync_color_scheme();
     state.borrow_mut().license_window = Some(window.as_weak());
     schedule_native_window_setup(window.as_weak(), 0, {
         let state = Rc::clone(state);
         move |window| {
             let env = state.borrow().os_env;
             apply_theme_globals(&window.global::<Theme>(), &env);
+            window.invoke_sync_color_scheme();
             let enabled = native::apply_system_backdrop(
                 window.window(),
                 window.get_dark(),

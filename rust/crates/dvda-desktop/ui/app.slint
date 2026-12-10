@@ -268,11 +268,15 @@ export component AppWindow inherits Window {
         dialog-focus.focus();
     }
 
+    public function sync-color-scheme() {
+        Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light;
+    }
+
     changed auto-compact => {
         root.pane-override = false;
     }
     changed dark => {
-        Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light;
+        root.sync-color-scheme();
     }
     changed dialog-open => {
         if root.dialog-open {
@@ -1644,8 +1648,12 @@ export component LicenseWindow inherits Window {
 
     property <length> reading-gutter: max(32px, (document.width - 780px) / 2);
 
-    changed dark => {
+    public function sync-color-scheme() {
         Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light;
+    }
+
+    changed dark => {
+        root.sync-color-scheme();
     }
 
     HorizontalLayout {
