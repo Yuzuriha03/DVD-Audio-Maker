@@ -428,7 +428,7 @@ pub(crate) enum SystemBackdrop {
 /// Mica / Mica Alt system backdrop. Disables translucent backdrop automatically
 /// when a Windows High Contrast theme is active.
 ///
-/// The D3D window uses `WS_EX_NOREDIRECTIONBITMAP` with DirectComposition, so
+/// The D3D window uses `WS_EX_NOREDIRECTIONBITMAP` with `DirectComposition`, so
 /// `DwmExtendFrameIntoClientArea(-1)` is intentionally omitted: extending the
 /// glass frame into the client area causes maximized caption-button hover
 /// highlights to bleed past the title bar into the client area.
