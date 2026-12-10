@@ -145,8 +145,9 @@ export component AppWindow inherits Window {
     min-height: 560px;
     default-font-family: root.ui-font-family;
     default-font-size: 14px;
-    // Pure transparent base layer when native DWM Mica is active so wallpaper
-    // tinting and active/inactive fallback states render unimpeded.
+    // Pure transparent base layer when native DWM Mica Alt (falling back to
+    // Mica) is active so wallpaper tinting and active/inactive fallback states
+    // render unimpeded.
     background: (!Theme.high-contrast && root.mica-enabled) ? transparent : Theme.window-background;
 
     pure callback lookup(string, int) -> string;
@@ -414,7 +415,7 @@ export component AppWindow inherits Window {
             }
         }
 
-        // Content layer (8px top-left corner radius over Mica base)
+        // Content layer (8px top-left corner radius over Mica Alt base)
         content-area := Rectangle {
             horizontal-stretch: 1;
             background: Theme.layer;

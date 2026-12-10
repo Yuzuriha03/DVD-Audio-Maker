@@ -273,7 +273,7 @@ fn sync_visual_environment(state: &SharedState, window: &AppWindow, force_backdr
             window.window(),
             dark,
             high_contrast,
-            native::SystemBackdrop::Mica,
+            native::SystemBackdrop::MicaAlt,
         );
         window.set_mica_enabled(mica);
     }
