@@ -65,6 +65,7 @@ export global Theme {
 
     // Accent (follows the Windows accent color, or Highlight in High Contrast)
     out property <brush> accent: high-contrast ? hc-highlight : Palette.accent-background;
+    out property <color> accent-text: high-contrast ? hc-highlight : (dark ? #99ebff : #003e92);
     out property <brush> accent-subtle: high-contrast ? hc-button-face : (dark ? #60cdff26 : #005fb81a);
     out property <color> focus-ring: high-contrast ? hc-hotlight : (dark ? #ffffff : #000000e4);
 

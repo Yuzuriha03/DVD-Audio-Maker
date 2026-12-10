@@ -345,8 +345,9 @@ export component AppWindow inherits Window {
                         opacity: root.compact ? 0 : 1;
                         animate opacity { duration: Theme.motion-normal; easing: ease-out; }
                         text: root.version;
-                        color: Theme.text-tertiary;
+                        color: Theme.text-secondary;
                         font-size: Theme.caption;
+                        font-weight: 500;
                         vertical-alignment: center;
                         overflow: elide;
                     }
@@ -1095,7 +1096,7 @@ export component AppWindow inherits Window {
                                                     border-color: Theme.accent;
                                                     version-text := Text {
                                                         text: root.version;
-                                                        color: Theme.accent;
+                                                        color: Theme.accent-text;
                                                         font-size: Theme.caption;
                                                         font-weight: 600;
                                                         vertical-alignment: center;
