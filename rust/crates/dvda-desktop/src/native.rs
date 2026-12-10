@@ -397,14 +397,6 @@ pub(crate) fn install_smooth_resize(
     true
 }
 
-#[repr(C)]
-struct Margins {
-    left: i32,
-    right: i32,
-    top: i32,
-    bottom: i32,
-}
-
 pub(crate) fn set_dark_title_bar(window: &slint::Window, dark: bool) {
     let Some(hwnd) = window_hwnd(window) else {
         return;
@@ -432,9 +424,14 @@ pub(crate) enum SystemBackdrop {
     MicaAlt = 4,
 }
 
-/// Configure Windows 11 rounded corners, immersive dark title bar, DWM negative
-/// sheet margins, and Mica / Mica Alt system backdrop. Disables translucent
-/// backdrop automatically when a Windows High Contrast theme is active.
+/// Configure Windows 11 rounded corners, immersive dark title bar, and
+/// Mica / Mica Alt system backdrop. Disables translucent backdrop automatically
+/// when a Windows High Contrast theme is active.
+///
+/// The D3D window uses `WS_EX_NOREDIRECTIONBITMAP` with DirectComposition, so
+/// `DwmExtendFrameIntoClientArea(-1)` is intentionally omitted: extending the
+/// glass frame into the client area causes maximized caption-button hover
+/// highlights to bleed past the title bar into the client area.
 pub(crate) fn apply_system_backdrop(
     window: &slint::Window,
     dark: bool,
@@ -470,23 +467,8 @@ pub(crate) fn apply_system_backdrop(
                 i32_bytes,
             )
         };
-        let zero = Margins {
-            left: 0,
-            right: 0,
-            top: 0,
-            bottom: 0,
-        };
-        let _ = unsafe { DwmExtendFrameIntoClientArea(hwnd, &raw const zero) };
         return false;
     }
-
-    let full_sheet = Margins {
-        left: -1,
-        right: -1,
-        top: -1,
-        bottom: -1,
-    };
-    let _ = unsafe { DwmExtendFrameIntoClientArea(hwnd, &raw const full_sheet) };
 
     let requested = backdrop as i32;
     let applied = (unsafe {
@@ -514,13 +496,6 @@ pub(crate) fn apply_system_backdrop(
             return true;
         }
     }
-    let zero = Margins {
-        left: 0,
-        right: 0,
-        top: 0,
-        bottom: 0,
-    };
-    let _ = unsafe { DwmExtendFrameIntoClientArea(hwnd, &raw const zero) };
     false
 }
 
@@ -672,7 +647,6 @@ unsafe extern "system" {
         value: *const c_void,
         size: u32,
     ) -> i32;
-    fn DwmExtendFrameIntoClientArea(hwnd: *mut c_void, margins: *const Margins) -> i32;
 }
 
 #[cfg(test)]
