@@ -1064,6 +1064,10 @@ void main() {
           darkPainter.palette.disc,
           AppTheme.dark().colorScheme.primary,
         );
+        expect(
+          darkPainter.palette.badge,
+          AppTheme.dark().colorScheme.tertiary,
+        );
 
         const greenPalette = SystemDynamicPalette(
           primary: Color(0xFF2E7D32),
@@ -1087,6 +1091,10 @@ void main() {
           dynamicPainter.palette.disc,
           AppTheme.light(palette: greenPalette).colorScheme.primary,
         );
+        expect(
+          dynamicPainter.palette.badge,
+          AppTheme.light(palette: greenPalette).colorScheme.tertiary,
+        );
       },
     );
 
@@ -1107,14 +1115,20 @@ void main() {
         expect(adaptiveXml, contains('<monochrome'));
         expect(adaptiveXml, contains('@drawable/ic_launcher_monochrome'));
 
-        expect(
-          File('${resDir.path}/drawable/ic_launcher_background.xml').existsSync(),
-          isTrue,
-        );
-        expect(
-          File('${resDir.path}/drawable/ic_launcher_foreground.xml').existsSync(),
-          isTrue,
-        );
+        final bgXml = File(
+          '${resDir.path}/drawable/ic_launcher_background.xml',
+        ).readAsStringSync();
+        expect(bgXml, contains('@color/ic_logo_bg'));
+        expect(bgXml, isNot(contains('ic_logo_bg_halo')));
+
+        final fgXml = File(
+          '${resDir.path}/drawable/ic_launcher_foreground.xml',
+        ).readAsStringSync();
+        expect(fgXml, contains('@color/ic_logo_disc'));
+        expect(fgXml, contains('@color/ic_logo_badge'));
+        expect(fgXml, contains('@color/ic_logo_bars'));
+        expect(fgXml, isNot(contains('stroke')));
+
         final monoXml = File(
           '${resDir.path}/drawable/ic_launcher_monochrome.xml',
         ).readAsStringSync();

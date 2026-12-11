@@ -1,11 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="ic_logo_bg">#BFE9FF</color>
-    <color name="ic_logo_bg_halo">#CDE5FF</color>
+    <color name="ic_logo_bg">#EAF5FC</color>
     <color name="ic_logo_disc">#006685</color>
-    <color name="ic_logo_disc_highlight">#EAF5FC</color>
-    <color name="ic_logo_disc_ring">#004D65</color>
-    <color name="ic_logo_pill">#003547</color>
-    <color name="ic_logo_wave">#D7E2FF</color>
+    <color name="ic_logo_badge">#475E8A</color>
+    <color name="ic_logo_bars">#FFFFFF</color>
     <color name="ic_splash_bg">#F4FAFF</color>
 </resources>
