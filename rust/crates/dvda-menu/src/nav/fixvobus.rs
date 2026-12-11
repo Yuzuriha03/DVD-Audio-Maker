@@ -77,11 +77,11 @@ fn scan_vobu(build: &Build, vobu_index: usize, format: VideoFormat) -> VobuTimin
                                 .push((previous_sector.saturating_sub(first) as u32).min(0x3fff));
                         }
                     }
-                    let Some(&byte5) = bytes.get(offset + 5) else {
+                    let Some(&picture_flags) = bytes.get(offset + 5) else {
                         pending_reference = false;
                         continue;
                     };
-                    let ptype = (byte5 >> 3) & 7;
+                    let ptype = (picture_flags >> 3) & 7;
                     pending_reference = ptype == 1 || ptype == 2;
                 }
                 0xbd => {
