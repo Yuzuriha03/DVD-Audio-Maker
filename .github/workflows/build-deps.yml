@@ -10,7 +10,11 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: build-deps-${{ inputs.release_tag }}
+  cancel-in-progress: false
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -21,18 +25,18 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
 
       - name: Setup Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.12'
 
       - name: Setup MSYS2 (POSIX shell, make, gpg)
         id: msys2
-        uses: msys2/setup-msys2@v2
+        uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2
         with:
           msystem: MSYS
           update: false
@@ -43,9 +47,13 @@ jobs:
 
       - name: Build static MSVC FFmpeg + soxr
         shell: pwsh
+        env:
+          MSYS_ROOT: ${{ steps.msys2.outputs.msys2-location }}
         run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           $cmake = (Get-Command cmake.exe -ErrorAction Stop).Source
-          $msysRoot = "${{ steps.msys2.outputs.msys2-location }}"
+          $msysRoot = $env:MSYS_ROOT
           # Ensure MSYS2 usr/bin precedes Chocolatey/Git make.exe; msvc_env.py will
           # still prepend Visual Studio's cl.exe/link.exe/lib.exe ahead of MSYS2.
           $env:PATH = "$msysRoot\usr\bin;$env:PATH"
@@ -57,6 +65,7 @@ jobs:
             --work-directory D:\dvda-ffmpeg `
             --msys-root $msysRoot `
             --cmake $cmake
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Dump Windows FFmpeg build log on failure
         if: failure()
@@ -78,7 +87,7 @@ jobs:
           Compress-Archive -Path D:\dvda-ffmpeg\install\* -DestinationPath dist-deps\ffmpeg-win-x64-static.zip -Force
 
       - name: Upload Windows x64 FFmpeg artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ffmpeg-win-x64-static
           path: dist-deps/ffmpeg-win-x64-static.zip
@@ -89,12 +98,12 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
 
       - name: Setup Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.12'
 
@@ -121,7 +130,7 @@ jobs:
 
       - name: Setup MSYS2 (POSIX shell, make, gpg)
         id: msys2
-        uses: msys2/setup-msys2@v2
+        uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2
         with:
           msystem: MSYS
           update: false
@@ -132,9 +141,13 @@ jobs:
 
       - name: Build static MSVC ARM64 FFmpeg + soxr
         shell: pwsh
+        env:
+          MSYS_ROOT: ${{ steps.msys2.outputs.msys2-location }}
         run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           $cmake = (Get-Command cmake.exe -ErrorAction Stop).Source
-          $msysRoot = "${{ steps.msys2.outputs.msys2-location }}"
+          $msysRoot = $env:MSYS_ROOT
           $env:PATH = "$msysRoot\usr\bin;$env:PATH"
           Write-Host "Using CMake: $cmake"
           Write-Host "Using MSYS2: $msysRoot"
@@ -145,6 +158,7 @@ jobs:
             --work-directory D:\dvda-ffmpeg-arm64 `
             --msys-root $msysRoot `
             --cmake $cmake
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Dump Windows ARM64 FFmpeg build log on failure
         if: failure()
@@ -166,7 +180,7 @@ jobs:
           Compress-Archive -Path D:\dvda-ffmpeg-arm64\install\* -DestinationPath dist-deps\ffmpeg-win-arm64-static.zip -Force
 
       - name: Upload Windows ARM64 FFmpeg artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ffmpeg-win-arm64-static
           path: dist-deps/ffmpeg-win-arm64-static.zip
@@ -308,7 +322,7 @@ jobs:
           tar -czf "$GITHUB_WORKSPACE/dist-deps/ffmpeg-android-arm64-static.tar.gz" -C "$INSTALL_PREFIX" .
 
       - name: Upload Android ARM64 FFmpeg artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ffmpeg-android-arm64-static
           path: dist-deps/ffmpeg-android-arm64-static.tar.gz
@@ -318,9 +332,11 @@ jobs:
     name: Publish prebuilt deps to GitHub Release
     needs: [build-win-x64-ffmpeg, build-win-arm64-ffmpeg, build-android-arm64-ffmpeg]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Download artifacts
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: dist-deps
           merge-multiple: true
@@ -332,6 +348,10 @@ jobs:
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           set -euo pipefail
+          if [[ ! "$RELEASE_TAG" =~ ^prebuilt-deps(-[A-Za-z0-9._-]+)?$ ]]; then
+            echo "Invalid deps release tag: $RELEASE_TAG" >&2
+            exit 1
+          fi
           if gh release view "$RELEASE_TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" \
               dist-deps/ffmpeg-win-x64-static.zip \

@@ -34,7 +34,6 @@ on:
     paths-ignore:
       - '**.md'
       - 'docs/**'
-      - 'LICENSE'
       - '.gitignore'
       - '.github/workflows/build-deps.yml'
       - '.github/workflows/release.yml'
@@ -42,13 +41,16 @@ on:
     paths-ignore:
       - '**.md'
       - 'docs/**'
-      - 'LICENSE'
       - '.gitignore'
       - '.github/workflows/build-deps.yml'
       - '.github/workflows/release.yml'
 
 permissions:
   contents: read
+
+concurrency:
+  group: ci-build-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   DEPS_TAG: ${{ inputs.deps_tag || 'prebuilt-deps' }}
@@ -69,7 +71,7 @@ jobs:
     steps:
       - name: Checkout repository
         if: github.event_name != 'workflow_dispatch'
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -105,8 +107,12 @@ jobs:
 
           diff_file=$(mktemp)
           trap 'rm -f "$diff_file"' EXIT
-          if ! git diff -z --name-only "$BASE" "$HEAD" > "$diff_file"; then
-            echo "::error::Could not diff $BASE..$HEAD"
+          DIFF_SPEC=("$BASE" "$HEAD")
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            DIFF_SPEC=("${BASE}...${HEAD}")
+          fi
+          if ! git diff -z --name-only "${DIFF_SPEC[@]}" > "$diff_file"; then
+            echo "::error::Could not diff ${DIFF_SPEC[*]}"
             exit 1
           fi
 
@@ -115,8 +121,13 @@ jobs:
           while IFS= read -r -d '' file; do
             [[ -z "$file" ]] && continue
             case "$file" in
+              # Files shared between Windows build/packaging and Android metadata
+              apps/android/pubspec.yaml|FFMPEG-LICENSE.txt|NOTICE-Image.txt|NOTICE-Menu.txt)
+                WIN=true
+                AND=true
+                ;;
               # Windows-only paths (x64 & ARM64)
-              rust/crates/dvda-desktop/*|rust/crates/dvda-cli/*|rust/crates/dvda-toolchain/*|tools/win-build/*|assets/*|build.cmd|cli.cmd|gui*.cmd)
+              rust/crates/dvda-desktop/*|rust/crates/dvda-cli/*|rust/crates/dvda-toolchain/*|tools/win-build/*|assets/*|build.cmd|cli.cmd|gui*.cmd|LICENSE|NOTICE-Desktop.txt)
                 WIN=true
                 ;;
               # Android-only paths
@@ -145,18 +156,18 @@ jobs:
       contents: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
 
       - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: rustfmt, clippy
           targets: x86_64-pc-windows-msvc
 
       - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: rust -> target
           key: win-x64
@@ -185,6 +196,9 @@ jobs:
           $libraries = @($manifest.files.Keys | Where-Object { $_ -like '*.lib' })
           if ($libraries.Count -eq 0) { throw 'No .lib entries in build-manifest.json' }
           foreach ($name in $libraries) {
+            if ($name -ne [System.IO.Path]::GetFileName($name)) {
+              throw "Invalid library path in build-manifest.json: $name"
+            }
             $expected = $manifest.files[$name]
             $path = Join-Path (Join-Path $prefix 'lib') $name
             $file = Get-Item -LiteralPath $path -ErrorAction Stop
@@ -196,36 +210,50 @@ jobs:
 
       - name: Check formatting
         shell: pwsh
-        run: cargo fmt --manifest-path rust/Cargo.toml --all -- --check
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo fmt --manifest-path rust/Cargo.toml --all -- --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Clippy (Windows workspace)
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           powershell -NoProfile -ExecutionPolicy Bypass -File tools/win-build/cargo-msvc.ps1 `
             clippy --manifest-path rust/Cargo.toml --target x86_64-pc-windows-msvc `
             --locked --workspace --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Unit tests (Windows workspace & dvda-android host lib)
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           powershell -NoProfile -ExecutionPolicy Bypass -File tools/win-build/cargo-msvc.ps1 `
             test --manifest-path rust/Cargo.toml --target x86_64-pc-windows-msvc `
             --locked --workspace --lib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           powershell -NoProfile -ExecutionPolicy Bypass -File tools/win-build/cargo-msvc.ps1 `
             test --manifest-path rust/crates/dvda-android/Cargo.toml --target x86_64-pc-windows-msvc `
             --locked --lib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build Windows Release binaries
         if: github.event_name == 'workflow_dispatch' && inputs.build_release
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           powershell -NoProfile -ExecutionPolicy Bypass -File tools/win-build/cargo-msvc.ps1 `
             build --manifest-path rust/Cargo.toml --target x86_64-pc-windows-msvc `
             --locked --release -p dvda-desktop -p dvda-cli
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload Windows x64 binaries
         if: github.event_name == 'workflow_dispatch' && inputs.build_release
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: dvda-win-x64-release
           path: |
@@ -242,12 +270,12 @@ jobs:
       contents: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
 
       - name: Setup Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.12'
 
@@ -273,13 +301,13 @@ jobs:
           }
 
       - name: Setup Rust toolchain (ARM64 target)
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: clippy
           targets: aarch64-pc-windows-msvc
 
       - name: Cache Rust build artifacts (win-arm64)
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: rust -> target
           key: win-arm64
@@ -308,6 +336,9 @@ jobs:
           $libraries = @($manifest.files.Keys | Where-Object { $_ -like '*.lib' })
           if ($libraries.Count -eq 0) { throw 'No .lib entries in build-manifest.json' }
           foreach ($name in $libraries) {
+            if ($name -ne [System.IO.Path]::GetFileName($name)) {
+              throw "Invalid library path in build-manifest.json: $name"
+            }
             $expected = $manifest.files[$name]
             $path = Join-Path (Join-Path $prefix 'lib') $name
             $file = Get-Item -LiteralPath $path -ErrorAction Stop
@@ -320,27 +351,35 @@ jobs:
       - name: Clippy (Windows ARM64 workspace)
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           $msvc = (python -X utf8 tools/win-build/msvc_env.py --json --arch arm64) | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           foreach ($p in $msvc.PSObject.Properties) { [Environment]::SetEnvironmentVariable($p.Name, [string]$p.Value, 'Process') }
           $env:Path = (Join-Path $env:USERPROFILE '.cargo\bin') + ';' + $env:Path
           $env:DVDA_FFMPEG_PREFIX = (Resolve-Path 'build\msvc-native\ffmpeg-arm64\install').Path
           cargo clippy --manifest-path rust/Cargo.toml --target aarch64-pc-windows-msvc `
             --locked --workspace --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build Windows ARM64 Release binaries
         if: github.event_name == 'workflow_dispatch' && inputs.build_release
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           $msvc = (python -X utf8 tools/win-build/msvc_env.py --json --arch arm64) | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           foreach ($p in $msvc.PSObject.Properties) { [Environment]::SetEnvironmentVariable($p.Name, [string]$p.Value, 'Process') }
           $env:Path = (Join-Path $env:USERPROFILE '.cargo\bin') + ';' + $env:Path
           $env:DVDA_FFMPEG_PREFIX = (Resolve-Path 'build\msvc-native\ffmpeg-arm64\install').Path
           cargo build --manifest-path rust/Cargo.toml --target aarch64-pc-windows-msvc `
             --locked --release -p dvda-desktop -p dvda-cli
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload Windows ARM64 binaries
         if: github.event_name == 'workflow_dispatch' && inputs.build_release
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: dvda-win-arm64-release
           path: |
@@ -357,18 +396,18 @@ jobs:
       contents: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
 
       - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: rustfmt, clippy
           targets: aarch64-linux-android
 
       - name: Cache Rust build artifacts (dvda-android)
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: rust/crates/dvda-android -> target
           key: android-arm64
@@ -422,7 +461,7 @@ jobs:
             --target aarch64-linux-android --release --locked
 
       - name: Setup Java 17
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
           java-version: '17'
@@ -442,7 +481,7 @@ jobs:
           cp tools/android/android-sdk.init.gradle "$HOME/.gradle/init.d/android-sdk.gradle"
 
       - name: Setup Flutter
-        uses: subosito/flutter-action@v2
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
         with:
           flutter-version: '3.50.0'
           channel: 'stable'
@@ -496,9 +535,36 @@ jobs:
             ./android/gradlew -p android --stop >/dev/null 2>&1 || true
           fi
 
-      - name: Sign & verify Android ARM64 APK
+      - name: Upload unsigned Android APK artifact
         if: github.event_name != 'pull_request'
-        working-directory: apps/android
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: dvda-android-arm64-apk-unsigned
+          path: apps/android/build/app/outputs/flutter-apk/app-release.apk
+          retention-days: 1
+          if-no-files-found: error
+
+  sign-android-ci:
+    name: Sign & verify Android ARM64 APK
+    needs: [android-arm64]
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Download unsigned Android APK
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: dvda-android-arm64-apk-unsigned
+
+      - name: Install Android build tools
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}"
+          yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "build-tools;37.0.0"
+
+      - name: Sign & verify Android ARM64 APK
         env:
           DVDA_KEYSTORE_BASE64: ${{ secrets.DVDA_KEYSTORE_BASE64 }}
           DVDA_KEYSTORE_PASSWORD: ${{ secrets.DVDA_KEYSTORE_PASSWORD }}
@@ -510,7 +576,7 @@ jobs:
           BUILD_TOOLS="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}/build-tools/37.0.0"
           APKSIGNER="$BUILD_TOOLS/apksigner"
           ZIPALIGN="$BUILD_TOOLS/zipalign"
-          APK_PATH="build/app/outputs/flutter-apk/app-release.apk"
+          APK_PATH="app-release.apk"
 
           if [[ "$ALLOW_DEBUG_SIGNING" == "1" ]]; then
             echo "Verifying debug-signed CI APK (allow_debug_signing=true)."
@@ -554,9 +620,9 @@ jobs:
           fi
 
       - name: Upload Android APK artifact
-        if: github.event_name != 'pull_request'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: dvda-android-arm64-apk
-          path: apps/android/build/app/outputs/flutter-apk/app-release.apk
+          path: app-release.apk
           retention-days: 14
+          if-no-files-found: error

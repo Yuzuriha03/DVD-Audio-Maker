@@ -34,6 +34,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 env:
   DEPS_TAG: ${{ inputs.deps_tag || 'prebuilt-deps' }}
   FFMPEG_WIN_X64_SHA256: '2c3e3773df32cba27be02bdd8316cbee606e94ad01163de4fc15c1eb25740696'
@@ -81,7 +85,7 @@ jobs:
           echo "Resolved release version: $VERSION (draft=$DRAFT)"
 
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -144,22 +148,22 @@ jobs:
       RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
 
       - name: Setup Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.12'
 
       - name: Setup Rust toolchain (x64)
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: x86_64-pc-windows-msvc
 
       - name: Cache Rust build artifacts (win-x64)
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: rust -> target
           key: win-x64
@@ -225,18 +229,24 @@ jobs:
       - name: Build dvda-toolchain (x64)
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           powershell -NoProfile -ExecutionPolicy Bypass -File tools/win-build/cargo-msvc.ps1 `
             build --manifest-path rust/Cargo.toml --target x86_64-pc-windows-msvc --release --locked -p dvda-toolchain
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Stage author runtime & package Windows x64 single EXE
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           python -X utf8 tools/win-build/build-rust-author.py `
             --arch x64 `
             --work-directory build/release-author/x64 `
             --ffmpeg-runtime build/msvc-native/ffmpeg-static/install `
             --menu-assets build/release-assets/menu `
             --font build/release-assets/fonts/DvdaNotoCJK-Regular.ttc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           rust\target\x86_64-pc-windows-msvc\release\dvda-toolchain.exe package `
             --repo . `
@@ -248,13 +258,17 @@ jobs:
             --prebuilt build/release-author/x64 `
             --source build/release-author/x64/data `
             --single-exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Validate Windows x64 single EXE
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           python -X utf8 tools/win-build/test-rust-package.py `
             build/release-output/x64 `
             --output build/package-validation-x64.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Stage flat Windows x64 release directory
         shell: pwsh
@@ -263,7 +277,7 @@ jobs:
           Copy-Item -LiteralPath "build\release-output\x64\DVD-Audio-Maker-$env:RELEASE_VERSION-win-x64.exe" -Destination dist-release\ -Force
 
       - name: Upload Windows x64 release EXE
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-windows-x64
           path: dist-release/DVD-Audio-Maker-${{ needs.prepare.outputs.version }}-win-x64.exe
@@ -279,12 +293,12 @@ jobs:
       RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
 
       - name: Setup Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.12'
 
@@ -310,12 +324,12 @@ jobs:
           }
 
       - name: Setup Rust toolchain (x64 + ARM64)
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: x86_64-pc-windows-msvc, aarch64-pc-windows-msvc
 
       - name: Cache Rust build artifacts (win-arm64)
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: rust -> target
           key: win-arm64
@@ -388,18 +402,24 @@ jobs:
       - name: Build dvda-toolchain (x64)
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           powershell -NoProfile -ExecutionPolicy Bypass -File tools/win-build/cargo-msvc.ps1 `
             build --manifest-path rust/Cargo.toml --target x86_64-pc-windows-msvc --release --locked -p dvda-toolchain
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Stage author runtime & package Windows ARM64 single EXE
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           python -X utf8 tools/win-build/build-rust-author.py `
             --arch arm64 `
             --work-directory build/release-author/arm64 `
             --ffmpeg-runtime build/msvc-native/ffmpeg-arm64/install `
             --menu-assets build/release-assets/menu `
             --font build/release-assets/fonts/DvdaNotoCJK-Regular.ttc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           rust\target\x86_64-pc-windows-msvc\release\dvda-toolchain.exe package `
             --repo . `
@@ -411,13 +431,17 @@ jobs:
             --prebuilt build/release-author/arm64 `
             --source build/release-author/arm64/data `
             --single-exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Validate Windows ARM64 single EXE
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           python -X utf8 tools/win-build/test-rust-package.py `
             build/release-output/arm64 `
             --output build/package-validation-arm64.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Stage flat Windows ARM64 release directory
         shell: pwsh
@@ -426,7 +450,7 @@ jobs:
           Copy-Item -LiteralPath "build\release-output\arm64\DVD-Audio-Maker-$env:RELEASE_VERSION-win-arm64.exe" -Destination dist-release\ -Force
 
       - name: Upload Windows ARM64 release EXE
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-windows-arm64
           path: dist-release/DVD-Audio-Maker-${{ needs.prepare.outputs.version }}-win-arm64.exe
@@ -441,17 +465,17 @@ jobs:
       contents: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
 
       - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: aarch64-linux-android
 
       - name: Cache Rust build artifacts (dvda-android)
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: rust/crates/dvda-android -> target
           key: android-arm64
@@ -499,7 +523,7 @@ jobs:
             --target aarch64-linux-android --release --locked
 
       - name: Setup Java 17
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
           java-version: '17'
@@ -519,7 +543,7 @@ jobs:
           cp tools/android/android-sdk.init.gradle "$HOME/.gradle/init.d/android-sdk.gradle"
 
       - name: Setup Flutter
-        uses: subosito/flutter-action@v2
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
         with:
           flutter-version: '3.50.0'
           channel: 'stable'
@@ -549,7 +573,7 @@ jobs:
           "$BUILD_TOOLS/zipalign" -c -P 16 4 build/app/outputs/flutter-apk/app-release.apk
 
       - name: Upload unsigned Android APK
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-android-unsigned
           path: apps/android/build/app/outputs/flutter-apk/app-release.apk
@@ -584,7 +608,7 @@ jobs:
 
       - name: Download unsigned Android APK
         if: needs.prepare.outputs.android_ci_run_id == ''
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: release-android-unsigned
 
@@ -665,7 +689,7 @@ jobs:
           fi
 
       - name: Upload Android release APK
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-android
           path: dist-release/DVD-Audio-Maker-${{ needs.prepare.outputs.version }}-android-arm64.apk
@@ -682,12 +706,12 @@ jobs:
       IS_DRAFT: ${{ needs.prepare.outputs.draft }}
     steps:
       - name: Checkout repository (for UPDATELOG.md)
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
 
       - name: Download Windows & Android release artifacts
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: dist-release
           pattern: 'release-{windows-x64,windows-arm64,android}'
@@ -749,8 +773,8 @@ jobs:
           EOF
 
           if EXISTING_DRAFT="$(gh release view "$RELEASE_VERSION" --repo "$RELEASE_REPO" --json isDraft --jq .isDraft 2>/dev/null)"; then
-            if [[ "$EXISTING_DRAFT" == "false" && "$IS_DRAFT" == "true" ]]; then
-              echo "Refusing to overwrite published release $RELEASE_VERSION with a draft run." >&2
+            if [[ "$EXISTING_DRAFT" == "false" ]]; then
+              echo "Refusing to overwrite already-published release $RELEASE_VERSION." >&2
               exit 1
             fi
             gh release upload "$RELEASE_VERSION" \
