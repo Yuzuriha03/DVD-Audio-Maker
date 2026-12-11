@@ -582,7 +582,7 @@ jobs:
   sign-android-release:
     name: Sign Android ARM64 APK
     needs: [prepare, build-android-release]
-    if: always() && needs.prepare.result == 'success' && (needs.build-android-release.result == 'success' || needs.build-android-release.result == 'skipped')
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && (needs.build-android-release.result == 'success' || needs.build-android-release.result == 'skipped') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -698,6 +698,7 @@ jobs:
   publish-release:
     name: Publish GitHub Release
     needs: [prepare, build-windows-x64, build-windows-arm64, sign-android-release]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.build-windows-x64.result == 'success' && needs.build-windows-arm64.result == 'success' && needs.sign-android-release.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
