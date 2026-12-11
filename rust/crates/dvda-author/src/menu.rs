@@ -874,17 +874,14 @@ fn font_for<'a>(text: &str, options: &'a Options) -> &'a str {
     }
     &options.font_name
 }
-fn baseline_text(
-    image: &mut dvda_image::raster::Raster,
+fn shape_label(
     text: &str,
-    position: [u16; 2],
     size: u16,
-    color: [u8; 4],
     options: &Options,
     fonts: &mut dvda_image::fonts::FontCache,
-) -> Result<(), String> {
+) -> Result<Option<dvda_image::text::TextMask>, String> {
     if text.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let runtime = options
         .binary_directory
@@ -897,9 +894,7 @@ fn baseline_text(
     let mask =
         dvda_image::text::shape_masks(&data, location.face_index, text, f32::from(size), false)
             .map_err(|e| e.to_string())?;
-    image
-        .draw_text_mask(&mask, i32::from(position[0]), i32::from(position[1]), color)
-        .map_err(|e| e.to_string())
+    Ok(Some(mask))
 }
 #[expect(
     clippy::cast_possible_truncation,
@@ -921,6 +916,7 @@ fn caption_size(label: &str, options: &Options) -> u16 {
 }
 
 #[expect(
+    clippy::too_many_arguments,
     clippy::too_many_lines,
     reason = "Keep ordered index background drawing arguments together"
 )]
@@ -936,6 +932,7 @@ fn make_index_background(
     options: &Options,
     callbacks: &mut dyn Callbacks,
     cache: &dvda_image::cache::ImageCache,
+    fonts: &mut dvda_image::fonts::FontCache,
 ) -> Result<(), String> {
     use dvda_image::{
         codec,
@@ -963,7 +960,6 @@ fn make_index_background(
     image.multiply_radial([255; 3], [128, 144, 160]);
     let thumb = scaled_y(100, height).max(50);
     let label_height = scaled_y(28, height).max(20);
-    let mut fonts = dvda_image::fonts::FontCache::default();
     for (cell, button) in page
         .buttons
         .iter()
@@ -1084,25 +1080,34 @@ fn draw_masks(
     page: &Page,
     options: &Options,
     callbacks: &mut dyn Callbacks,
+    fonts: &mut dvda_image::fonts::FontCache,
 ) -> Result<(dvda_image::raster::Raster, dvda_image::raster::Raster), String> {
     let mut base = source;
-    let mut fonts = dvda_image::fonts::FontCache::default();
     let mut label = |raster: &mut dvda_image::raster::Raster,
                      text: &str,
                      position: [u16; 2],
                      size|
      -> Result<(), String> {
         check(callbacks)?;
-        baseline_text(
-            raster,
-            text,
-            [position[0] + 2, position[1] + 2],
-            size,
-            [0, 0, 0, 255],
-            options,
-            &mut fonts,
-        )?;
-        baseline_text(raster, text, position, size, [255; 4], options, &mut fonts)
+        if let Some(mask) = shape_label(text, size, options, fonts)? {
+            raster
+                .draw_text_mask(
+                    &mask,
+                    i32::from(position[0] + 2),
+                    i32::from(position[1] + 2),
+                    [0, 0, 0, 255],
+                )
+                .map_err(|e| e.to_string())?;
+            raster
+                .draw_text_mask(
+                    &mask,
+                    i32::from(position[0]),
+                    i32::from(position[1]),
+                    [255; 4],
+                )
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
     };
     label(&mut base, &page.title, [44, 48], 25)?;
     if !page.index {
@@ -1178,11 +1183,12 @@ fn make_masks(
     options: &Options,
     callbacks: &mut dyn Callbacks,
     cache: &dvda_image::cache::ImageCache,
+    fonts: &mut dvda_image::fonts::FontCache,
 ) -> Result<(), String> {
     let [image, highlight, select] = layers;
     check(callbacks)?;
     let source = cache.decode(blank).map_err(|e| e.to_string())?;
-    let (base, highlighted) = draw_masks(source.as_ref().clone(), page, options, callbacks)?;
+    let (base, highlighted) = draw_masks(source.as_ref().clone(), page, options, callbacks, fonts)?;
     for (raster, path) in [(&base, image), (&highlighted, highlight)] {
         check(callbacks)?;
         let mut created = false;
@@ -1250,7 +1256,6 @@ fn prepare_picture_cached(
         }
         .map_err(|e| e.to_string())?;
         writer.flush().map_err(|e| e.to_string())?;
-        writer.get_ref().sync_all().map_err(|e| e.to_string())?;
         check(callbacks)
     })();
     if result.is_err() && created {
@@ -1628,6 +1633,7 @@ pub fn author(
         menu_count = pages.len();
         let mut menus = Vec::new();
         let mut page_sectors = Vec::new();
+        let mut fonts = dvda_image::fonts::FontCache::default();
         for (rank, page) in pages.iter().enumerate() {
             check(callbacks)?;
             let menu = if let Some(path) = choose(&options.top_menus, rank) {
@@ -1646,6 +1652,7 @@ pub fn author(
                             options,
                             callbacks,
                             &image_cache,
+                            &mut fonts,
                         )?;
                     } else {
                         let content_rank =
@@ -1688,6 +1695,7 @@ pub fn author(
                     options,
                     callbacks,
                     &image_cache,
+                    &mut fonts,
                 )?;
                 for (paths, target) in [
                     (&options.images, &image),
@@ -1931,6 +1939,7 @@ mod tests {
         let page = page();
         let options = Options::default();
         let cache = dvda_image::cache::ImageCache::default();
+        let mut fonts = dvda_image::fonts::FontCache::default();
         let cached = cache.decode(&blank).unwrap();
         assert_eq!(cached.rgba(), direct.rgba());
 
@@ -1942,12 +1951,13 @@ mod tests {
             &options,
             &mut Silent,
             &cache,
+            &mut fonts,
         )
         .unwrap();
 
         // The same drawing on a direct decode must equal the cached-image output.
         let (expected_image, expected_highlight) =
-            draw_masks(direct.clone(), &page, &options, &mut Silent).unwrap();
+            draw_masks(direct.clone(), &page, &options, &mut Silent, &mut fonts).unwrap();
         assert_eq!(read(&image).rgba(), expected_image.rgba());
         assert_eq!(read(&highlight).rgba(), expected_highlight.rgba());
         assert_ne!(fs::read(&image).unwrap(), fs::read(&highlight).unwrap());
@@ -1975,6 +1985,7 @@ mod tests {
         let page = page();
         let options = Options::default();
         let cache = dvda_image::cache::ImageCache::default();
+        let mut fonts = dvda_image::fonts::FontCache::default();
         let [image, highlight, select] = layers(&scratch);
 
         // Cancel once the image layer lands: its cleanup removes the partial file.
@@ -1985,6 +1996,7 @@ mod tests {
             &options,
             &mut CancelWhen(image.clone()),
             &cache,
+            &mut fonts,
         )
         .unwrap_err();
         assert_eq!(error, "Authoring cancelled");
@@ -1999,6 +2011,7 @@ mod tests {
             &options,
             &mut CancelWhen(select.clone()),
             &cache,
+            &mut fonts,
         )
         .unwrap_err();
         assert_eq!(error, "Authoring cancelled");
@@ -2020,7 +2033,8 @@ mod tests {
             File::open(blank).map_err(|e| e.to_string())?,
         ))
         .map_err(|e| e.to_string())?;
-        let (base, highlighted) = draw_masks(decoded, page, options, callbacks)?;
+        let mut fonts = dvda_image::fonts::FontCache::default();
+        let (base, highlighted) = draw_masks(decoded, page, options, callbacks, &mut fonts)?;
         for (raster, path) in [(&base, image), (&highlighted, highlight), (&base, select)] {
             check(callbacks)?;
             let mut writer =
@@ -2084,9 +2098,19 @@ mod tests {
         options: &Options,
     ) -> std::time::Duration {
         let cache = dvda_image::cache::ImageCache::default();
+        let mut fonts = dvda_image::fonts::FontCache::default();
         let start = std::time::Instant::now();
         for (page, paths) in pages.iter().zip(layers) {
-            make_masks(page, blank, mask_refs(paths), options, &mut Silent, &cache).unwrap();
+            make_masks(
+                page,
+                blank,
+                mask_refs(paths),
+                options,
+                &mut Silent,
+                &cache,
+                &mut fonts,
+            )
+            .unwrap();
         }
         start.elapsed()
     }
@@ -2137,6 +2161,7 @@ mod tests {
         )
         .unwrap();
         let warm_cache = dvda_image::cache::ImageCache::default();
+        let mut warm_fonts = dvda_image::fonts::FontCache::default();
         make_masks(
             &pages[0],
             &blank,
@@ -2144,6 +2169,7 @@ mod tests {
             &options,
             &mut Silent,
             &warm_cache,
+            &mut warm_fonts,
         )
         .unwrap();
 

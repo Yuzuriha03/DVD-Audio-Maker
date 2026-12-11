@@ -116,7 +116,7 @@ pub fn probe_with_callbacks(
     callbacks: &mut dyn Callbacks,
 ) -> Result<AudioInfo, String> {
     let mut input = BufReader::with_capacity(
-        65536,
+        256 * 1024,
         File::open(path).map_err(|e| format!("{}: {e}", path.display()))?,
     );
     let size = input.get_ref().metadata().map_err(|e| e.to_string())?.len();
@@ -269,6 +269,35 @@ fn wave(input: &mut (impl Read + Seek), size: u64) -> Result<AudioInfo, String> 
         mlp_layout: vec![],
     })
 }
+const MLP_CRC16_TABLE: [u16; 256] = {
+    let mut table = [0u16; 256];
+    let mut byte = 0u16;
+    while byte < 256 {
+        let mut crc = byte << 8;
+        let mut bit = 0;
+        while bit < 8 {
+            crc = if crc & 0x8000 != 0 {
+                crc.wrapping_shl(1) ^ 0x2d
+            } else {
+                crc.wrapping_shl(1)
+            };
+            bit += 1;
+        }
+        table[byte as usize] = crc;
+        byte += 1;
+    }
+    table
+};
+
+fn mlp_sync_crc(data: &[u8]) -> u16 {
+    let mut crc = 0u16;
+    for &byte in data {
+        let index = usize::from(crc >> 8) ^ usize::from(byte);
+        crc = crc.wrapping_shl(8) ^ MLP_CRC16_TABLE[index];
+    }
+    crc
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "Keep MLP frame/CRC validation and access-unit scheduling in input order"
@@ -283,7 +312,7 @@ fn mlp(
     let mut count = 0u64;
     let mut samples = 0u64;
     let mut format = None;
-    let mut layout = vec![];
+    let mut layout = Vec::with_capacity(usize::try_from(size / 2048 + 2).unwrap_or(0));
     let mut header_offset = 64u64;
     let mut last_rank = 0u64;
     let mut last_position = 0;
@@ -304,18 +333,8 @@ fn mlp(
             .map_err(|e| e.to_string())?;
         let major = length >= 32 && packet[4..8] == [0xf8, 0x72, 0x6f, 0xbb];
         if major {
-            let mut crc = 0u16;
-            for byte in &packet[4..28] {
-                crc ^= u16::from(*byte) << 8;
-                for _ in 0..8 {
-                    crc = if crc & 0x8000 != 0 {
-                        crc.wrapping_shl(1) ^ 0x2d
-                    } else {
-                        crc.wrapping_shl(1)
-                    };
-                }
-            }
-            crc ^= u16::from_be_bytes(packet[28..30].try_into().unwrap());
+            let crc = mlp_sync_crc(&packet[4..28])
+                ^ u16::from_be_bytes(packet[28..30].try_into().unwrap());
             if crc != u16::from_be_bytes(packet[30..32].try_into().unwrap()) {
                 return Err("MLP major-sync checksum mismatch".into());
             }
@@ -459,25 +478,31 @@ pub(crate) fn append_pcm_pair(input: &[u8], bits: u8, channels: u8, output: &mut
     } else {
         PERM24[channels as usize - 1]
     };
+    let mut packed = [0u8; 36];
+    let mut len = 0usize;
     if bits == 20 {
         let group2 = [0, 0, 1, 2, 2, 2][channels as usize - 1];
         let mut position = 0;
         for group in [group2, usize::from(channels) - group2] {
             let high = group * 4;
             let indices = &permutation[position..position + group * 6];
-            output.extend(indices[..high].iter().map(|&index| input[index]));
-            output.extend(
-                indices[high..]
-                    .as_chunks::<2>()
-                    .0
-                    .iter()
-                    .map(|pair| (input[pair[0]] & 0xf0) | (input[pair[1]] >> 4)),
-            );
+            for &index in &indices[..high] {
+                packed[len] = input[index];
+                len += 1;
+            }
+            for pair in indices[high..].as_chunks::<2>().0 {
+                packed[len] = (input[pair[0]] & 0xf0) | (input[pair[1]] >> 4);
+                len += 1;
+            }
             position += group * 6;
         }
     } else {
-        output.extend(permutation.iter().map(|&index| input[index]));
+        for &index in permutation {
+            packed[len] = input[index];
+            len += 1;
+        }
     }
+    output.extend_from_slice(&packed[..len]);
 }
 
 #[cfg(test)]
@@ -577,5 +602,30 @@ mod tests {
         bytes[36] ^= 1;
         let error = mlp(&mut Cursor::new(&bytes), bytes.len() as u64, &mut Silent).unwrap_err();
         assert_eq!(error, "MLP access-unit header parity mismatch");
+    }
+
+    #[test]
+    fn mlp_sync_crc_table_matches_bit_reference() {
+        fn bit_crc(data: &[u8]) -> u16 {
+            let mut crc = 0u16;
+            for byte in data {
+                crc ^= u16::from(*byte) << 8;
+                for _ in 0..8 {
+                    crc = if crc & 0x8000 != 0 {
+                        crc.wrapping_shl(1) ^ 0x2d
+                    } else {
+                        crc.wrapping_shl(1)
+                    };
+                }
+            }
+            crc
+        }
+
+        let pattern: Vec<u8> = (0u8..24)
+            .map(|index| index.wrapping_mul(37).wrapping_add(11))
+            .collect();
+        assert_eq!(mlp_sync_crc(&pattern), bit_crc(&pattern));
+        let single: Vec<u8> = (0..=u8::MAX).collect();
+        assert_eq!(mlp_sync_crc(&single), bit_crc(&single));
     }
 }

@@ -188,11 +188,17 @@ struct Mux {
     lps: u64,
     sector: [u8; SECTOR_SIZE],
     output: Vec<u8>,
-    input: std::fs::File,
+    input: std::io::BufReader<std::fs::File>,
 }
 
 impl Mux {
     fn new(input: std::fs::File, document: Document) -> Self {
+        let capacity = input
+            .metadata()
+            .ok()
+            .and_then(|meta| usize::try_from(meta.len()).ok())
+            .unwrap_or(0)
+            .saturating_add(64 * 1024);
         Self {
             spus: document.spus,
             index: 0,
@@ -206,8 +212,8 @@ impl Mux {
             skipped: 0,
             lps: 0,
             sector: [0; SECTOR_SIZE],
-            output: Vec::new(),
-            input,
+            output: Vec::with_capacity(capacity),
+            input: std::io::BufReader::with_capacity(256 * 1024, input),
         }
     }
 
@@ -494,11 +500,11 @@ impl Mux {
             sent += bytes_this_packet;
             bytes_this_packet += 20 + self.header_size + stuffing;
             if bytes_this_packet != SECTOR_SIZE {
+                const FILL: [u8; SECTOR_SIZE] = [0xff; SECTOR_SIZE];
                 self.write_start(MPID_PAD);
                 let padding = u16::try_from(SECTOR_SIZE - bytes_this_packet - 6).unwrap();
                 self.write(&be16(padding));
-                let fill = vec![0xff; padding as usize];
-                self.write(&fill);
+                self.write(&FILL[..padding as usize]);
             }
             let _ = seq;
         }
@@ -507,6 +513,7 @@ impl Mux {
     fn run(&mut self, rgba: &mut RgbaReader<'_>) -> Result<(), String> {
         self.next = self.get_next_sub(rgba);
         let mut pending_pack = false;
+        let mut payload = Vec::new();
         loop {
             if !pending_pack {
                 self.mux_next(false, rgba)?;
@@ -525,7 +532,7 @@ impl Mux {
                     }
                     self.write(&length);
                     let length = u16::from_be_bytes(length) as usize;
-                    let mut payload = vec![0u8; length];
+                    payload.resize(length, 0);
                     if self.input.read_exact(&mut payload).is_err() {
                         break;
                     }

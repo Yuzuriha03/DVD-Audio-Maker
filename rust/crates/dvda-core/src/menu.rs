@@ -312,7 +312,6 @@ pub fn build_assets(
         .get("AlbumPages")
         .and_then(Value::as_array)
         .ok_or("Menu plan did not contain album pages")?;
-    let mut backgrounds = Vec::with_capacity(pages.len());
     let mut covers = HashMap::<String, Option<PathBuf>>::new();
     for page in pages {
         let album = page
@@ -341,40 +340,16 @@ pub fn build_assets(
         }) as u64;
     let mut completed = 0u64;
     callbacks.progress(completed, progress_total);
-    let mut background_by_cover = HashMap::<Option<PathBuf>, PathBuf>::new();
-    for (index, page) in pages.iter().enumerate() {
-        let album = page
-            .get("Album")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let output = directory.join(format!("bg{index}.jpg"));
-        let cover = covers.get(album).and_then(Option::as_deref);
-        let key = cover.map(Path::to_path_buf);
-        if let Some(existing) = background_by_cover.get(&key) {
-            fs::copy(existing, &output).map_err(|error| error.to_string())?;
-        } else {
-            write_background_cached(
-                cover,
-                &output,
-                u8::try_from(job.menu_cover_dim.clamp(0, 100)).unwrap_or(100),
-                callbacks,
-                &images,
-            )?;
-        }
-        require_frame(&output, callbacks)?;
-        background_by_cover.insert(key, output.clone());
-        callbacks.emit(
-            1,
-            &format!(
-                "[menu-cover] background {}/{} {album}",
-                index + 1,
-                pages.len()
-            ),
-        );
-        backgrounds.push(output);
-        completed += 1;
-        callbacks.progress(completed, progress_total);
-    }
+    let backgrounds = prepare_backgrounds(
+        pages,
+        &covers,
+        &directory,
+        u8::try_from(job.menu_cover_dim.clamp(0, 100)).unwrap_or(100),
+        &images,
+        callbacks,
+        &mut completed,
+        progress_total,
+    )?;
 
     let index_pages = plan.get("IndexPages").and_then(Value::as_i64).unwrap_or(0);
     let index_covers = if index_pages > 0 {
@@ -411,67 +386,20 @@ pub fn build_assets(
         None
     };
 
-    let mut still_pictures = Vec::new();
-    if job.menu_still_pictures {
-        let still_total = covers.values().filter(|cover| cover.is_some()).count();
-        let mut still_by_album = HashMap::<String, String>::new();
-        for (index, page) in pages.iter().enumerate() {
-            let album = page
-                .get("Album")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            if still_by_album.contains_key(album) {
-                continue;
-            }
-            let Some(cover) = covers.get(album).and_then(Option::as_deref) else {
-                still_by_album.insert(album.to_owned(), String::new());
-                completed += 1;
-                callbacks.progress(completed, progress_total);
-                continue;
-            };
-            let output = directory.join(format!("still{index}.jpg"));
-            let generated = (|| -> Result<(), String> {
-                write_still_cached(cover, &output, callbacks, &images)?;
-                require_frame(&output, callbacks)
-            })();
-            if let Err(reason) = generated {
-                if callbacks.cancelled() {
-                    return Err("Build cancelled".into());
-                }
-                diagnostics.push(json!({"Severity":1,"Code":"MENU_STILL_FAILED","Message":format!("生成专辑 {album} 的播放静图失败: {reason}")}));
-                let _ = fs::remove_file(&output);
-                still_by_album.insert(album.to_owned(), String::new());
-                completed += 1;
-                callbacks.progress(completed, progress_total);
-                continue;
-            }
-            still_by_album.insert(album.to_owned(), output.to_string_lossy().into_owned());
-            let still_completed = still_by_album
-                .values()
-                .filter(|path| !path.is_empty())
-                .count();
-            callbacks.emit(
-                1,
-                &format!("[menu-cover] still {still_completed}/{still_total} {album}"),
-            );
-            completed += 1;
-            callbacks.progress(completed, progress_total);
-        }
-        for page in pages {
-            let album = page
-                .get("Album")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let count = page
-                .get("Tracks")
-                .and_then(Value::as_array)
-                .map_or(0, Vec::len);
-            still_pictures.extend(std::iter::repeat_n(
-                still_by_album.get(album).cloned().unwrap_or_default(),
-                count,
-            ));
-        }
-    }
+    let still_pictures = if job.menu_still_pictures {
+        prepare_stills(
+            pages,
+            &covers,
+            &directory,
+            &images,
+            callbacks,
+            diagnostics,
+            &mut completed,
+            progress_total,
+        )?
+    } else {
+        Vec::new()
+    };
 
     let mut arguments = vec![
         "--topmenu".into(),
@@ -651,7 +579,6 @@ fn write_background_cached(
         created = true;
         dvda_image::codec::write_jpeg(&image, &mut file, 88, [0; 3])?;
         file.flush()?;
-        file.get_ref().sync_all()?;
         if callbacks.cancelled() {
             return Err(cancelled());
         }
@@ -704,7 +631,6 @@ fn write_still_cached(
         created = true;
         dvda_image::codec::write_jpeg(&image, &mut file, 92, [0; 3])?;
         file.flush()?;
-        file.get_ref().sync_all()?;
         if callbacks.cancelled() {
             return Err(cancelled());
         }
@@ -729,7 +655,6 @@ fn write_blank(path: &Path, callbacks: &mut dyn Callbacks) -> Result<(), String>
         let mut output = std::io::BufWriter::new(file);
         dvda_image::codec::write_png(&image, &mut output)?;
         output.flush()?;
-        output.get_ref().sync_all()?;
         if callbacks.cancelled() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::Interrupted,
@@ -749,18 +674,316 @@ fn require_frame(path: &Path, callbacks: &mut dyn Callbacks) -> Result<(), Strin
         return Err("Build cancelled".into());
     }
     let file = fs::File::open(path).map_err(|error| error.to_string())?;
-    let image = dvda_image::codec::decode(std::io::BufReader::new(file))
+    let (dimensions, _) = dvda_image::codec::metadata(std::io::BufReader::new(file))
         .map_err(|error| format!("Could not decode menu image {}: {error}", path.display()))?;
     if callbacks.cancelled() {
         return Err("Build cancelled".into());
     }
-    if image.dimensions().width() != 720 || image.dimensions().height() != 576 {
+    if dimensions.width() != 720 || dimensions.height() != 576 {
         return Err(format!(
             "Menu image has invalid dimensions: {}",
             path.display()
         ));
     }
     Ok(())
+}
+
+struct AbortableCallbacks<'a> {
+    inner: &'a mut dyn Callbacks,
+    abort: &'a std::sync::atomic::AtomicBool,
+}
+
+impl Callbacks for AbortableCallbacks<'_> {
+    fn emit(&mut self, stream: i32, text: &str) {
+        self.inner.emit(stream, text);
+    }
+
+    fn cancelled(&mut self) -> bool {
+        self.abort.load(std::sync::atomic::Ordering::Acquire) || self.inner.cancelled()
+    }
+}
+
+struct BackgroundTask {
+    key: Option<PathBuf>,
+    output: PathBuf,
+}
+
+enum BackgroundOutcome {
+    Ready,
+    Failed(String),
+    Cancelled,
+}
+
+fn page_album(page: &Value) -> &str {
+    page.get("Album")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+}
+
+fn run_unique_backgrounds(
+    tasks: &[BackgroundTask],
+    dim: u8,
+    images: &DecodedImages,
+    callbacks: &mut dyn Callbacks,
+) -> Result<(), String> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let abort = AtomicBool::new(false);
+    let workers = crate::options::worker_count(tasks.len()).min(4);
+    let outcomes = crate::parallel::map_with_workers(
+        tasks,
+        workers,
+        callbacks,
+        "Build cancelled",
+        |_, task, worker_callbacks| -> BackgroundOutcome {
+            if abort.load(Ordering::Acquire) || worker_callbacks.cancelled() {
+                return BackgroundOutcome::Cancelled;
+            }
+            let mut guarded = AbortableCallbacks {
+                inner: worker_callbacks,
+                abort: &abort,
+            };
+            match write_background_cached(
+                task.key.as_deref(),
+                &task.output,
+                dim,
+                &mut guarded,
+                images,
+            )
+            .and_then(|()| require_frame(&task.output, &mut guarded))
+            {
+                Ok(()) => BackgroundOutcome::Ready,
+                Err(_) if worker_callbacks.cancelled() || abort.load(Ordering::Acquire) => {
+                    BackgroundOutcome::Cancelled
+                }
+                Err(error) => {
+                    abort.store(true, Ordering::Release);
+                    BackgroundOutcome::Failed(error)
+                }
+            }
+        },
+        |_, _, _| {},
+    )?;
+    for outcome in &outcomes {
+        if let BackgroundOutcome::Failed(error) = outcome {
+            return Err(error.clone());
+        }
+    }
+    if outcomes
+        .iter()
+        .any(|outcome| matches!(outcome, BackgroundOutcome::Cancelled))
+    {
+        return Err("Build cancelled".into());
+    }
+    Ok(())
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Keep background preparation parameters explicit"
+)]
+fn prepare_backgrounds(
+    pages: &[Value],
+    covers: &HashMap<String, Option<PathBuf>>,
+    directory: &Path,
+    dim: u8,
+    images: &DecodedImages,
+    callbacks: &mut dyn Callbacks,
+    completed: &mut u64,
+    progress_total: u64,
+) -> Result<Vec<PathBuf>, String> {
+    if callbacks.cancelled() {
+        return Err("Build cancelled".into());
+    }
+    let mut unique_index = HashMap::<Option<PathBuf>, usize>::new();
+    let mut unique_tasks = Vec::<BackgroundTask>::new();
+    let mut page_entries = Vec::with_capacity(pages.len());
+    for (index, page) in pages.iter().enumerate() {
+        let album = page_album(page);
+        let output = directory.join(format!("bg{index}.jpg"));
+        let key = covers
+            .get(album)
+            .and_then(Option::as_deref)
+            .map(Path::to_path_buf);
+        let slot = *unique_index.entry(key.clone()).or_insert_with(|| {
+            unique_tasks.push(BackgroundTask {
+                key,
+                output: output.clone(),
+            });
+            unique_tasks.len() - 1
+        });
+        page_entries.push((album, output, slot));
+    }
+
+    run_unique_backgrounds(&unique_tasks, dim, images, callbacks)?;
+
+    let mut copied_first = vec![false; unique_tasks.len()];
+    let mut backgrounds = Vec::with_capacity(page_entries.len());
+    for (index, (album, output, slot)) in page_entries.into_iter().enumerate() {
+        if callbacks.cancelled() {
+            return Err("Build cancelled".into());
+        }
+        if copied_first[slot] {
+            fs::copy(&unique_tasks[slot].output, &output).map_err(|error| error.to_string())?;
+            require_frame(&output, callbacks)?;
+        } else {
+            copied_first[slot] = true;
+        }
+        callbacks.emit(
+            1,
+            &format!(
+                "[menu-cover] background {}/{} {album}",
+                index + 1,
+                pages.len()
+            ),
+        );
+        backgrounds.push(output);
+        *completed += 1;
+        callbacks.progress(*completed, progress_total);
+    }
+    Ok(backgrounds)
+}
+
+struct StillTask {
+    cover: PathBuf,
+    output: PathBuf,
+}
+
+enum StillEntry<'a> {
+    Missing(&'a str),
+    Cover { album: &'a str, slot: usize },
+}
+
+enum StillOutcome {
+    Ready(String),
+    Failed(String),
+    Cancelled,
+}
+
+fn run_unique_stills(
+    tasks: &[StillTask],
+    images: &DecodedImages,
+    callbacks: &mut dyn Callbacks,
+) -> Result<Vec<StillOutcome>, String> {
+    let workers = crate::options::worker_count(tasks.len()).min(4);
+    let outcomes = crate::parallel::map_with_workers(
+        tasks,
+        workers,
+        callbacks,
+        "Build cancelled",
+        |_, task, worker_callbacks| -> StillOutcome {
+            match write_still_cached(&task.cover, &task.output, worker_callbacks, images)
+                .and_then(|()| require_frame(&task.output, worker_callbacks))
+            {
+                Ok(()) => StillOutcome::Ready(task.output.to_string_lossy().into_owned()),
+                Err(reason) => {
+                    let _ = fs::remove_file(&task.output);
+                    if worker_callbacks.cancelled() {
+                        StillOutcome::Cancelled
+                    } else {
+                        StillOutcome::Failed(reason)
+                    }
+                }
+            }
+        },
+        |_, _, _| {},
+    )?;
+    if callbacks.cancelled()
+        || outcomes
+            .iter()
+            .any(|outcome| matches!(outcome, StillOutcome::Cancelled))
+    {
+        return Err("Build cancelled".into());
+    }
+    Ok(outcomes)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Keep still-picture preparation parameters explicit"
+)]
+fn prepare_stills(
+    pages: &[Value],
+    covers: &HashMap<String, Option<PathBuf>>,
+    directory: &Path,
+    images: &DecodedImages,
+    callbacks: &mut dyn Callbacks,
+    diagnostics: &mut Vec<Value>,
+    completed: &mut u64,
+    progress_total: u64,
+) -> Result<Vec<String>, String> {
+    use std::collections::HashSet;
+
+    if callbacks.cancelled() {
+        return Err("Build cancelled".into());
+    }
+    let still_total = covers.values().filter(|cover| cover.is_some()).count();
+    let mut seen = HashSet::<&str>::new();
+    let mut album_order = Vec::new();
+    let mut tasks = Vec::<StillTask>::new();
+    for (index, page) in pages.iter().enumerate() {
+        let album = page_album(page);
+        if !seen.insert(album) {
+            continue;
+        }
+        if let Some(cover) = covers.get(album).and_then(Option::as_deref) {
+            tasks.push(StillTask {
+                cover: cover.to_path_buf(),
+                output: directory.join(format!("still{index}.jpg")),
+            });
+            album_order.push(StillEntry::Cover {
+                album,
+                slot: tasks.len() - 1,
+            });
+        } else {
+            album_order.push(StillEntry::Missing(album));
+        }
+    }
+
+    let outcomes = run_unique_stills(&tasks, images, callbacks)?;
+
+    let mut still_by_album = HashMap::<String, String>::with_capacity(album_order.len());
+    let mut still_completed = 0usize;
+    for entry in album_order {
+        match entry {
+            StillEntry::Missing(album) => {
+                still_by_album.insert(album.to_owned(), String::new());
+            }
+            StillEntry::Cover { album, slot } => match &outcomes[slot] {
+                StillOutcome::Ready(output) => {
+                    still_by_album.insert(album.to_owned(), output.clone());
+                    still_completed += 1;
+                    callbacks.emit(
+                        1,
+                        &format!("[menu-cover] still {still_completed}/{still_total} {album}"),
+                    );
+                }
+                StillOutcome::Failed(reason) => {
+                    diagnostics.push(json!({"Severity":1,"Code":"MENU_STILL_FAILED","Message":format!("生成专辑 {album} 的播放静图失败: {reason}")}));
+                    still_by_album.insert(album.to_owned(), String::new());
+                }
+                StillOutcome::Cancelled => return Err("Build cancelled".into()),
+            },
+        }
+        *completed += 1;
+        callbacks.progress(*completed, progress_total);
+    }
+
+    let mut still_pictures = Vec::new();
+    for page in pages {
+        let count = page
+            .get("Tracks")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        still_pictures.extend(std::iter::repeat_n(
+            still_by_album
+                .get(page_album(page))
+                .cloned()
+                .unwrap_or_default(),
+            count,
+        ));
+    }
+    Ok(still_pictures)
 }
 
 fn page_cover(

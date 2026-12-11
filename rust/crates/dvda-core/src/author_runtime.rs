@@ -100,37 +100,29 @@ impl dvda_author::menu::Backend for Backend {
         }
         let result = (|| -> std::io::Result<()> {
             use std::io::Write;
-            let image =
-                dvda_image::codec::decode(std::io::BufReader::new(std::fs::File::open(input)?))?;
+            let image = dvda_image::codec::decode(std::io::BufReader::with_capacity(
+                256 * 1024,
+                std::fs::File::open(input)?,
+            ))?;
             let size = image.dimensions();
-            // The old RGB export ignores alpha rather than flattening it.
-            let rgb: Vec<u8> = image
-                .rgba()
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .flat_map(|pixel| pixel[..3].iter().copied())
-                .collect();
             if callbacks.cancelled() {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::Interrupted,
                     "Author cancelled",
                 ));
             }
-            let mut bytes = Vec::new();
-            dvda_image::y4m::write_rgb(
-                &mut bytes,
-                &rgb,
-                size.width() as usize,
-                size.height() as usize,
-                if norm == "ntsc" { "30" } else { "25" },
-                aspect,
-            )?;
-            let mut file = std::fs::File::create(output)?;
+            let file = std::fs::File::create(output)?;
+            let mut writer = std::io::BufWriter::with_capacity(256 * 1024, file);
             let written = (|| -> std::io::Result<()> {
-                file.write_all(&bytes)?;
-                file.flush()?;
-                file.sync_all()?;
+                dvda_image::y4m::write_rgba(
+                    &mut writer,
+                    image.rgba(),
+                    size.width() as usize,
+                    size.height() as usize,
+                    if norm == "ntsc" { "30" } else { "25" },
+                    aspect,
+                )?;
+                writer.flush()?;
                 if callbacks.cancelled() {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::Interrupted,
@@ -139,7 +131,7 @@ impl dvda_author::menu::Backend for Backend {
                 }
                 Ok(())
             })();
-            drop(file);
+            drop(writer);
             if written.is_err() {
                 let _ = std::fs::remove_file(output);
             }

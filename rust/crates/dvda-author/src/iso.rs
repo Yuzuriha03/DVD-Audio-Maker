@@ -47,13 +47,27 @@ fn both32(data: &mut [u8], at: usize, value: u32) {
     le32(data, at, value);
     data[at + 4..at + 8].copy_from_slice(&value.to_be_bytes());
 }
+const CRC16_TABLE: [u16; 256] = {
+    let mut table = [0u16; 256];
+    let mut byte = 0u16;
+    while byte < 256 {
+        let mut crc = byte << 8;
+        let mut bit = 0;
+        while bit < 8 {
+            crc = (crc << 1) ^ if crc & 0x8000 != 0 { 0x1021 } else { 0 };
+            bit += 1;
+        }
+        table[byte as usize] = crc;
+        byte += 1;
+    }
+    table
+};
+
 fn crc16(data: &[u8]) -> u16 {
     let mut crc = 0u16;
-    for byte in data {
-        crc ^= u16::from(*byte) << 8;
-        for _ in 0..8 {
-            crc = (crc << 1) ^ if crc & 0x8000 != 0 { 0x1021 } else { 0 };
-        }
+    for &byte in data {
+        let index = usize::from(crc >> 8) ^ usize::from(byte);
+        crc = (crc << 8) ^ CRC16_TABLE[index];
     }
     crc
 }
@@ -125,11 +139,11 @@ fn padded(data: &mut [u8], at: usize, size: usize, value: &[u8]) {
     data[at..at + length].copy_from_slice(&value[..length]);
 }
 fn zeroes(output: &mut impl Write, mut count: u64) -> io::Result<()> {
-    let zero = [0; SECTOR as usize];
+    static ZEROES: [u8; 64 * 1024] = [0; 64 * 1024];
     while count > 0 {
         let length =
-            usize::try_from(count.min(u64::from(SECTOR))).expect("at most one 2048-byte sector");
-        output.write_all(&zero[..length])?;
+            usize::try_from(count.min(ZEROES.len() as u64)).expect("at most ZEROES buffer");
+        output.write_all(&ZEROES[..length])?;
         count -= length as u64;
     }
     Ok(())

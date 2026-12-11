@@ -37,17 +37,30 @@ fn little_u32(data: &[u8]) -> u32 {
     u32::from_le_bytes(data[..4].try_into().unwrap())
 }
 
-fn udf_crc16(data: &[u8]) -> u16 {
-    data.iter().fold(0u16, |mut crc, byte| {
-        crc ^= u16::from(*byte) << 8;
-        for _ in 0..8 {
+const UDF_CRC16_TABLE: [u16; 256] = {
+    let mut table = [0u16; 256];
+    let mut byte = 0u16;
+    while byte < 256 {
+        let mut crc = byte << 8;
+        let mut bit = 0;
+        while bit < 8 {
             crc = if crc & 0x8000 != 0 {
                 (crc << 1) ^ 0x1021
             } else {
                 crc << 1
             };
+            bit += 1;
         }
-        crc
+        table[byte as usize] = crc;
+        byte += 1;
+    }
+    table
+};
+
+fn udf_crc16(data: &[u8]) -> u16 {
+    data.iter().fold(0u16, |crc, &byte| {
+        let index = usize::from(crc >> 8) ^ usize::from(byte);
+        (crc << 8) ^ UDF_CRC16_TABLE[index]
     })
 }
 

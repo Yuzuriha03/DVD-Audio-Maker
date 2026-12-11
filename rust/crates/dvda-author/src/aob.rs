@@ -100,6 +100,8 @@ struct AudioReader {
     remaining: u64,
     packed: Vec<u8>,
     position: usize,
+    raw: Vec<u8>,
+    canonical: Vec<u8>,
     carry: Vec<u8>,
     carry_next: bool,
     finished: bool,
@@ -112,7 +114,7 @@ impl AudioReader {
         carry_next: bool,
     ) -> Result<Self, String> {
         let mut file =
-            BufReader::with_capacity(65536, File::open(path).map_err(|e| e.to_string())?);
+            BufReader::with_capacity(256 * 1024, File::open(path).map_err(|e| e.to_string())?);
         file.seek(SeekFrom::Start(info.data_offset))
             .map_err(|e| e.to_string())?;
         Ok(Self {
@@ -121,6 +123,8 @@ impl AudioReader {
             remaining: info.data_bytes,
             packed: vec![],
             position: 0,
+            raw: vec![],
+            canonical: vec![],
             carry,
             carry_next,
             finished: false,
@@ -133,8 +137,8 @@ impl AudioReader {
             return Ok(());
         }
         if self.info.mlp {
-            let length =
-                usize::try_from(self.remaining.min(65536)).expect("read chunk at most 65536 bytes");
+            let length = usize::try_from(self.remaining.min(256 * 1024))
+                .expect("read chunk at most 256 KiB");
             self.packed.resize(length, 0);
             self.file
                 .read_exact(&mut self.packed)
@@ -146,27 +150,37 @@ impl AudioReader {
         let container = usize::from(self.info.container_bits) / 8;
         let native = if self.info.bits == 16 { 2 } else { 3 };
         let align = usize::from(self.info.channels) * container;
-        let request = (65536 / align * align)
+        let request = (256 * 1024 / align * align)
             .min(usize::try_from(self.remaining).expect("Windows x64 input size fits usize"));
-        let mut raw = vec![0; request];
+        self.raw.resize(request, 0);
         self.file
-            .read_exact(&mut raw)
+            .read_exact(&mut self.raw)
             .map_err(|e| format!("Truncated PCM input: {e}"))?;
         self.remaining -= request as u64;
-        let mut canonical = std::mem::take(&mut self.carry);
-        canonical.reserve(request);
-        for word in raw.chunks_exact(container) {
-            canonical.extend_from_slice(&word[container - native..]);
+        self.canonical.clear();
+        let expected = self.carry.len() + request / container * native;
+        self.canonical.reserve(expected);
+        self.canonical.extend_from_slice(&self.carry);
+        self.carry.clear();
+        if container == native {
+            self.canonical.extend_from_slice(&self.raw);
+        } else {
+            let tail = container - native;
+            for word in self.raw.chunks_exact(container) {
+                self.canonical.extend_from_slice(&word[tail..]);
+            }
         }
         let pair = 2 * usize::from(self.info.channels) * native;
         if self.remaining == 0 {
             self.finished = true;
-            if !self.carry_next && !canonical.len().is_multiple_of(pair) {
-                canonical.resize(canonical.len().next_multiple_of(pair), 0);
+            if !self.carry_next && !self.canonical.len().is_multiple_of(pair) {
+                self.canonical
+                    .resize(self.canonical.len().next_multiple_of(pair), 0);
             }
         }
-        let full = canonical.len() / pair * pair;
-        for samples in canonical[..full].chunks_exact(pair) {
+        let full = self.canonical.len() / pair * pair;
+        self.packed.reserve(full);
+        for samples in self.canonical[..full].chunks_exact(pair) {
             audio::append_pcm_pair(
                 samples,
                 self.info.bits,
@@ -174,11 +188,12 @@ impl AudioReader {
                 &mut self.packed,
             );
         }
-        self.carry.extend_from_slice(&canonical[full..]);
+        self.carry.extend_from_slice(&self.canonical[full..]);
         Ok(())
     }
-    fn read(&mut self, length: usize) -> Result<Vec<u8>, String> {
-        let mut result = Vec::with_capacity(length);
+    fn read(&mut self, length: usize, result: &mut Vec<u8>) -> Result<(), String> {
+        result.clear();
+        result.reserve(length);
         while result.len() < length {
             if self.position == self.packed.len() {
                 self.refill()?;
@@ -190,7 +205,7 @@ impl AudioReader {
             result.extend_from_slice(&self.packed[self.position..self.position + take]);
             self.position += take;
         }
-        Ok(result)
+        Ok(())
     }
 }
 
@@ -210,7 +225,8 @@ impl AobWriter {
         }
         std::fs::create_dir_all(directory).map_err(|e| e.to_string())?;
         let path = directory.join(format!("ATS_{group:02}_1.AOB"));
-        let file = BufWriter::with_capacity(65536, File::create(&path).map_err(|e| e.to_string())?);
+        let file =
+            BufWriter::with_capacity(256 * 1024, File::create(&path).map_err(|e| e.to_string())?);
         Ok(Self {
             directory: directory.into(),
             group,
@@ -238,8 +254,10 @@ impl AobWriter {
                 self.group,
                 self.paths.len() + 1
             ));
-            self.file =
-                BufWriter::with_capacity(65536, File::create(&path).map_err(|e| e.to_string())?);
+            self.file = BufWriter::with_capacity(
+                256 * 1024,
+                File::create(&path).map_err(|e| e.to_string())?,
+            );
             self.paths.push(path);
             self.file_sectors = 0;
         }
@@ -342,7 +360,8 @@ fn packet(
     payload: &[u8],
     shift: u32,
     downmix: u8,
-) -> Result<(Vec<u8>, u32), String> {
+    result: &mut Vec<u8>,
+) -> Result<u32, String> {
     let first = index == 0;
     let last = !first && payload.len() < p.payload;
     let header = if first {
@@ -353,7 +372,8 @@ fn packet(
         p.mid_header
     };
     let (pts, dts, scr) = clock(info, p, index, shift)?;
-    let mut result = Vec::with_capacity(2048);
+    result.clear();
+    result.reserve(2048);
     result.extend_from_slice(&timestamps::pack_header(scr));
     if first {
         result.extend_from_slice(&[
@@ -465,8 +485,8 @@ fn packet(
     if result.len() > 2048 {
         return Err("Audio PES payload exceeds one sector".into());
     }
-    padding(&mut result);
-    Ok((result, pts))
+    padding(result);
+    Ok(pts)
 }
 
 /// Author one AOB group with streaming packetization.
@@ -527,6 +547,8 @@ pub fn author_group_with_split(
     let mut carry = vec![];
     let total: u64 = infos.iter().map(|info| info.data_bytes).sum();
     let mut completed = 0u64;
+    let mut payload = Vec::with_capacity(2048);
+    let mut packet_buf = Vec::with_capacity(2048);
     for (index, (track, info)) in inputs.iter().zip(&infos).enumerate() {
         let new_title = index == 0 || track.new_title || !info.same_format(&infos[index - 1]);
         if new_title {
@@ -557,7 +579,7 @@ pub fn author_group_with_split(
             } else {
                 parameters.payload
             };
-            let payload = reader.read(capacity)?;
+            reader.read(capacity, &mut payload)?;
             if payload.is_empty() && pack_index != 0 && index + 1 == inputs.len() {
                 break;
             }
@@ -565,16 +587,17 @@ pub fn author_group_with_split(
                 return Err("Empty MLP stream".into());
             }
             let short = payload.len() < capacity;
-            let (bytes, pts) = packet(
+            let pts = packet(
                 info,
                 parameters,
                 pack_index,
                 &payload,
                 shift,
                 track.downmix_rank,
+                &mut packet_buf,
             )?;
             first_pts.get_or_insert(pts);
-            writer.packet(&bytes)?;
+            writer.packet(&packet_buf)?;
             pack_index += 1;
             if pack_index.is_multiple_of(128) || short {
                 callbacks.progress(completed + info.data_bytes - reader.remaining, total);
