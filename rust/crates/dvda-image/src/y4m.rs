@@ -1,19 +1,14 @@
 //! Single-frame DVD menu Y4M serialization, preserving the bridge's integer rounding.
 use std::io::{self, Write};
 
-/// Write one progressive 4:2:0 frame. Validation completes before any output is written.
-/// The caller owns flushing, syncing and removal of failed filesystem outputs.
-///
-/// # Errors
-/// Rejects invalid dimensions, rates, aspect ratios, and buffer sizes, and propagates output failures.
-pub fn write_rgb(
-    output: &mut impl Write,
-    rgb: &[u8],
+fn validate_header(
     width: usize,
     height: usize,
     rate: &str,
     aspect: &str,
-) -> io::Result<()> {
+    channels: usize,
+    len: usize,
+) -> io::Result<(usize, &'static str)> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "invalid Y4M frame parameters");
     if width == 0
         || height == 0
@@ -27,40 +22,108 @@ pub fn write_rgb(
         return Err(invalid());
     }
     let n = width.checked_mul(height).ok_or_else(invalid)?;
-    if n.checked_mul(3).ok_or_else(invalid)? != rgb.len() {
+    if n.checked_mul(channels).ok_or_else(invalid)? != len {
         return Err(invalid());
     }
+    let fraction = if rate == "30" { "30000:1001" } else { "25:1" };
+    Ok((n, fraction))
+}
+
+/// Write one progressive 4:2:0 frame. Validation completes before any output is written.
+/// The caller owns flushing, syncing and removal of failed filesystem outputs.
+///
+/// # Errors
+/// Rejects invalid dimensions, rates, aspect ratios, and buffer sizes, and propagates output failures.
+pub fn write_rgb(
+    output: &mut impl Write,
+    rgb: &[u8],
+    width: usize,
+    height: usize,
+    rate: &str,
+    aspect: &str,
+) -> io::Result<()> {
+    let (n, fraction) = validate_header(width, height, rate, aspect, 3, rgb.len())?;
     let mut yy = vec![0; n];
     let mut uu = vec![0; n / 4];
     let mut vv = vec![0; n / 4];
-    for row in 0..height {
-        for col in 0..width {
-            let p = &rgb[(row * width + col) * 3..];
-            yy[row * width + col] = y(p[0], p[1], p[2]);
+    for (dst, &[r, g, b]) in yy.iter_mut().zip(rgb.as_chunks::<3>().0) {
+        *dst = y(r, g, b);
+    }
+    let row_bytes = width * 3;
+    let half_w = width / 2;
+    for (row_idx, pair) in rgb.chunks_exact(row_bytes * 2).enumerate() {
+        let (row0, row1) = pair.split_at(row_bytes);
+        let dst_start = row_idx * half_w;
+        let uu_row = &mut uu[dst_start..dst_start + half_w];
+        let vv_row = &mut vv[dst_start..dst_start + half_w];
+        for ((&[r0, g0, b0, r1, g1, b1], &[r2, g2, b2, r3, g3, b3]), (du, dv)) in row0
+            .as_chunks::<6>()
+            .0
+            .iter()
+            .zip(row1.as_chunks::<6>().0)
+            .zip(uu_row.iter_mut().zip(vv_row))
+        {
+            let r = ((u32::from(r0) + u32::from(r1) + u32::from(r2) + u32::from(r3) + 2) / 4)
+                .to_le_bytes()[0];
+            let g = ((u32::from(g0) + u32::from(g1) + u32::from(g2) + u32::from(g3) + 2) / 4)
+                .to_le_bytes()[0];
+            let b = ((u32::from(b0) + u32::from(b1) + u32::from(b2) + u32::from(b3) + 2) / 4)
+                .to_le_bytes()[0];
+            *du = u(r, g, b);
+            *dv = v(r, g, b);
         }
     }
-    for row in (0..height).step_by(2) {
-        for col in (0..width).step_by(2) {
-            let mut sum = [0u32; 3];
-            for dy in 0..2 {
-                for dx in 0..2 {
-                    let p = &rgb[((row + dy) * width + col + dx) * 3..];
-                    for k in 0..3 {
-                        sum[k] += u32::from(p[k]);
-                    }
-                }
-            }
-            // Each sum contains four bytes, so the rounded average is at most 255.
-            let [r, g, b] = sum.map(|channel| u8::try_from((channel + 2) / 4).unwrap_or(u8::MAX));
-            let at = (row / 2) * (width / 2) + col / 2;
-            uu[at] = u(r, g, b);
-            vv[at] = v(r, g, b);
+    let header = format!("YUV4MPEG2 W{width} H{height} F{fraction} Ip A{aspect} C420jpeg\nFRAME\n");
+    output.write_all(header.as_bytes())?;
+    output.write_all(&yy)?;
+    output.write_all(&uu)?;
+    output.write_all(&vv)
+}
+
+/// Write one progressive 4:2:0 frame directly from RGBA pixels, ignoring alpha without copying to RGB.
+///
+/// # Errors
+/// Rejects invalid dimensions, rates, aspect ratios, and buffer sizes, and propagates output failures.
+pub fn write_rgba(
+    output: &mut impl Write,
+    rgba: &[u8],
+    width: usize,
+    height: usize,
+    rate: &str,
+    aspect: &str,
+) -> io::Result<()> {
+    let (n, fraction) = validate_header(width, height, rate, aspect, 4, rgba.len())?;
+    let mut yy = vec![0; n];
+    let mut uu = vec![0; n / 4];
+    let mut vv = vec![0; n / 4];
+    for (dst, &[r, g, b, _]) in yy.iter_mut().zip(rgba.as_chunks::<4>().0) {
+        *dst = y(r, g, b);
+    }
+    let row_bytes = width * 4;
+    let half_w = width / 2;
+    for (row_idx, pair) in rgba.chunks_exact(row_bytes * 2).enumerate() {
+        let (row0, row1) = pair.split_at(row_bytes);
+        let dst_start = row_idx * half_w;
+        let uu_row = &mut uu[dst_start..dst_start + half_w];
+        let vv_row = &mut vv[dst_start..dst_start + half_w];
+        for ((&[r0, g0, b0, _, r1, g1, b1, _], &[r2, g2, b2, _, r3, g3, b3, _]), (du, dv)) in row0
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .zip(row1.as_chunks::<8>().0)
+            .zip(uu_row.iter_mut().zip(vv_row))
+        {
+            let r = ((u32::from(r0) + u32::from(r1) + u32::from(r2) + u32::from(r3) + 2) / 4)
+                .to_le_bytes()[0];
+            let g = ((u32::from(g0) + u32::from(g1) + u32::from(g2) + u32::from(g3) + 2) / 4)
+                .to_le_bytes()[0];
+            let b = ((u32::from(b0) + u32::from(b1) + u32::from(b2) + u32::from(b3) + 2) / 4)
+                .to_le_bytes()[0];
+            *du = u(r, g, b);
+            *dv = v(r, g, b);
         }
     }
-    let header = format!(
-        "YUV4MPEG2 W{width} H{height} F{} Ip A{aspect} C420jpeg\nFRAME\n",
-        if rate == "30" { "30000:1001" } else { "25:1" }
-    );
+    let header = format!("YUV4MPEG2 W{width} H{height} F{fraction} Ip A{aspect} C420jpeg\nFRAME\n");
     output.write_all(header.as_bytes())?;
     output.write_all(&yy)?;
     output.write_all(&uu)?;
@@ -105,6 +168,34 @@ mod tests {
         let mut output = Vec::new();
         write_rgb(&mut output, &rgb, 2, 2, "25", "4:3").unwrap();
         assert!(output.ends_with(&[82, 144, 41, 235, 128, 128]));
+    }
+
+    #[test]
+    fn write_rgba_matches_write_rgb_and_rejects_invalid() {
+        let rgb = [
+            255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255, 10, 20, 30, 40, 50, 60, 70, 80, 90,
+            100, 110, 120,
+        ];
+        let rgba: Vec<u8> = rgb
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .enumerate()
+            .flat_map(|(i, &[r, g, b])| [r, g, b, u8::try_from(i * 17 % 256).unwrap()])
+            .collect();
+        let mut out_rgb = Vec::new();
+        let mut out_rgba = Vec::new();
+        write_rgb(&mut out_rgb, &rgb, 4, 2, "30", "16:9").unwrap();
+        write_rgba(&mut out_rgba, &rgba, 4, 2, "30", "16:9").unwrap();
+        assert_eq!(out_rgba, out_rgb);
+        let mut bad = Vec::new();
+        assert_eq!(
+            write_rgba(&mut bad, &[0; 15], 2, 2, "25", "4:3")
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(bad, Vec::<u8>::new());
     }
 
     #[test]

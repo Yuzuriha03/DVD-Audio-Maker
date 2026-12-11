@@ -118,10 +118,15 @@ impl Raster {
     /// Zero-contrast brightness reduction in encoded sRGB; alpha is unchanged.
     pub fn dim(&mut self, percent: u8) {
         let offset = f32::from(percent.min(100)) * 255.0 / 100.0;
-        for pixel in self.pixels.pixels_mut() {
-            for channel in &mut pixel.0[..3] {
-                *channel = quantize_f32((f32::from(*channel) - offset).round().clamp(0.0, 255.0));
-            }
+        let lut: [u8; 256] = std::array::from_fn(|value| {
+            let channel = u8::try_from(value).unwrap_or(u8::MAX);
+            quantize_f32((f32::from(channel) - offset).round().clamp(0.0, 255.0))
+        });
+        let raw: &mut [u8] = &mut self.pixels;
+        for pixel in raw.as_chunks_mut::<4>().0 {
+            pixel[0] = lut[usize::from(pixel[0])];
+            pixel[1] = lut[usize::from(pixel[1])];
+            pixel[2] = lut[usize::from(pixel[2])];
         }
     }
 
@@ -150,6 +155,7 @@ impl Raster {
                 size.width() as usize * (band_height + 6) as usize * 20,
             ])?;
             let mut output = RgbaImage::new(size.width(), size.height());
+            let row_bytes = size.width() as usize * 4;
             for top in (0..source.height()).step_by(band_height as usize) {
                 let bottom = (top + band_height).min(source.height());
                 let start = top.saturating_sub(3);
@@ -162,16 +168,21 @@ impl Raster {
                     Dimensions::new(size.width(), end - start).map_err(io::Error::other)?,
                     ResizeMode::Exact,
                 )?;
-                for y in top..bottom {
-                    for x in 0..size.width() {
-                        output.put_pixel(x, y, *resized.pixels.get_pixel(x, y - start));
-                    }
-                }
+                let count_y = (bottom - top) as usize;
+                let dst_offset = top as usize * row_bytes;
+                let src_offset = (top - start) as usize * row_bytes;
+                let dst_raw: &mut [u8] = &mut output;
+                dst_raw[dst_offset..dst_offset + count_y * row_bytes].copy_from_slice(
+                    &resized.pixels.as_raw()[src_offset..src_offset + count_y * row_bytes],
+                );
             }
             return Ok(Self { pixels: output });
         }
         let intermediate =
             Dimensions::new(source.width(), size.height()).map_err(io::Error::other)?;
+        let out_bytes = size
+            .byte_len(4)
+            .ok_or_else(|| io::Error::other("output size overflow"))?;
         check_working_bytes(&[
             self.rgba().len(),
             intermediate
@@ -187,20 +198,24 @@ impl Raster {
             size.height(),
             imageops::FilterType::Lanczos3,
         );
-        let pixels = ImageBuffer::from_fn(size.width(), size.height(), |x, y| {
-            let pixel = resized.get_pixel(x, y);
+        let mut raw = Vec::new();
+        raw.try_reserve_exact(out_bytes).map_err(io::Error::other)?;
+        for &pixel in resized.as_raw().as_chunks::<4>().0 {
             let alpha = pixel[3].clamp(0.0, 1.0);
             if alpha < 0.5 / 255.0 {
-                Rgba([0; 4])
+                raw.extend_from_slice(&[0; 4]);
             } else {
-                Rgba([
+                raw.extend_from_slice(&[
                     quantize_f32((pixel[0] * 255.0 / alpha).round().clamp(0.0, 255.0)),
                     quantize_f32((pixel[1] * 255.0 / alpha).round().clamp(0.0, 255.0)),
                     quantize_f32((pixel[2] * 255.0 / alpha).round().clamp(0.0, 255.0)),
                     quantize_f32((alpha * 255.0).round()),
-                ])
+                ]);
             }
-        });
+        }
+        let pixels = ImageBuffer::from_raw(size.width(), size.height(), raw).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "invalid RGBA dimensions")
+        })?;
         Ok(Self { pixels })
     }
 
@@ -217,21 +232,27 @@ impl Raster {
         ])?;
         let extent = self.dimensions().centered_extent(target);
         let mut result = Self::solid(target, background)?;
-        for y in 0..extent.height {
-            for x in 0..extent.width {
-                let pixel = *self
-                    .pixels
-                    .get_pixel(extent.source_x + x, extent.source_y + y);
-                result
-                    .pixels
-                    .put_pixel(extent.destination_x + x, extent.destination_y + y, pixel);
-            }
+        let src_stride = self.pixels.width() as usize * 4;
+        let dst_stride = result.pixels.width() as usize * 4;
+        let row_bytes = extent.width as usize * 4;
+        let src_x = extent.source_x as usize * 4;
+        let dst_x = extent.destination_x as usize * 4;
+        let src_raw = self.pixels.as_raw();
+        let dst_raw: &mut [u8] = &mut result.pixels;
+        for y in 0..extent.height as usize {
+            let src_start = (extent.source_y as usize + y) * src_stride + src_x;
+            let dst_start = (extent.destination_y as usize + y) * dst_stride + dst_x;
+            dst_raw[dst_start..dst_start + row_bytes]
+                .copy_from_slice(&src_raw[src_start..src_start + row_bytes]);
         }
         Ok(result)
     }
 
     /// Source-over composition in sRGB, with clipping at the canvas boundary.
     pub fn blend_pixel(&mut self, x: i32, y: i32, color: [u8; 4]) {
+        if color[3] == 0 {
+            return;
+        }
         let (Ok(x), Ok(y)) = (u32::try_from(x), u32::try_from(y)) else {
             return;
         };
@@ -239,20 +260,7 @@ impl Raster {
             return;
         }
         let destination = self.pixels.get_pixel_mut(x, y);
-        let source_alpha = u32::from(color[3]);
-        let destination_alpha = u32::from(destination[3]);
-        let alpha = source_alpha * 255 + destination_alpha * (255 - source_alpha);
-        if alpha == 0 {
-            return;
-        }
-        for channel in 0..3 {
-            destination[channel] = ((u32::from(color[channel]) * source_alpha * 255
-                + u32::from(destination[channel]) * destination_alpha * (255 - source_alpha)
-                + alpha / 2)
-                / alpha)
-                .to_le_bytes()[0];
-        }
-        destination[3] = ((alpha + 127) / 255).to_le_bytes()[0];
+        blend_rgba(&mut destination.0, color);
     }
 
     /// Composite validated text glyph coverage onto the raster.
@@ -275,19 +283,49 @@ impl Raster {
                 ));
             }
         }
+        if color[3] == 0 {
+            return Ok(());
+        }
+        let canvas_w = i64::from(self.pixels.width());
+        let canvas_h = i64::from(self.pixels.height());
+        let stride = self.pixels.width() as usize * 4;
+        let dst_raw: &mut [u8] = &mut self.pixels;
+        let alpha_base = u16::from(color[3]);
         for glyph in &mask.glyphs {
             if glyph.width == 0 {
                 continue;
             }
-            for (index, coverage) in glyph.coverage.iter().enumerate() {
-                let mut pixel = color;
-                pixel[3] =
-                    ((u16::from(color[3]) * u16::from(*coverage) + 127) / 255).to_le_bytes()[0];
-                let index = i64::try_from(index).map_err(io::Error::other)?;
-                let gx = i64::from(x) + i64::from(glyph.x) + index % i64::from(glyph.width);
-                let gy = i64::from(baseline) + i64::from(glyph.y) + index / i64::from(glyph.width);
-                if let (Ok(gx), Ok(gy)) = (i32::try_from(gx), i32::try_from(gy)) {
-                    self.blend_pixel(gx, gy, pixel);
+            let gw = glyph.width as usize;
+            let gw_i64 = i64::from(glyph.width);
+            let base_x = i64::from(x) + i64::from(glyph.x);
+            let base_y = i64::from(baseline) + i64::from(glyph.y);
+            let col_start =
+                usize::try_from((-base_x).clamp(0, gw_i64)).map_err(io::Error::other)?;
+            let col_end =
+                usize::try_from((canvas_w - base_x).clamp(0, gw_i64)).map_err(io::Error::other)?;
+            if col_start >= col_end {
+                continue;
+            }
+            let dst_base_x =
+                usize::try_from(base_x + i64::try_from(col_start).map_err(io::Error::other)?)
+                    .map_err(io::Error::other)?;
+            for (row_idx, row) in glyph.coverage.chunks_exact(gw).enumerate() {
+                let gy = base_y + i64::try_from(row_idx).map_err(io::Error::other)?;
+                if gy < 0 || gy >= canvas_h {
+                    continue;
+                }
+                let row_start = usize::try_from(gy).map_err(io::Error::other)? * stride;
+                let dst_pixels = dst_raw[row_start + dst_base_x * 4
+                    ..row_start + (dst_base_x + col_end - col_start) * 4]
+                    .as_chunks_mut::<4>()
+                    .0;
+                for (dst_px, &coverage) in dst_pixels.iter_mut().zip(&row[col_start..col_end]) {
+                    if coverage == 0 {
+                        continue;
+                    }
+                    let mut pixel = color;
+                    pixel[3] = ((alpha_base * u16::from(coverage) + 127) / 255).to_le_bytes()[0];
+                    blend_rgba(dst_px, pixel);
                 }
             }
         }
@@ -296,12 +334,36 @@ impl Raster {
 
     /// Inclusive pixel bounds, matching menu rectangle coordinates.
     pub fn fill_rectangle(&mut self, bounds: [i32; 4], color: [u8; 4]) {
+        if color[3] == 0 {
+            return;
+        }
         let [left, top, right, bottom] = bounds;
-        let right = right.min(self.pixels.width().cast_signed() - 1);
-        let bottom = bottom.min(self.pixels.height().cast_signed() - 1);
-        for y in top.max(0)..=bottom {
-            for x in left.max(0)..=right {
-                self.blend_pixel(x, y, color);
+        let x0 = left.max(0);
+        let y0 = top.max(0);
+        let x1 = right.min(self.pixels.width().cast_signed() - 1);
+        let y1 = bottom.min(self.pixels.height().cast_signed() - 1);
+        if x0 > x1 || y0 > y1 {
+            return;
+        }
+        let x0 = x0.cast_unsigned() as usize;
+        let x1 = x1.cast_unsigned() as usize;
+        let y0 = y0.cast_unsigned() as usize;
+        let y1 = y1.cast_unsigned() as usize;
+        let stride = self.pixels.width() as usize * 4;
+        let dst_raw: &mut [u8] = &mut self.pixels;
+        if color[3] == 255 {
+            for y in y0..=y1 {
+                let row = &mut dst_raw[y * stride + x0 * 4..y * stride + (x1 + 1) * 4];
+                for pixel in row.as_chunks_mut::<4>().0 {
+                    *pixel = color;
+                }
+            }
+        } else {
+            for y in y0..=y1 {
+                let row = &mut dst_raw[y * stride + x0 * 4..y * stride + (x1 + 1) * 4];
+                for pixel in row.as_chunks_mut::<4>().0 {
+                    blend_rgba(pixel, color);
+                }
             }
         }
     }
@@ -350,17 +412,35 @@ impl Raster {
             (i64::from(x) + i64::from(source.pixels.width())).min(i64::from(self.pixels.width()));
         let bottom =
             (i64::from(y) + i64::from(source.pixels.height())).min(i64::from(self.pixels.height()));
-        for dy in top..bottom {
-            for dx in left..right {
-                if let (Ok(source_x), Ok(source_y), Ok(destination_x), Ok(destination_y)) = (
-                    u32::try_from(dx - i64::from(x)),
-                    u32::try_from(dy - i64::from(y)),
-                    i32::try_from(dx),
-                    i32::try_from(dy),
-                ) {
-                    let pixel = source.pixels.get_pixel(source_x, source_y);
-                    self.blend_pixel(destination_x, destination_y, pixel.0);
-                }
+        if left >= right || top >= bottom {
+            return;
+        }
+        let (Ok(src_col), Ok(src_row), Ok(dst_col), Ok(dst_row), Ok(copy_w), Ok(copy_h)) = (
+            usize::try_from(left - i64::from(x)),
+            usize::try_from(top - i64::from(y)),
+            usize::try_from(left),
+            usize::try_from(top),
+            usize::try_from(right - left),
+            usize::try_from(bottom - top),
+        ) else {
+            return;
+        };
+        let src_stride = source.pixels.width() as usize * 4;
+        let dst_stride = self.pixels.width() as usize * 4;
+        let row_bytes = copy_w * 4;
+        let src_bytes = source.pixels.as_raw();
+        let dst_bytes: &mut [u8] = &mut self.pixels;
+        for row in 0..copy_h {
+            let src_start = (src_row + row) * src_stride + src_col * 4;
+            let dst_start = (dst_row + row) * dst_stride + dst_col * 4;
+            let src_pixels = src_bytes[src_start..src_start + row_bytes]
+                .as_chunks::<4>()
+                .0;
+            let dst_pixels = dst_bytes[dst_start..dst_start + row_bytes]
+                .as_chunks_mut::<4>()
+                .0;
+            for (dst, &src) in dst_pixels.iter_mut().zip(src_pixels) {
+                blend_rgba(dst, src);
             }
         }
     }
@@ -407,20 +487,51 @@ impl Raster {
 
     #[must_use]
     pub fn flatten(&self, background: [u8; 3]) -> Vec<u8> {
-        self.pixels
-            .pixels()
-            .flat_map(|pixel| {
-                let alpha = u32::from(pixel[3]);
-                std::array::from_fn::<_, 3, _>(|channel| {
-                    ((u32::from(pixel[channel]) * alpha
-                        + u32::from(background[channel]) * (255 - alpha)
-                        + 127)
-                        / 255)
-                        .to_le_bytes()[0]
-                })
-            })
-            .collect()
+        let raw = self.pixels.as_raw();
+        let mut out = Vec::with_capacity(raw.len() / 4 * 3);
+        for &[r, g, b, a] in raw.as_chunks::<4>().0 {
+            if a == 255 {
+                out.extend_from_slice(&[r, g, b]);
+            } else if a == 0 {
+                out.extend_from_slice(&background);
+            } else {
+                let alpha = u32::from(a);
+                let inv = 255 - alpha;
+                out.extend_from_slice(&[
+                    ((u32::from(r) * alpha + u32::from(background[0]) * inv + 127) / 255)
+                        .to_le_bytes()[0],
+                    ((u32::from(g) * alpha + u32::from(background[1]) * inv + 127) / 255)
+                        .to_le_bytes()[0],
+                    ((u32::from(b) * alpha + u32::from(background[2]) * inv + 127) / 255)
+                        .to_le_bytes()[0],
+                ]);
+            }
+        }
+        out
     }
+}
+
+#[inline]
+fn blend_rgba(destination: &mut [u8; 4], color: [u8; 4]) {
+    let source_alpha = u32::from(color[3]);
+    if source_alpha == 0 {
+        return;
+    }
+    let destination_alpha = u32::from(destination[3]);
+    if source_alpha == 255 || destination_alpha == 0 {
+        *destination = color;
+        return;
+    }
+    let inv = 255 - source_alpha;
+    let alpha = source_alpha * 255 + destination_alpha * inv;
+    for channel in 0..3 {
+        destination[channel] = ((u32::from(color[channel]) * source_alpha * 255
+            + u32::from(destination[channel]) * destination_alpha * inv
+            + alpha / 2)
+            / alpha)
+            .to_le_bytes()[0];
+    }
+    destination[3] = ((alpha + 127) / 255).to_le_bytes()[0];
 }
 
 #[cfg(test)]

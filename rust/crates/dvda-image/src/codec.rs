@@ -77,8 +77,9 @@ pub fn metadata(reader: impl BufRead + Seek) -> io::Result<(Dimensions, u16)> {
 /// # Errors
 /// Propagates PNG encoding and destination write failures.
 pub fn write_png(image: &Raster, output: impl Write) -> io::Result<()> {
+    use image::codecs::png::{CompressionType, FilterType, PngEncoder};
     let size = image.dimensions();
-    image::codecs::png::PngEncoder::new(output)
+    PngEncoder::new_with_quality(output, CompressionType::Fast, FilterType::NoFilter)
         .write_image(
             image.rgba(),
             size.width(),

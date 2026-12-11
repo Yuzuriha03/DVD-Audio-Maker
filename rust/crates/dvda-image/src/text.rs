@@ -34,6 +34,10 @@ pub struct GlyphMask {
     pub coverage: Vec<u8>,
 }
 
+thread_local! {
+    static SCALE_CONTEXT: std::cell::RefCell<ScaleContext> = std::cell::RefCell::new(ScaleContext::new());
+}
+
 /// Shapes literal Unicode text using an explicit face in a TTF/OTF/TTC font.
 /// Coordinates are relative to the baseline, with positive y pointing down.
 ///
@@ -67,53 +71,54 @@ pub fn shape_masks(
     buffer.guess_segment_properties();
     let shaped = rustybuzz::shape(&face, &[], buffer);
     let scale = size / font_units_to_f32(i64::from(face.units_per_em()));
-    let mut context = ScaleContext::new();
-    let mut scaler = context.builder(font).size(size).hint(true).build();
-    let mut glyphs = Vec::new();
-    let mut coverage_bytes = 0usize;
-    let mut x = 0.0_f32;
-    let mut y = 0.0_f32;
-    for (info, position) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
-        if info.glyph_id == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "font has no glyph for text",
-            ));
-        }
-        let id = u16::try_from(info.glyph_id)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        if let Some(mut image) = Render::new(&[Source::Outline]).render(&mut scaler, id) {
-            if image.content != Content::Mask {
+    SCALE_CONTEXT.with_borrow_mut(|context| {
+        let mut scaler = context.builder(font).size(size).hint(true).build();
+        let mut glyphs = Vec::new();
+        let mut coverage_bytes = 0usize;
+        let mut x = 0.0_f32;
+        let mut y = 0.0_f32;
+        for (info, position) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
+            if info.glyph_id == 0 {
                 return Err(io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    "expected grayscale glyph mask",
+                    io::ErrorKind::InvalidData,
+                    "font has no glyph for text",
                 ));
             }
-            if !antialias {
-                for value in &mut image.data {
-                    *value = if *value >= 128 { 255 } else { 0 };
+            let id = u16::try_from(info.glyph_id)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+            if let Some(mut image) = Render::new(&[Source::Outline]).render(&mut scaler, id) {
+                if image.content != Content::Mask {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "expected grayscale glyph mask",
+                    ));
                 }
+                if !antialias {
+                    for value in &mut image.data {
+                        *value = if *value >= 128 { 255 } else { 0 };
+                    }
+                }
+                crate::raster::check_working_bytes(&[coverage_bytes, image.data.len()])?;
+                coverage_bytes += image.data.len();
+                let gx = rounded_font_offset(
+                    (x + font_units_to_f32(i64::from(position.x_offset)) * scale).round(),
+                ) + i64::from(image.placement.left);
+                let gy = -rounded_font_offset(
+                    (y + font_units_to_f32(i64::from(position.y_offset)) * scale).round(),
+                ) - i64::from(image.placement.top);
+                glyphs.push(GlyphMask {
+                    x: i32::try_from(gx).map_err(io::Error::other)?,
+                    y: i32::try_from(gy).map_err(io::Error::other)?,
+                    width: image.placement.width,
+                    height: image.placement.height,
+                    coverage: image.data,
+                });
             }
-            crate::raster::check_working_bytes(&[coverage_bytes, image.data.len()])?;
-            coverage_bytes += image.data.len();
-            let gx = rounded_font_offset(
-                (x + font_units_to_f32(i64::from(position.x_offset)) * scale).round(),
-            ) + i64::from(image.placement.left);
-            let gy = -rounded_font_offset(
-                (y + font_units_to_f32(i64::from(position.y_offset)) * scale).round(),
-            ) - i64::from(image.placement.top);
-            glyphs.push(GlyphMask {
-                x: i32::try_from(gx).map_err(io::Error::other)?,
-                y: i32::try_from(gy).map_err(io::Error::other)?,
-                width: image.placement.width,
-                height: image.placement.height,
-                coverage: image.data,
-            });
+            x += font_units_to_f32(i64::from(position.x_advance)) * scale;
+            y += font_units_to_f32(i64::from(position.y_advance)) * scale;
         }
-        x += font_units_to_f32(i64::from(position.x_advance)) * scale;
-        y += font_units_to_f32(i64::from(position.y_advance)) * scale;
-    }
-    Ok(TextMask { glyphs, advance: x })
+        Ok(TextMask { glyphs, advance: x })
+    })
 }
 
 /// Wraps at word boundaries where possible, with Unicode grapheme breaks for
@@ -141,8 +146,9 @@ pub fn wrap_lines(
     }
     let face = rustybuzz::Face::from_slice(data, face_index)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid font face"))?;
+    let mut reusable = Some(rustybuzz::UnicodeBuffer::new());
     let fits = |line: &str| {
-        let mut buffer = rustybuzz::UnicodeBuffer::new();
+        let mut buffer = reusable.take().unwrap_or_default();
         buffer.push_str(line);
         buffer.guess_segment_properties();
         let shaped = rustybuzz::shape(&face, &[], buffer);
@@ -151,6 +157,7 @@ pub fn wrap_lines(
             .iter()
             .map(|p| i64::from(p.x_advance))
             .sum();
+        reusable = Some(shaped.clear());
         (font_units_to_f32(advance) * size / font_units_to_f32(i64::from(face.units_per_em())))
             .abs()
             <= width
@@ -158,7 +165,7 @@ pub fn wrap_lines(
     Ok(wrap_measured(text, fits))
 }
 
-fn wrap_measured(text: &str, fits: impl Fn(&str) -> bool) -> Vec<String> {
+fn wrap_measured(text: &str, mut fits: impl FnMut(&str) -> bool) -> Vec<String> {
     let mut lines = Vec::new();
     for paragraph in text.split('\n') {
         let mut rest = paragraph.trim_end_matches('\r');
