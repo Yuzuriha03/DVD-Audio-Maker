@@ -68,22 +68,18 @@ retains corresponding attribution, golden fixtures and source provenance records
 
 ### FFmpeg
 
-The early workflow described in this review used system FFmpeg (tested with 8.0.1) for decoding and MLP encoding:
+The early workflow described in this review used system FFmpeg (tested with 8.0.1) for decoding and MLP encoding. Current official static builds compile FFmpeg 9.0.2 with `--enable-gpl --enable-version3 --enable-libsoxr` (while the project's own Rust encoder produces MLP), so the FFmpeg build is **GPL-3.0-or-later** and statically linked `libsoxr 0.1.3` is **LGPL-2.1-or-later**:
 
 | Build or component | License |
 |------|------|
-| Default FFmpeg build | **LGPL v2.1 or later** |
-| Ubuntu/Debian or builds using `--enable-gpl` | Some files are **GPL v2 or later**; the combined build must be treated as GPL |
-| **MLP codecs** (`mlpdec.c` / `mlpenc.c`) | **LGPL v2.1 or later** |
+| Current official static FFmpeg 9.0.2 (`--enable-gpl --enable-version3`) | **GPL-3.0-or-later** |
+| **libsoxr 0.1.3** (statically linked) | **LGPL-2.1-or-later** |
+| Default FFmpeg build / **MLP codecs** (`mlpdec.c` / `mlpenc.c`, without GPL options) | **LGPL-2.1-or-later** |
 
-Linking compatibility considered in that review:
+Linking compatibility:
 
-- dvda-author (GPL-3.0) with FFmpeg GPL-2.0-or-later components: compatible because "or later" permits GPL-3.0.
-- The MLP codecs themselves are LGPL-2.1+, compatible with GPL-3.0.
-
-To avoid GPL-enabled FFmpeg components, you can build **LGPL-only** FFmpeg yourself,
-without `--enable-gpl` or `--enable-nonfree`. The historical workflow needed `libavcodec`,
-`libavformat`, `libavutil`, `libswresample` and the MLP codecs.
+- DVD-Audio Maker (**GPL-3.0**) + FFmpeg 9.0.2 (**GPL-3.0-or-later**) + `libsoxr 0.1.3` (**LGPL-2.1-or-later**) are mutually compatible (see `FFMPEG-LICENSE.txt` for the separate notice and full LGPL-2.1 text).
+- To build a stripped-down LGPL-only variant from source, remove `--enable-gpl`, `--enable-version3`, and `--enable-nonfree` and update packaging notices accordingly.
 
 ---
 

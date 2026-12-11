@@ -1247,7 +1247,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-crc32fast 1.5.4 — MIT OR Apache-2.0
+crc32fast 1.5.6 — MIT OR Apache-2.0
 
 --- LICENSE-APACHE ---
                                  Apache License
@@ -1730,7 +1730,7 @@ DEALINGS IN THE SOFTWARE.
 
 
 ========================================================================
-flate2 1.1.10 — MIT OR Apache-2.0
+flate2 1.1.11 — MIT OR Apache-2.0
 
 --- LICENSE-APACHE ---
                               Apache License
@@ -2711,7 +2711,7 @@ DEALINGS IN THE SOFTWARE.
 
 
 ========================================================================
-image-webp 0.2.4 — MIT OR Apache-2.0
+image-webp 0.2.5 — MIT OR Apache-2.0
 
 --- LICENSE-APACHE ---
 
@@ -6007,7 +6007,7 @@ DEALINGS IN THE SOFTWARE.
 
 
 ========================================================================
-smallvec 1.16.4 — MIT OR Apache-2.0
+smallvec 1.16.6 — MIT OR Apache-2.0
 
 --- LICENSE-APACHE ---
                               Apache License
@@ -6684,7 +6684,7 @@ DEALINGS IN THE SOFTWARE.
 
 
 ========================================================================
-syn 3.0.9 — MIT OR Apache-2.0
+syn 3.0.10 — MIT OR Apache-2.0
 
 --- LICENSE-APACHE ---
                               Apache License
@@ -8148,7 +8148,7 @@ authorization of the copyright holder.
 
 
 ========================================================================
-unicode-script 0.5.8 — MIT OR Apache-2.0
+unicode-script 0.5.9 — MIT OR Apache-2.0
 
 --- LICENSE-APACHE ---
                               Apache License
@@ -9324,7 +9324,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-zerocopy 0.8.63 — BSD-2-Clause OR Apache-2.0 OR MIT
+zerocopy 0.8.66 — BSD-2-Clause OR Apache-2.0 OR MIT
 
 --- LICENSE-APACHE ---
                                  Apache License
@@ -9588,7 +9588,7 @@ DEALINGS IN THE SOFTWARE.
 
 
 ========================================================================
-zerocopy-derive 0.8.63 — BSD-2-Clause OR Apache-2.0 OR MIT
+zerocopy-derive 0.8.66 — BSD-2-Clause OR Apache-2.0 OR MIT
 
 --- LICENSE-APACHE ---
                                  Apache License
@@ -9852,7 +9852,7 @@ DEALINGS IN THE SOFTWARE.
 
 
 ========================================================================
-zlib-rs 0.6.8 — Zlib
+zlib-rs 0.6.9 — Zlib
 
 --- LICENSE ---
 (C) 2024 Trifecta Tech Foundation 
@@ -9877,7 +9877,7 @@ freely, subject to the following restrictions:
 
 
 ========================================================================
-zune-core 0.5.3 — MIT OR Apache-2.0 OR Zlib
+zune-core 0.5.4 — MIT OR Apache-2.0 OR Zlib
 
 --- LICENSE-APACHE ---
                                  Apache License

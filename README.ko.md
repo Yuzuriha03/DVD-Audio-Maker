@@ -6,13 +6,13 @@ FLAC 및 ALAC/M4A 음악으로 DVD-Audio ISO 이미지를 만드는 프로그램
 
 ## 다운로드 및 설치
 
-### Windows (v1.2, Windows 10 / 11 x64 · ARM64)
+### Windows (v1.3.2, Windows 10 / 11 x64 · ARM64)
 
 1. [GitHub Releases](https://github.com/Yuzuriha03/DVD-Audio-Maker/releases/latest)에서 PC에 맞는 단일 EXE를 내려받습니다(파일 이름의 `<version>`은 실제 릴리스에 맞게 읽으세요).
    - Intel / AMD PC: `DVD-Audio-Maker-<version>-win-x64.exe`
    - Windows on ARM 기기: `DVD-Audio-Maker-<version>-win-arm64.exe`
 2. 내려받은 EXE를 쓰기 가능한 폴더에 두고 더블 클릭해 실행합니다. 압축 해제나 설치가 필요 없습니다. 첫 실행은 내장 구성 요소를 준비하므로 조금 느릴 수 있습니다.
-3. 라이선스, FFmpeg LGPL, 타사·이미지·메뉴 고지는 프로그램의 "정보" 창에 내장되어 있습니다.
+3. 라이선스, FFmpeg·libsoxr, 타사·이미지·메뉴 고지는 프로그램의 "정보" 창에 내장되어 있습니다.
 
 **시스템 요구 사항:** Windows 10 / 11(x64 또는 ARM64). 필요한 구성 요소가 모두 내장되어 있어 별도 런타임을 설치할 필요가 없습니다. EXE가 있는 폴더에 쓰기 권한이 있어야 하며, ISO와 임시 파일을 위해 완성품과 비슷한 크기의 여유 공간을 준비하세요.
 
@@ -153,5 +153,5 @@ Windows와 Android 모두 간체 중국어, 번체 중국어, 영어, 일본어,
 
 - Android 앱 구조, 빌드 방법과 FRB 바인딩 생성 절차는 [apps/android/README.md](apps/android/README.md)를 참고하세요.
 - Windows와 Android는 동일한 Rust 제작 경로를 공유하며, 플랫폼별 GUI와 파일 접근 계층만 다릅니다.
-- 라이선스, FFmpeg LGPL, 타사·이미지·메뉴 고지는 앱의 "정보" 화면에 내장되어 있습니다.
+- 라이선스, FFmpeg·libsoxr, 타사·이미지·메뉴 고지는 앱의 "정보" 화면에 내장되어 있습니다.
 - 프로젝트 라이선스는 [LICENSE](LICENSE), 타사 구성 요소는 [영문 고지](tools/win-build/docs/THIRD-PARTY.en.txt)를 참고하세요.

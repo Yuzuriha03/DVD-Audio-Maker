@@ -62,21 +62,18 @@ License: GPL-3.0
 ### FFmpeg
 
 本書で扱う初期ワークフローは、デコードと MLP エンコードにシステムの FFmpeg（8.0.1 で検証）を使用していました。
+現行リリースで同梱している静的ビルドは FFmpeg 9.0.2 を `--enable-gpl --enable-version3 --enable-libsoxr` で構築しているため（MLP 生成はプロジェクト独自の Rust エンコーダー）、FFmpeg 部分は **GPL-3.0-or-later**、静的リンクされる `libsoxr 0.1.3` は **LGPL-2.1-or-later** となります：
 
 | ビルドまたはコンポーネント | ライセンス |
 |------|-----|
-| FFmpeg の既定ビルド | **LGPL v2.1 or later** |
-| Ubuntu/Debian または `--enable-gpl` を有効にしたビルド | 一部ファイルが **GPL v2 or later**。ビルド全体を GPL として扱う必要があります |
-| **MLP コーデック**（`mlpdec.c` / `mlpenc.c`） | **LGPL v2.1 or later** |
+| 現行リリースビルドの FFmpeg 9.0.2（`--enable-gpl --enable-version3`） | **GPL-3.0-or-later** |
+| **libsoxr 0.1.3**（静的リンク） | **LGPL-2.1-or-later** |
+| FFmpeg の既定ビルド / **MLP コーデック**（`mlpdec.c` / `mlpenc.c`、GPL 非有効時） | **LGPL-2.1-or-later** |
 
-当時検討されたリンク互換性：
+互換性の確認：
 
-- dvda-author（GPL-3.0）と FFmpeg の GPL-2.0-or-later 部分：互換（"or later" により GPL-3.0 へ移行可能）
-- MLP コーデック自体は LGPL-2.1+ であり、GPL-3.0 と互換
-
-GPL 部分を完全に避けたい場合は、`--enable-gpl` と `--enable-nonfree` を付けずに
-**LGPL-only** の FFmpeg を自分でビルドできます。当時のワークフローが必要としたのは
-`libavcodec`、`libavformat`、`libavutil`、`libswresample` と MLP コーデックでした。
+- 本ソフトウェア全体（GPL-3.0）と FFmpeg 9.0.2（GPL-3.0-or-later）および `libsoxr`（LGPL-2.1-or-later）は完全に両立します（個別通知および LGPL-2.1 全文は `FFMPEG-LICENSE.txt` を参照）。
+- GPL コンポーネントを避けて独自ビルドする場合は、`--enable-gpl`・`--enable-version3`・`--enable-nonfree` を外した **LGPL-only** 構成で FFmpeg を再構築し、ライセンス通知も併せて調整してください。
 
 ---
 

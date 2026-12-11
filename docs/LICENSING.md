@@ -61,23 +61,19 @@ License: GPL-3.0
 
 ### FFmpeg
 
-本节早期流程使用系统 FFmpeg（实测 8.0.1）完成解码与 MLP 编码。
-当前流程使用 FFmpeg 库解码，由项目 Rust 编码器生成 MLP：
+本节早期流程曾使用系统 FFmpeg（实测 8.0.1）完成解码与 MLP 编码。
+当前随包静态构建使用 `--enable-gpl --enable-version3 --enable-libsoxr` 编译 FFmpeg 9.0.2（由项目 Rust 编码器生成 MLP），因此 FFmpeg 部分适用 **GPL-3.0-or-later**，静态链接的 `libsoxr 0.1.3` 适用 **LGPL-2.1-or-later**：
 
-| 情况 | 许可 |
+| 情况 / 组件 | 许可 |
 |------|------|
-| FFmpeg 默认构建 | **LGPL v2.1 or later** |
-| Ubuntu/Debian 并启用 `--enable-gpl` | 部分文件为 **GPL v2 or later**，整体需按 GPL 对待 |
-| **MLP 编解码器**（`mlpdec.c` / `mlpenc.c`） | **LGPL v2.1 or later** |
+| 当前发布构建的 FFmpeg 9.0.2（启用 `--enable-gpl --enable-version3`） | **GPL-3.0-or-later** |
+| **libsoxr 0.1.3**（静态链接） | **LGPL-2.1-or-later** |
+| FFmpeg 默认构建 / **MLP 编解码器**（`mlpdec.c` / `mlpenc.c`，未使用 GPL 组件时） | **LGPL-2.1-or-later** |
 
 链接关系检查：
 
-- dvda-author（GPL-3.0）+ FFmpeg 的 GPL-2.0-or-later 部分 → 兼容（"or later" 允许升级至 GPL-3.0）
-- MLP 编解码器本身是 LGPL-2.1+ → 与 GPL-3.0 兼容
-
-若你希望完全避开 GPL 部分，可自行编译一个 **LGPL-only** 的 FFmpeg
-（不加 `--enable-gpl`、`--enable-nonfree`），本工具链只需 `libavcodec`、
-`libavformat`、`libavutil`、`libswresample` 与 MLP 编解码器。
+- 主程序（GPL-3.0）+ FFmpeg 9.0.2（GPL-3.0-or-later）+ `libsoxr`（LGPL-2.1-or-later）→ 完整兼容 GPL-3.0，独立说明与 LGPL-2.1 全文见根目录 `FFMPEG-LICENSE.txt`
+- 若你自行从源码编译精简版本并希望仅采用 LGPL 成分，可移除 `--enable-gpl`、`--enable-version3` 与 `--enable-nonfree` 自行构建，同时对应调整打包配置与声明。
 
 ---
 
