@@ -47,7 +47,7 @@ fn scan_vobu(build: &Build, vobu_index: usize, format: VideoFormat) -> VobuTimin
     let vobu = &build.vobus[vobu_index];
     let mut timing = VobuTiming {
         start: vobu.start_pts,
-        end: vobu.end_pts + format.frame_duration(),
+        end: vobu.end_pts.saturating_add(format.frame_duration()),
         ..VobuTiming::default()
     };
     let first = vobu.sector;
@@ -77,10 +77,17 @@ fn scan_vobu(build: &Build, vobu_index: usize, format: VideoFormat) -> VobuTimin
                                 .push((previous_sector.saturating_sub(first) as u32).min(0x3fff));
                         }
                     }
-                    let ptype = (bytes[offset + 5] >> 3) & 7;
+                    let Some(&byte5) = bytes.get(offset + 5) else {
+                        pending_reference = false;
+                        continue;
+                    };
+                    let ptype = (byte5 >> 3) & 7;
                     pending_reference = ptype == 1 || ptype == 2;
                 }
                 0xbd => {
+                    if offset + 9 > SECTOR {
+                        continue;
+                    }
                     let header_len = usize::from(bytes[offset + 8]);
                     let data = offset + 9 + header_len;
                     let Some(sid) = bytes.get(data).copied() else {
@@ -91,6 +98,9 @@ fn scan_vobu(build: &Build, vobu_index: usize, format: VideoFormat) -> VobuTimin
                     };
                     let mut pts0 = 0u32;
                     if bytes[offset + 7] & 0x80 != 0 {
+                        if offset + 14 > SECTOR {
+                            continue;
+                        }
                         pts0 = mpeg::read_pts(&bytes[offset + 9..]);
                     }
                     match sid & 0xf8 {
@@ -185,27 +195,31 @@ fn neighbour(name: Option<&str>, buttons: &[super::dvdata::Button], fallback: us
 }
 
 fn button_table(data: &DvdData, commands: &BTreeMap<String, [u8; 8]>, sector: &mut [u8]) {
-    let count = data.buttons.len();
-    for (index, button) in data.buttons.iter().enumerate() {
+    let count = data.buttons.len().min(36);
+    for (index, button) in data.buttons.iter().take(count).enumerate() {
         let at = 0xbb + index * 18;
+        if at + 18 > 0x400 {
+            break;
+        }
+        let buttons = &data.buttons[..count];
         let up = neighbour(
             button.up.as_deref(),
-            &data.buttons,
+            buttons,
             if index == 0 { count } else { index },
         );
         let down = neighbour(
             button.down.as_deref(),
-            &data.buttons,
+            buttons,
             if index + 1 == count { 1 } else { index + 2 },
         );
         let left = neighbour(
             button.left.as_deref(),
-            &data.buttons,
+            buttons,
             if index == 0 { count } else { index },
         );
         let right = neighbour(
             button.right.as_deref(),
-            &data.buttons,
+            buttons,
             if index + 1 == count { 1 } else { index + 2 },
         );
         sector[at] = (button.group << 6) | ((button.x0 >> 4).to_le_bytes()[0] & 0x3f);
@@ -298,15 +312,16 @@ pub(crate) fn fill_vob(
         if vobu.has_sequence_end {
             write_u32(&mut sector, 0x41, timing.end);
         }
-        let elapsed = cell_elapsed(i64::from(timing.start - vob_start), format);
+        let elapsed = cell_elapsed(i64::from(timing.start.saturating_sub(vob_start)), format);
         write_u32(&mut sector, 0x45, elapsed);
         write_u16(&mut sector, 0x8d, 1);
         write_u32(&mut sector, 0x8f, vob_start);
         write_u32(&mut sector, 0x93, u32::MAX);
         write_u32(&mut sector, 0x97, u32::MAX);
         write_u16(&mut sector, 0x9b, 0x1000);
-        sector[0x9e] = u8::try_from(data.buttons.len()).unwrap();
-        sector[0x9f] = u8::try_from(data.buttons.len()).unwrap();
+        let button_count = u8::try_from(data.buttons.len().min(36)).unwrap();
+        sector[0x9e] = button_count;
+        sector[0x9f] = button_count;
         sector[0xa3..0xbb].copy_from_slice(&button_colours(data));
         button_table(data, commands, &mut sector);
         let scr = mpeg::read_scr(&sector[4..9]);

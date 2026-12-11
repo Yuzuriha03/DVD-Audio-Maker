@@ -21,6 +21,7 @@ struct BitWriter {
     data: Vec<u8>,
     position: usize,
     remain: u32,
+    overflowed: bool,
 }
 
 impl BitWriter {
@@ -29,12 +30,17 @@ impl BitWriter {
             data: vec![0; SUB_BUFFER_MAX + HEADROOM],
             position: 0,
             remain: 8,
+            overflowed: false,
         }
     }
 
     fn bits(&mut self, value: u32, mut bits: u32) {
         const MASK: [u32; 9] = [0, 1, 3, 7, 15, 31, 63, 127, 255];
         while bits != 0 {
+            if self.overflowed || self.position >= self.data.len() {
+                self.overflowed = true;
+                return;
+            }
             match bits.cmp(&self.remain) {
                 std::cmp::Ordering::Greater => {
                     self.data[self.position] |= ((value >> (bits - self.remain))
@@ -88,6 +94,10 @@ impl BitWriter {
     }
 
     fn set_word(&mut self, at: usize, value: u32) {
+        if self.overflowed || at + 1 >= self.data.len() {
+            self.overflowed = true;
+            return;
+        }
         self.data[at] = (value >> 8).to_le_bytes()[0];
         self.data[at + 1] = value.to_le_bytes()[0];
     }
@@ -143,6 +153,9 @@ fn encode_row(writer: &mut BitWriter, picture: &SubPicture, y: usize) -> Result<
         }
     }
     writer.align();
+    if writer.overflowed || writer.position >= SUB_BUFFER_MAX {
+        return Err("subpicture too large".into());
+    }
     if writer.position - started >= 1440 / 8 {
         return Err("encoded row takes more than 1440 bits".into());
     }
@@ -154,6 +167,9 @@ pub(crate) fn dvd_encode(picture: &mut SubPicture) -> Result<Vec<u8>, String> {
     let xsize = picture.xd;
     let ystart = picture.y0;
     let ysize = picture.yd;
+    if xsize == 0 || ysize == 0 {
+        return Err("subpicture has empty dimensions".into());
+    }
 
     let mut writer = BitWriter::new();
     writer.position = 4;
@@ -184,10 +200,10 @@ pub(crate) fn dvd_encode(picture: &mut SubPicture) -> Result<Vec<u8>, String> {
     });
 
     writer.byte(SPU_SET_COLOR);
-    let p3 = picture.find_master_pal(picture.pal[3]);
-    let p2 = picture.find_master_pal(picture.pal[2]);
-    let p1 = picture.find_master_pal(picture.pal[1]);
-    let p0 = picture.find_master_pal(picture.pal[0]);
+    let p3 = picture.find_master_pal(picture.pal[3])?;
+    let p2 = picture.find_master_pal(picture.pal[2])?;
+    let p1 = picture.find_master_pal(picture.pal[1])?;
+    let p0 = picture.find_master_pal(picture.pal[0])?;
     writer.nibble(p3.cast_unsigned());
     writer.nibble(p2.cast_unsigned());
     writer.nibble(p1.cast_unsigned());
@@ -212,17 +228,20 @@ pub(crate) fn dvd_encode(picture: &mut SubPicture) -> Result<Vec<u8>, String> {
     writer.byte(SPU_CMD_END);
 
     if picture.sd >= 0 {
-        let mut duration = (picture.sd + 512) / 1024;
+        let mut duration = (i64::from(picture.sd) + 512) / 1024;
         writer.set_word(next_command, u32::try_from(writer.position).unwrap());
         next_command = writer.position;
         while duration >= 65536 {
+            if writer.overflowed || writer.position >= SUB_BUFFER_MAX {
+                return Err("subpicture too large".into());
+            }
             writer.word(65535);
             writer.word(u32::try_from(next_command + 5).unwrap());
             writer.byte(SPU_CMD_END);
             next_command = writer.position;
             duration -= 65535;
         }
-        writer.word(duration.cast_unsigned());
+        writer.word(u32::try_from(duration).map_err(|_| "invalid subpicture duration".to_owned())?);
         writer.word(u32::try_from(next_command).unwrap());
         writer.byte(SPU_STP_DSP);
         writer.byte(SPU_CMD_END);
@@ -238,10 +257,10 @@ pub(crate) fn dvd_encode(picture: &mut SubPicture) -> Result<Vec<u8>, String> {
     }
 
     let size = writer.position;
-    writer.set_word(0, u32::try_from(size).unwrap());
-    if size >= SUB_BUFFER_MAX {
+    if writer.overflowed || size >= SUB_BUFFER_MAX {
         return Err("subpicture too large".into());
     }
+    writer.set_word(0, u32::try_from(size).unwrap());
     writer.data.truncate(size);
     Ok(writer.data)
 }

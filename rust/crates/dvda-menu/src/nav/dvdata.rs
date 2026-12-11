@@ -120,6 +120,9 @@ pub(crate) fn parse(payload: &[u8]) -> Result<DvdData, String> {
     if reader.at < payload.len() && reader.bytes[reader.at] == 3 {
         reader.u8()?;
         let count = reader.u8()?;
+        if count > 36 {
+            return Err(format!("too many buttons: {count} (max 36)"));
+        }
         for _ in 0..count {
             let name = reader.string()?;
             let _unknown = reader.u16()?;

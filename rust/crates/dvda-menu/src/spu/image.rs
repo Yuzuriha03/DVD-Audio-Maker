@@ -172,22 +172,24 @@ impl SubPicture {
         }
     }
 
-    pub(crate) fn find_master_pal(&mut self, color: Color) -> i32 {
+    pub(crate) fn find_master_pal(&mut self, color: Color) -> Result<i32, String> {
         if color.a == 0 {
-            return 0;
+            return Ok(0);
         }
         for (index, entry) in self.masterpal[..self.numpal].iter().enumerate() {
             if entry.r == color.r && entry.g == color.g && entry.b == color.b {
-                return i32::try_from(index).unwrap();
+                return Ok(i32::try_from(index).unwrap());
             }
         }
-        assert!(self.numpal < 16, "master palette overflow");
+        if self.numpal >= 16 {
+            return Err("master palette overflow".into());
+        }
         self.masterpal[self.numpal] = color;
         self.numpal += 1;
-        i32::try_from(self.numpal - 1).unwrap()
+        Ok(i32::try_from(self.numpal - 1).unwrap())
     }
 
-    fn scan_pict(&mut self, pict: &mut Pict) {
+    fn scan_pict(&mut self, pict: &mut Pict) -> Result<(), String> {
         // Replace the requested transparent colour only when the image carries no
         // alpha information of its own.
         if pict.pal.iter().all(|entry| entry.a == 255)
@@ -199,22 +201,23 @@ impl SubPicture {
             *entry = Color::TRANSPARENT;
         }
         for entry in pict.pal.clone() {
-            self.find_master_pal(entry);
+            self.find_master_pal(entry)?;
         }
+        Ok(())
     }
 
     pub(crate) fn process(&mut self, rgba: &mut RgbaReader<'_>) -> Result<(), String> {
         let mut img = std::mem::take(&mut self.img);
         img.read(rgba)?;
-        self.scan_pict(&mut img);
+        self.scan_pict(&mut img)?;
         self.img = img;
         let mut hlt = std::mem::take(&mut self.hlt);
         hlt.read(rgba)?;
-        self.scan_pict(&mut hlt);
+        self.scan_pict(&mut hlt)?;
         self.hlt = hlt;
         let mut sel = std::mem::take(&mut self.sel);
         sel.read(rgba)?;
-        self.scan_pict(&mut sel);
+        self.scan_pict(&mut sel)?;
         self.sel = sel;
 
         let mut width = 0usize;
@@ -530,6 +533,7 @@ impl SubPicture {
         let mut group_palettes = vec![[0i32; 4]; groups];
         let mut group_counts = vec![0usize; groups];
         if BACKTRACK {
+            let mut budget = 200_000usize;
             let found = self.assign_button_groups(
                 self.buttons.len(),
                 groups,
@@ -538,10 +542,17 @@ impl SubPicture {
                 &button_counts,
                 &mut group_palettes,
                 &mut group_counts,
+                0,
+                &mut budget,
             );
             return found;
         }
-        let combinations = groups.pow(buttons as u32);
+        let Some(combinations) = u32::try_from(buttons)
+            .ok()
+            .and_then(|exp| groups.checked_pow(exp))
+        else {
+            return false;
+        };
         for combination in 0..combinations {
             group_counts.fill(0);
             let mut remaining = combination;
@@ -590,7 +601,13 @@ impl SubPicture {
         button_counts: &[usize],
         group_palettes: &mut [[i32; 4]],
         group_counts: &mut [usize],
+        used_groups: usize,
+        budget: &mut usize,
     ) -> bool {
+        if *budget == 0 {
+            return false;
+        }
+        *budget -= 1;
         if index == 0 {
             group_counts.fill(0);
             for (index, palette) in button_palettes.iter().enumerate() {
@@ -607,9 +624,10 @@ impl SubPicture {
             }
             return self.accept_group_assignment(groups, useimg, group_palettes, group_counts);
         }
-        for target in 0..groups {
+        for target in 0..groups.min(used_groups + 1) {
             self.buttons[index - 1].group = (target + 1) as i32;
             let previous = group_counts[target];
+            let next_used = used_groups.max(target + 1);
             let mut ok = true;
             for entry in &button_palettes[index - 1][..button_counts[index - 1]] {
                 if !check_color(
@@ -630,6 +648,8 @@ impl SubPicture {
                     button_counts,
                     group_palettes,
                     group_counts,
+                    next_used,
+                    budget,
                 )
             {
                 return true;
@@ -657,6 +677,9 @@ impl SubPicture {
         if useimg {
             let mut palette = [0i32; 4];
             let mut palette_count = self.img.pal.len();
+            if palette_count > palette.len() {
+                return false;
+            }
             for (slot, entry) in palette.iter_mut().enumerate().take(palette_count) {
                 *entry = slot as i32;
             }

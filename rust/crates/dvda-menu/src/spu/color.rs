@@ -38,7 +38,11 @@ impl Color {
 /// authoring path and are rejected.
 pub(crate) fn parse_hex(text: &str) -> Result<Color, String> {
     let digits = text.strip_prefix('#').unwrap_or(text);
-    if digits.is_empty() || digits.len() > 12 || !digits.len().is_multiple_of(3) {
+    if digits.is_empty()
+        || digits.len() > 12
+        || !digits.is_ascii()
+        || !digits.len().is_multiple_of(3)
+    {
         return Err(format!("bad hex color string {text:?}"));
     }
     let component_length = digits.len() / 3;

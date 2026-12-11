@@ -62,7 +62,12 @@ pub(crate) fn write_pts(bytes: &mut [u8], pts: u32) {
 }
 
 fn sysoffs(sector: &[u8]) -> usize {
-    if sector[14] == 0 && sector[15] == 0 && sector[16] == 1 && sector[17] == SYSTEM {
+    if sector.len() >= 20
+        && sector[14] == 0
+        && sector[15] == 0
+        && sector[16] == 1
+        && sector[17] == SYSTEM
+    {
         usize::from(be16(&sector[18..])) + 6
     } else {
         0
@@ -76,13 +81,17 @@ fn sysoffs(sector: &[u8]) -> usize {
     reason = "Timestamp transposition intentionally wraps to the 32-bit MPEG clock"
 )]
 pub(crate) fn transpose_ts(sector: &mut [u8], offset: i64) {
-    if sector[0] != 0 || sector[1] != 0 || sector[2] != 1 || sector[3] != PACK {
+    if sector.len() < 14 || sector[0] != 0 || sector[1] != 0 || sector[2] != 1 || sector[3] != PACK
+    {
         return;
     }
     let sys = sysoffs(sector);
     let scr = i64::from(read_scr(&sector[4..9])) + offset;
     write_scr(&mut sector[4..9], scr as u32);
     let at = 14 + sys;
+    if at + 8 > sector.len() {
+        return;
+    }
     let stream = sector[at + 3];
     if sector[at] != 0 || sector[at + 1] != 0 || sector[at + 2] != 1 {
         return;
@@ -90,12 +99,12 @@ pub(crate) fn transpose_ts(sector: &mut [u8], offset: i64) {
     if !(stream == PRIVATE_1 || (AUDIO_FIRST..=VIDEO_LAST).contains(&stream)) {
         return;
     }
-    if sector[at + 7] & 128 == 0 {
+    if sector[at + 7] & 128 == 0 || at + 14 > sector.len() {
         return;
     }
     let pts = i64::from(read_pts(&sector[at + 9..])) + offset;
     write_pts(&mut sector[at + 9..], pts as u32);
-    if sector[at + 7] & 64 != 0 {
+    if sector[at + 7] & 64 != 0 && at + 19 <= sector.len() {
         let dts = i64::from(read_pts(&sector[at + 14..])) + offset;
         write_pts(&mut sector[at + 14..], dts as u32);
     }

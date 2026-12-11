@@ -146,7 +146,8 @@ pub(crate) fn build(input: &[u8], aspect: Aspect) -> Result<Build, String> {
             {
                 vobu.has_sequence_end = true;
             }
-            if sector[offset + 3] == 0xe0 && sector[offset + 7] & 0x80 != 0 {
+            if offset + 14 <= SECTOR && sector[offset + 3] == 0xe0 && sector[offset + 7] & 0x80 != 0
+            {
                 let pts = mpeg::read_pts(&sector[offset + 9..]);
                 if let Some(vobu) = vobu.as_mut() {
                     if vobu.first_video_pts.is_none() {

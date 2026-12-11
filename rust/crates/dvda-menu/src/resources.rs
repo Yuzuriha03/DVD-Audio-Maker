@@ -35,6 +35,7 @@ unsafe extern "C" {
 #[cfg(not(windows))]
 unsafe extern "C" {
     fn malloc(bytes: usize) -> *mut core::ffi::c_void;
+    fn calloc(count: usize, bytes: usize) -> *mut core::ffi::c_void;
     fn realloc(object: *mut core::ffi::c_void, bytes: usize) -> *mut core::ffi::c_void;
     #[link_name = "free"]
     fn libc_free(object: *mut core::ffi::c_void);
@@ -70,10 +71,15 @@ unsafe fn _errno() -> *mut c_int {
 )]
 unsafe fn HeapAlloc(
     _heap: *mut core::ffi::c_void,
-    _flags: u32,
+    flags: u32,
     bytes: usize,
 ) -> *mut core::ffi::c_void {
-    unsafe { malloc(bytes.max(1)) }
+    let size = bytes.max(1);
+    if flags & 8 != 0 {
+        unsafe { calloc(1, size) }
+    } else {
+        unsafe { malloc(size) }
+    }
 }
 #[cfg(not(windows))]
 #[allow(
@@ -115,10 +121,23 @@ fn _wfopen(path: &[u16], mode: &[u16]) -> *mut c_void {
     unsafe { fopen(path.as_ptr(), mode.as_ptr()) }
 }
 #[cfg(not(windows))]
-fn _wopen(path: &[u16], _flags: c_int, mode: c_int) -> c_int {
+fn _wopen(path: &[u16], flags: c_int, mode: c_int) -> c_int {
     let path = narrow_string(path);
+    let mut posix = flags & 3;
+    if flags & 0x0008 != 0 {
+        posix |= 0o2000;
+    }
+    if flags & 0x0100 != 0 {
+        posix |= 0o100;
+    }
+    if flags & 0x0200 != 0 {
+        posix |= 0o1000;
+    }
+    if flags & 0x0400 != 0 {
+        posix |= 0o200;
+    }
     // SAFETY: path is terminated and mode has the CRT's integer argument type.
-    unsafe { open_fd(path.as_ptr(), 0o2 | 0o4000, mode) }
+    unsafe { open_fd(path.as_ptr(), posix, mode) }
 }
 #[cfg(not(windows))]
 unsafe fn _close(file: c_int) -> c_int {
@@ -352,12 +371,17 @@ pub unsafe extern "C" fn menu_rust_mkdir(path: *const c_char) -> c_int {
 /// `output` must be writable; vendor pointers belong to the current private heap.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn menu_rust_malloc(bytes: usize, output: *mut *mut c_void) -> c_int {
-    guarded(1, || match allocate(bytes, false) {
-        Ok(object) => {
-            unsafe { *output = object };
-            0
+    guarded(1, || {
+        if output.is_null() {
+            return 1;
         }
-        Err(()) => 1,
+        match allocate(bytes, false) {
+            Ok(object) => {
+                unsafe { *output = object };
+                0
+            }
+            Err(()) => 1,
+        }
     })
 }
 /// # Safety
@@ -369,6 +393,9 @@ pub unsafe extern "C" fn menu_rust_calloc(
     output: *mut *mut c_void,
 ) -> c_int {
     guarded(1, || {
+        if output.is_null() {
+            return 1;
+        }
         let Some(bytes) = count.checked_mul(bytes) else {
             return 1;
         };
@@ -390,12 +417,16 @@ pub unsafe extern "C" fn menu_rust_realloc(
     output: *mut *mut c_void,
 ) -> c_int {
     guarded(1, || {
+        if output.is_null() {
+            return 1;
+        }
         let result = if object.is_null() {
             allocate(bytes, false)
         } else if bytes == 0 {
             unsafe { free(object) }.map(|()| ptr::null_mut())
         } else {
             let heap = HEAP.get();
+            #[cfg(windows)]
             if heap.is_null() {
                 return 1;
             }
@@ -430,7 +461,7 @@ pub unsafe extern "C" fn menu_rust_strndup(
     output: *mut *mut c_char,
 ) -> c_int {
     guarded(1, || {
-        if value.is_null() {
+        if value.is_null() || output.is_null() {
             return 1;
         }
         let mut length = 0;
@@ -461,6 +492,9 @@ pub unsafe extern "C" fn menu_rust_fopen(
     output: *mut *mut c_void,
 ) -> c_int {
     guarded(1, || {
+        if output.is_null() {
+            return 1;
+        }
         let (Ok(path), Ok(mode)) = (unsafe { wide(path) }, unsafe { wide(mode) }) else {
             return 1;
         };
@@ -479,7 +513,11 @@ pub unsafe extern "C" fn menu_rust_fopen(
 /// `file` is a registered, open CRT FILE pointer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn menu_rust_fclose(file: *mut c_void) -> c_int {
-    guarded(1, || {
+    guarded(-1, || {
+        if file.is_null() {
+            errno(22);
+            return -1;
+        }
         let result = unsafe { fclose(file) };
         disown(file, FILE);
         result
@@ -495,6 +533,9 @@ pub unsafe extern "C" fn menu_rust_open(
     output: *mut c_int,
 ) -> c_int {
     guarded(1, || {
+        if output.is_null() {
+            return 1;
+        }
         let Ok(path) = (unsafe { wide(path) }) else {
             return 1;
         };
@@ -552,6 +593,10 @@ struct Directory {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn menu_rust_opendir(path: *const c_char, output: *mut *mut c_void) -> c_int {
     guarded(1, || {
+        if output.is_null() {
+            errno(22);
+            return 1;
+        }
         let Ok(path) = (unsafe { text(path) }) else {
             return 1;
         };
@@ -592,7 +637,7 @@ pub unsafe extern "C" fn menu_rust_readdir(
     output: *mut *mut Dirent,
 ) -> c_int {
     guarded(1, || {
-        if directory.is_null() {
+        if directory.is_null() || output.is_null() {
             errno(22);
             return 1;
         }
@@ -687,6 +732,9 @@ pub unsafe extern "C" fn menu_rust_body(
     accepts: *mut bool,
 ) -> c_int {
     guarded(1, || {
+        if body.is_null() || accepts.is_null() {
+            return 1;
+        }
         if unsafe { free((*body).cast()) }.is_err() {
             return 1;
         }

@@ -220,11 +220,20 @@ impl Audio<'_> {
                 }
                 mask |= 1 << channel;
             }
-            for index in 0..request.tag_count as usize {
-                self.wave_tags.push((
-                    text(*request.tags.add(index * 2)),
-                    text(*request.tags.add(index * 2 + 1)),
-                ));
+            if request.output.is_null() {
+                return Err(EINVAL);
+            }
+            let tag_count = usize::try_from(request.tag_count).map_err(|_| EINVAL)?;
+            if tag_count > 0 && request.tags.is_null() {
+                return Err(EINVAL);
+            }
+            for index in 0..tag_count {
+                let key = *request.tags.add(index * 2);
+                if key.is_null() {
+                    return Err(EINVAL);
+                }
+                self.wave_tags
+                    .push((text(key), text(*request.tags.add(index * 2 + 1))));
             }
             let file = File::create(text(request.output)).map_err(|error| open_error(&error))?;
             self.wave = Some(
@@ -325,10 +334,15 @@ impl Audio<'_> {
                 (*stream).codecpar(),
                 self.encoder,
             ))?;
-            for i in 0..request.tag_count as usize {
+            let tag_count = usize::try_from(request.tag_count).map_err(|_| EINVAL)?;
+            for i in 0..tag_count {
+                let key = *request.tags.add(i * 2);
+                if key.is_null() {
+                    return Err(EINVAL);
+                }
                 done(av_dict_set(
                     (*self.output).metadata_ptr(),
-                    *request.tags.add(i * 2),
+                    key,
                     *request.tags.add(i * 2 + 1),
                     0,
                 ))?;
@@ -441,8 +455,11 @@ impl Audio<'_> {
             if self.channels <= 0 || self.rate <= 0 || !matches!(self.bits, 16 | 20 | 24) {
                 return Err(EINVAL);
             }
-            // Raw 24-bit and 32-bit outputs read the packed buffer as 32-bit samples.
-            if self.bits == 16 && matches!(request.output_format, 2 | 4) {
+            // Raw 24-bit and 32-bit outputs read the packed buffer as 32-bit samples,
+            // while raw 16-bit output reads it as 16-bit samples.
+            if (self.bits == 16 && matches!(request.output_format, 2 | 4))
+                || (self.bits != 16 && request.output_format == 3)
+            {
                 return Err(EINVAL);
             }
             self.input_format = (*frame).format();
@@ -670,7 +687,16 @@ impl Audio<'_> {
                     self.encode_fifo(call, false)?;
                 }
                 if !self.md5.is_null() {
-                    av_md5_update(self.md5, packed, values * 2);
+                    if self.bits == 16 {
+                        av_md5_update(self.md5, packed, values * 2);
+                    } else {
+                        let mut md5_bytes = Vec::with_capacity(values * 3);
+                        for index in 0..values {
+                            let value = read_unaligned_sample::<u32>(packed, index) >> 8;
+                            md5_bytes.extend_from_slice(&value.to_le_bytes()[..3]);
+                        }
+                        av_md5_update(self.md5, md5_bytes.as_ptr(), md5_bytes.len());
+                    }
                 }
                 if let Some(file) = &mut self.file {
                     if request.output_format == 2 {

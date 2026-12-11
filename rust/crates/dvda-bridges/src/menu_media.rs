@@ -63,12 +63,24 @@ unsafe fn packets(
                 done(status)?;
                 if end {
                     let packet_size = usize::try_from((*packet).size()).map_err(|_| INVALID)?;
-                    let bytes = std::slice::from_raw_parts((*packet).data(), packet_size);
+                    let data = (*packet).data();
+                    if packet_size > 0 && data.is_null() {
+                        return Err(INVALID);
+                    }
+                    let bytes = if packet_size == 0 {
+                        &[][..]
+                    } else {
+                        std::slice::from_raw_parts(data, packet_size)
+                    };
                     if !bytes.ends_with(&[0, 0, 1, 0xb7]) {
                         done(av_grow_packet(packet, 4))?;
+                        let grown = (*packet).data();
+                        if grown.is_null() {
+                            return Err(INVALID);
+                        }
                         ptr::copy_nonoverlapping(
                             [0, 0, 1, 0xb7].as_ptr(),
-                            (*packet).data().add(packet_size),
+                            grown.add(packet_size),
                             4,
                         );
                     }
@@ -230,7 +242,7 @@ unsafe fn create(
             .take(4095)
             .read_line(&mut header)
             .map_err(|_| EIO)?;
-        if !header.starts_with("YUV4MPEG2 ") {
+        if !header.starts_with("YUV4MPEG2 ") || !header.ends_with('\n') {
             return Err(INVALID);
         }
         let token = |key: char| {
@@ -266,8 +278,12 @@ unsafe fn create(
             return Err(INVALID);
         }
         let mut line = String::new();
-        reader.read_line(&mut line).map_err(|_| EIO)?;
-        if !line.starts_with("FRAME") {
+        reader
+            .by_ref()
+            .take(4095)
+            .read_line(&mut line)
+            .map_err(|_| EIO)?;
+        if !line.starts_with("FRAME") || !line.ends_with('\n') {
             return Err(INVALID);
         }
         let mut s = State {

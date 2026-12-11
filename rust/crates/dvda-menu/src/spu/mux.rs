@@ -133,23 +133,45 @@ fn be16(value: u16) -> [u8; 2] {
     value.to_be_bytes()
 }
 
-fn write_string(data: &mut [u8], at: &mut usize, text: &str) {
-    for byte in text.bytes() {
-        data[*at] = byte;
-        *at += 1;
-    }
-    data[*at] = 0;
+fn write_byte(data: &mut [u8], at: &mut usize, value: u8) -> Result<(), String> {
+    let slot = data
+        .get_mut(*at)
+        .ok_or_else(|| "dvdauthor-data exceeds sector payload".to_owned())?;
+    *slot = value;
     *at += 1;
+    Ok(())
 }
 
-fn write_short(data: &mut [u8], at: &mut usize, value: u16) {
-    data[*at..*at + 2].copy_from_slice(&value.to_be_bytes());
-    *at += 2;
+fn write_string(data: &mut [u8], at: &mut usize, text: &str) -> Result<(), String> {
+    let bytes = text.as_bytes();
+    let end = (*at)
+        .checked_add(bytes.len() + 1)
+        .filter(|&end| end <= data.len())
+        .ok_or_else(|| "dvdauthor-data exceeds sector payload".to_owned())?;
+    data[*at..end - 1].copy_from_slice(bytes);
+    data[end - 1] = 0;
+    *at = end;
+    Ok(())
 }
 
-fn write_long(data: &mut [u8], at: &mut usize, value: u32) {
-    data[*at..*at + 4].copy_from_slice(&value.to_be_bytes());
-    *at += 4;
+fn write_short(data: &mut [u8], at: &mut usize, value: u16) -> Result<(), String> {
+    let end = (*at)
+        .checked_add(2)
+        .filter(|&end| end <= data.len())
+        .ok_or_else(|| "dvdauthor-data exceeds sector payload".to_owned())?;
+    data[*at..end].copy_from_slice(&value.to_be_bytes());
+    *at = end;
+    Ok(())
+}
+
+fn write_long(data: &mut [u8], at: &mut usize, value: u32) -> Result<(), String> {
+    let end = (*at)
+        .checked_add(4)
+        .filter(|&end| end <= data.len())
+        .ok_or_else(|| "dvdauthor-data exceeds sector payload".to_owned())?;
+    data[*at..end].copy_from_slice(&value.to_be_bytes());
+    *at = end;
+    Ok(())
 }
 
 struct Mux {
@@ -262,7 +284,7 @@ impl Mux {
             };
             self.subno += 1;
             self.lastgts = duegt.cast_unsigned();
-            self.write_dvdauthor_data(&mut current);
+            self.write_dvdauthor_data(&mut current)?;
             self.write_subpicture(&current, &sub_size);
         }
         Ok(())
@@ -272,7 +294,7 @@ impl Mux {
         clippy::too_many_lines,
         reason = "The private metadata sector is serialized in protocol order in one pass"
     )]
-    fn write_dvdauthor_data(&mut self, spu: &mut SubPicture) {
+    fn write_dvdauthor_data(&mut self, spu: &mut SubPicture) -> Result<(), String> {
         let pdl = SECTOR_SIZE - 6 - 10 - 4;
         self.write_start(MPID_PACK);
         let mut header = [0u8; 32];
@@ -281,17 +303,14 @@ impl Mux {
         self.write(&header[..10]);
         self.write(&[0, 0, 1, MPID_PAD.to_le_bytes()[0]]);
         self.write(&[(pdl >> 8).to_le_bytes()[0], pdl.to_le_bytes()[0]]);
-        let sector = &mut self.sector;
-        sector[..pdl].fill(0xff);
+        let sector = &mut self.sector[..pdl];
+        sector.fill(0xff);
         let mut at = 0usize;
-        write_string(sector, &mut at, "dvdauthor-data");
-        sector[at] = 2;
-        at += 1;
-        sector[at] = 1;
-        at += 1;
-        sector[at] = SUB_STREAM;
-        at += 1;
-        write_long(sector, &mut at, spu.spts.cast_unsigned());
+        write_string(sector, &mut at, "dvdauthor-data")?;
+        write_byte(sector, &mut at, 2)?;
+        write_byte(sector, &mut at, 1)?;
+        write_byte(sector, &mut at, SUB_STREAM)?;
+        write_long(sector, &mut at, spu.spts.cast_unsigned())?;
         write_long(
             sector,
             &mut at,
@@ -300,23 +319,29 @@ impl Mux {
             } else {
                 (spu.sd + spu.spts).cast_unsigned()
             },
-        );
-        sector[at] = 1;
-        at += 1;
-        sector[at] = u8::try_from(spu.numpal).expect("master palette is limited to 16 entries");
-        at += 1;
+        )?;
+        write_byte(sector, &mut at, 1)?;
+        write_byte(
+            sector,
+            &mut at,
+            u8::try_from(spu.numpal).map_err(|_| "master palette overflow".to_owned())?,
+        )?;
         for color in spu.masterpal.iter().take(spu.numpal) {
             let color = *color;
-            sector[at] = u8::try_from(color.y()).expect("Y is byte-ranged");
-            sector[at + 1] = u8::try_from(color.cr()).expect("Cr is byte-ranged");
-            sector[at + 2] = u8::try_from(color.cb()).expect("Cb is byte-ranged");
-            at += 3;
+            write_byte(sector, &mut at, u8::try_from(color.y()).unwrap())?;
+            write_byte(sector, &mut at, u8::try_from(color.cr()).unwrap())?;
+            write_byte(sector, &mut at, u8::try_from(color.cb()).unwrap())?;
         }
         if spu.numgroups != 0 {
-            sector[at] = 2;
-            at += 1;
-            sector[at] = u8::try_from(spu.numgroups).expect("button groups are limited to three");
-            at += 1;
+            if spu.numgroups > 3 {
+                return Err(format!("too many button groups: {}", spu.numgroups));
+            }
+            write_byte(sector, &mut at, 2)?;
+            write_byte(
+                sector,
+                &mut at,
+                u8::try_from(spu.numgroups).map_err(|_| "button group overflow".to_owned())?,
+            )?;
             for group in 0..spu.numgroups {
                 let mut words = [0u16; 4];
                 for slot in (0..4).rev() {
@@ -326,11 +351,22 @@ impl Mux {
                             *word <<= 4;
                         }
                     } else {
-                        let highlight = spu.hlt.pal[usize::try_from((entry >> 8) & 0xFF).unwrap()];
-                        let select = spu.sel.pal[usize::try_from(entry & 0xFF).unwrap()];
-                        let highlight_index =
-                            u16::try_from(spu.find_master_pal(highlight)).unwrap();
-                        let select_index = u16::try_from(spu.find_master_pal(select)).unwrap();
+                        let highlight = usize::try_from((entry >> 8) & 0xFF)
+                            .ok()
+                            .and_then(|idx| spu.hlt.pal.get(idx))
+                            .copied()
+                            .ok_or_else(|| {
+                                "button highlight palette index out of range".to_owned()
+                            })?;
+                        let select = usize::try_from(entry & 0xFF)
+                            .ok()
+                            .and_then(|idx| spu.sel.pal.get(idx))
+                            .copied()
+                            .ok_or_else(|| "button select palette index out of range".to_owned())?;
+                        let highlight_index = u16::try_from(spu.find_master_pal(highlight)?)
+                            .map_err(|_| "master palette index out of range".to_owned())?;
+                        let select_index = u16::try_from(spu.find_master_pal(select)?)
+                            .map_err(|_| "master palette index out of range".to_owned())?;
                         words[0] = (words[0] << 4) | highlight_index;
                         words[1] = (words[1] << 4) | u16::from(highlight.a >> 4);
                         words[2] = (words[2] << 4) | select_index;
@@ -338,42 +374,57 @@ impl Mux {
                     }
                 }
                 for word in words {
-                    write_short(sector, &mut at, word);
+                    write_short(sector, &mut at, word)?;
                 }
             }
         }
         if !spu.buttons.is_empty() {
-            sector[at] = 3;
-            at += 1;
-            sector[at] = u8::try_from(spu.buttons.len()).expect("button count is limited to 36");
-            at += 1;
+            if spu.buttons.len() > 36 {
+                return Err(format!("too many buttons: {} (max 36)", spu.buttons.len()));
+            }
+            write_byte(sector, &mut at, 3)?;
+            write_byte(
+                sector,
+                &mut at,
+                u8::try_from(spu.buttons.len()).map_err(|_| "too many buttons".to_owned())?,
+            )?;
             for (index, button) in spu.buttons.iter().enumerate() {
-                write_string(sector, &mut at, button.name.as_deref().unwrap_or(""));
-                write_short(sector, &mut at, 0);
-                sector[at] = u8::from(button.autoaction);
-                at += 1;
-                sector[at] = u8::try_from(button.group).expect("button group is validated");
-                at += 1;
+                if button.r.x1 < button.r.x0 || button.r.y1 < button.r.y0 {
+                    return Err("invalid button rectangle".into());
+                }
+                write_string(sector, &mut at, button.name.as_deref().unwrap_or(""))?;
+                write_short(sector, &mut at, 0)?;
+                write_byte(sector, &mut at, u8::from(button.autoaction))?;
+                write_byte(
+                    sector,
+                    &mut at,
+                    u8::try_from(button.group)
+                        .map_err(|_| format!("invalid button group: {}", button.group))?,
+                )?;
                 write_short(
                     sector,
                     &mut at,
-                    u16::try_from(button.r.x0).expect("button x0 is validated"),
-                );
+                    u16::try_from(button.r.x0)
+                        .map_err(|_| format!("invalid button x0: {}", button.r.x0))?,
+                )?;
                 write_short(
                     sector,
                     &mut at,
-                    u16::try_from(button.r.y0).expect("button y0 is validated"),
-                );
+                    u16::try_from(button.r.y0)
+                        .map_err(|_| format!("invalid button y0: {}", button.r.y0))?,
+                )?;
                 write_short(
                     sector,
                     &mut at,
-                    u16::try_from(button.r.x1).expect("button x1 is validated"),
-                );
+                    u16::try_from(button.r.x1)
+                        .map_err(|_| format!("invalid button x1: {}", button.r.x1))?,
+                )?;
                 write_short(
                     sector,
                     &mut at,
-                    u16::try_from(button.r.y1).expect("button y1 is validated"),
-                );
+                    u16::try_from(button.r.y1)
+                        .map_err(|_| format!("invalid button y1: {}", button.r.y1))?,
+                )?;
                 let first = if index == 0 { spu.buttons.len() } else { index };
                 let second = if index + 1 == spu.buttons.len() {
                     1
@@ -384,14 +435,15 @@ impl Mux {
                 let down = button.down.clone().unwrap_or_else(|| second.to_string());
                 let left = button.left.clone().unwrap_or_else(|| first.to_string());
                 let right = button.right.clone().unwrap_or_else(|| second.to_string());
-                write_string(sector, &mut at, &up);
-                write_string(sector, &mut at, &down);
-                write_string(sector, &mut at, &left);
-                write_string(sector, &mut at, &right);
+                write_string(sector, &mut at, &up)?;
+                write_string(sector, &mut at, &down)?;
+                write_string(sector, &mut at, &left)?;
+                write_string(sector, &mut at, &right)?;
             }
         }
         let data = self.sector[..pdl].to_vec();
         self.write(&data);
+        Ok(())
     }
 
     fn write_subpicture(&mut self, spu: &SubPicture, sub: &[u8]) {

@@ -408,13 +408,14 @@ pub(crate) fn compile(statements: &[Statement], context: VmContext) -> Result<Ve
                 if *register > 15 {
                     return Err(format!("GPRM {register} out of range"));
                 }
+                let [hi, lo] = value.to_be_bytes();
                 [
                     0x71,
                     0x00,
                     0x00,
                     u8::try_from(*register).unwrap(),
-                    0x00,
-                    value.to_le_bytes()[0],
+                    hi,
+                    lo,
                     0x00,
                     0x00,
                 ]
@@ -440,16 +441,24 @@ pub(crate) fn compile(statements: &[Statement], context: VmContext) -> Result<Ve
                     u8::try_from(*menu).unwrap(),
                 ]
             }
-            Statement::JumpTrack { group, track } => [
-                0x30,
-                0x0a,
-                0x00,
-                group.to_le_bytes()[0],
-                0x00,
-                track.to_le_bytes()[0],
-                0x00,
-                0x00,
-            ],
+            Statement::JumpTrack { group, track } => {
+                if !(1..=9).contains(group) {
+                    return Err(format!("jump track group {group} out of range (1..=9)"));
+                }
+                if !(1..=99).contains(track) {
+                    return Err(format!("jump track {track} out of range (1..=99)"));
+                }
+                [
+                    0x30,
+                    0x0a,
+                    0x00,
+                    u8::try_from(*group).unwrap(),
+                    0x00,
+                    u8::try_from(*track).unwrap(),
+                    0x00,
+                    0x00,
+                ]
+            }
             Statement::Exit => [0x30, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
             Statement::Resume => [0x20, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x16],
         };
