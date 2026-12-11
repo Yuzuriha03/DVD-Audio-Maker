@@ -25,7 +25,13 @@ use crate::{
     media::Request,
     win,
 };
-use std::{ffi::c_void, fs::File, io::Write, ptr};
+use std::{
+    ffi::c_void,
+    fs::File,
+    io::{BufWriter, Write},
+    ptr,
+};
+const STREAM_BUF_CAPACITY: usize = 256 * 1024;
 pub(crate) fn open_error(error: &std::io::Error) -> i32 {
     match error.kind() {
         std::io::ErrorKind::NotFound => -2,
@@ -43,6 +49,19 @@ pub(crate) fn open_error(error: &std::io::Error) -> i32 {
 // FFmpeg planes and packed conversion buffers may be byte-aligned; this helper only reads unaligned.
 unsafe fn read_unaligned_sample<T>(base: *const u8, index: usize) -> T {
     unsafe { ptr::read_unaligned(base.cast::<T>().add(index)) }
+}
+
+/// Pack 24-bit little-endian samples from aligned/unaligned 32-bit left-aligned words.
+///
+/// # Safety
+/// `src` must be readable for `values` 32-bit words.
+unsafe fn pack_u24_le(dst: &mut Vec<u8>, src: *const u8, values: usize) {
+    dst.clear();
+    dst.reserve(values * 3);
+    for index in 0..values {
+        let value = unsafe { read_unaligned_sample::<u32>(src, index) >> 8 };
+        dst.extend_from_slice(&value.to_le_bytes()[..3]);
+    }
 }
 #[derive(Clone, Copy)]
 pub struct PcmFormat {
@@ -70,15 +89,31 @@ pub trait PcmSink {
     fn finish(&mut self) -> Result<(), i32>;
 }
 
+#[derive(Clone, Copy)]
+enum PackedSource {
+    Quantized,
+    Converted,
+    Resampled,
+}
+
 struct Audio<'a> {
     decoder: *mut Context,
     frame: *mut Frame,
     packet: *mut Packet,
+    encode_frame: *mut Frame,
+    encode_packet: *mut Packet,
     swr: *mut c_void,
+    swr_data: *mut *mut u8,
+    swr_capacity: i32,
     md5: *mut c_void,
-    file: Option<File>,
-    wave: Option<dvda_audio::writer::Writer<File>>,
+    file: Option<BufWriter<File>>,
+    wave: Option<dvda_audio::writer::Writer<BufWriter<File>>>,
     wave_tags: Vec<(String, String)>,
+    scratch_converted: Vec<i32>,
+    scratch_quantized: Vec<i16>,
+    scratch_bytes: Vec<u8>,
+    scratch_pcm: Vec<i32>,
+    pcm_samples: Vec<f64>,
     rate: i32,
     bits: i32,
     channels: i32,
@@ -109,6 +144,9 @@ impl Drop for Audio<'_> {
             av_audio_fifo_free(self.fifo);
             avcodec_free_context(&raw mut self.encoder);
             avcodec_free_context(&raw mut self.decoder);
+            self.free_swr_buffer();
+            av_frame_free(&raw mut self.encode_frame);
+            av_packet_free(&raw mut self.encode_packet);
             av_frame_free(&raw mut self.frame);
             av_packet_free(&raw mut self.packet);
             swr_free(&raw mut self.swr);
@@ -117,6 +155,31 @@ impl Drop for Audio<'_> {
     }
 }
 impl Audio<'_> {
+    /// Free any cached resampler output buffer array.
+    ///
+    /// # Safety
+    /// `self.swr_data` must be either null or allocated via `av_samples_alloc_array_and_samples`.
+    unsafe fn free_swr_buffer(&mut self) {
+        unsafe {
+            if !self.swr_data.is_null() {
+                av_freep(self.swr_data.cast());
+                av_freep((&raw mut self.swr_data).cast());
+            }
+            self.swr_capacity = 0;
+        }
+    }
+    /// Return the raw byte pointer for the selected converted sample buffer.
+    ///
+    /// # Safety
+    /// When `source` is `PackedSource::Resampled`, `self.swr_data` must be non-null and hold a valid
+    /// plane pointer at index 0.
+    unsafe fn packed_ptr(&self, source: PackedSource) -> *const u8 {
+        match source {
+            PackedSource::Quantized => self.scratch_quantized.as_ptr().cast::<u8>(),
+            PackedSource::Converted => self.scratch_converted.as_ptr().cast::<u8>(),
+            PackedSource::Resampled => unsafe { *self.swr_data },
+        }
+    }
     /// # Safety
     /// `self.encoder` must be an open encoder owned by `self`. `frame` is sent to it as-is: it
     /// must be a valid frame for that encoder, or NULL to flush. The caller keeps ownership of
@@ -124,34 +187,33 @@ impl Audio<'_> {
     unsafe fn encode(&mut self, frame: *mut Frame) -> Result<(), i32> {
         unsafe {
             done(avcodec_send_frame(self.encoder, frame))?;
-            let mut packet = av_packet_alloc();
-            if packet.is_null() {
-                return Err(ENOMEM);
-            }
-            let result = (|| {
-                loop {
-                    let status = avcodec_receive_packet(self.encoder, packet);
-                    if status == EOF || status == EAGAIN {
-                        return Ok(());
-                    }
-                    done(status)?;
-                    av_packet_rescale_ts(
-                        packet,
-                        (*self.encoder).time_base(),
-                        (*streams(self.output)[0]).time_base(),
-                    );
-                    *(*packet).stream_index_ptr() = 0;
-                    done(av_interleaved_write_frame(self.output, packet))?;
-                    av_packet_unref(packet);
+            if self.encode_packet.is_null() {
+                self.encode_packet = av_packet_alloc();
+                if self.encode_packet.is_null() {
+                    return Err(ENOMEM);
                 }
-            })();
-            av_packet_free(&raw mut packet);
-            result
+            }
+            let packet = self.encode_packet;
+            loop {
+                let status = avcodec_receive_packet(self.encoder, packet);
+                if status == EOF || status == EAGAIN {
+                    return Ok(());
+                }
+                done(status)?;
+                av_packet_rescale_ts(
+                    packet,
+                    (*self.encoder).time_base(),
+                    (*streams(self.output)[0]).time_base(),
+                );
+                *(*packet).stream_index_ptr() = 0;
+                done(av_interleaved_write_frame(self.output, packet))?;
+                av_packet_unref(packet);
+            }
         }
     }
     /// # Safety
     /// `self.encoder` and `self.fifo` must be the live objects set up by this converter's
-    /// initialization. Frames created here are freed before return.
+    /// initialization. Reusable encoder frames are freed on drop.
     unsafe fn encode_fifo(&mut self, call: &Call, flush: bool) -> Result<(), i32> {
         unsafe {
             let size = if (*self.encoder).frame_size() == 0 {
@@ -159,6 +221,12 @@ impl Audio<'_> {
             } else {
                 (*self.encoder).frame_size()
             };
+            if self.encode_frame.is_null() {
+                self.encode_frame = av_frame_alloc();
+                if self.encode_frame.is_null() {
+                    return Err(ENOMEM);
+                }
+            }
             loop {
                 let remaining = av_audio_fifo_size(self.fifo);
                 if remaining < size && (!flush || remaining == 0) {
@@ -168,37 +236,32 @@ impl Audio<'_> {
                     return Err(EXIT);
                 }
                 let count = size.min(remaining);
-                let mut frame = av_frame_alloc();
-                if frame.is_null() {
-                    return Err(ENOMEM);
+                let frame = self.encode_frame;
+                av_frame_unref(frame);
+                *(*frame).nb_samples_ptr() = count;
+                *(*frame).format_ptr() = if self.bits == 16 {
+                    AV_SAMPLE_FMT_S16
+                } else {
+                    AV_SAMPLE_FMT_S32
+                };
+                *(*frame).sample_rate_ptr() = self.rate;
+                *(*frame).pts_ptr() = if (*self.encoder).frame_num() != 0 {
+                    self.samples - i64::from(remaining)
+                } else {
+                    0
+                };
+                done(av_channel_layout_copy(
+                    (*frame).ch_layout_ptr(),
+                    (*self.encoder).ch_layout_ptr(),
+                ))?;
+                done(av_frame_get_buffer(frame, 0))?;
+                if av_audio_fifo_read(self.fifo, (*frame).data().as_mut_ptr().cast(), count)
+                    != count
+                {
+                    return Err(EIO);
                 }
-                let result = (|| {
-                    *(*frame).nb_samples_ptr() = count;
-                    *(*frame).format_ptr() = if self.bits == 16 {
-                        AV_SAMPLE_FMT_S16
-                    } else {
-                        AV_SAMPLE_FMT_S32
-                    };
-                    *(*frame).sample_rate_ptr() = self.rate;
-                    *(*frame).pts_ptr() = if (*self.encoder).frame_num() != 0 {
-                        self.samples - i64::from(remaining)
-                    } else {
-                        0
-                    };
-                    done(av_channel_layout_copy(
-                        (*frame).ch_layout_ptr(),
-                        (*self.encoder).ch_layout_ptr(),
-                    ))?;
-                    done(av_frame_get_buffer(frame, 0))?;
-                    if av_audio_fifo_read(self.fifo, (*frame).data().as_mut_ptr().cast(), count)
-                        != count
-                    {
-                        return Err(EIO);
-                    }
-                    self.encode(frame)
-                })();
-                av_frame_free(&raw mut frame);
-                result?;
+                self.encode(frame)?;
+                av_frame_unref(frame);
             }
         }
     }
@@ -235,7 +298,10 @@ impl Audio<'_> {
                 self.wave_tags
                     .push((text(key), text(*request.tags.add(index * 2 + 1))));
             }
-            let file = File::create(text(request.output)).map_err(|error| open_error(&error))?;
+            let file = BufWriter::with_capacity(
+                STREAM_BUF_CAPACITY,
+                File::create(text(request.output)).map_err(|error| open_error(&error))?,
+            );
             self.wave = Some(
                 dvda_audio::writer::Writer::new(
                     file,
@@ -572,9 +638,10 @@ impl Audio<'_> {
                     if request.output.is_null() {
                         return Err(EINVAL);
                     }
-                    self.file = Some(
+                    self.file = Some(BufWriter::with_capacity(
+                        STREAM_BUF_CAPACITY,
                         File::create(text(request.output)).map_err(|error| open_error(&error))?,
-                    );
+                    ));
                 }
                 self.initialized = true;
             }
@@ -592,158 +659,155 @@ impl Audio<'_> {
             };
             let capacity = swr_get_out_samples(self.swr, input_count);
             done(capacity)?;
-            let mut data = ptr::null_mut();
-            done(av_samples_alloc_array_and_samples(
-                &raw mut data,
-                ptr::null_mut(),
-                self.channels,
-                capacity.max(1),
-                self.format,
-                0,
-            ))?;
-            let result = (|| {
-                let count = swr_convert(
-                    self.swr,
-                    data,
-                    capacity.max(1),
-                    if frame.is_null() {
-                        ptr::null()
-                    } else {
-                        (*frame).extended_data().cast()
-                    },
-                    input_count,
-                );
-                done(count)?;
-                if count == 0 {
-                    return Ok(());
-                }
-                let sample_count = usize::try_from(count).map_err(|_| EINVAL)?;
-                let channels = usize::try_from(self.channels).map_err(|_| EINVAL)?;
-                let values = sample_count.checked_mul(channels).ok_or(ENOMEM)?;
-                let max_values = usize::try_from(isize::MAX).map_err(|_| ENOMEM)? / 4;
-                if values > max_values {
-                    return Err(ENOMEM);
-                }
-                let mut converted = Vec::<i32>::new();
-                let mut quantized = Vec::<i16>::new();
-                let packed = if let Some(dither) = &mut self.dither {
-                    let plane = *data;
-                    if plane.is_null() {
-                        return Err(INVALID);
-                    }
-                    quantized.reserve(values);
-                    for index in 0..values {
-                        quantized.push(dither.quantize(read_unaligned_sample::<f64>(plane, index)));
-                    }
-                    quantized.as_ptr().cast::<u8>()
-                } else if self.bits == 20 {
-                    converted.reserve(values);
-                    for sample in 0..sample_count {
-                        for channel in 0..channels {
-                            let plane = *data.add(channel);
-                            if plane.is_null() {
-                                return Err(INVALID);
-                            }
-                            let value = read_unaligned_sample::<f64>(plane, sample);
-                            // The clamp guarantees the destination i32 range before quantization.
-                            #[expect(
-                                clippy::cast_possible_truncation,
-                                reason = "floor and clamp produce integral values in the 20-bit signed range before this cast"
-                            )]
-                            let quantized = (value * 524_288.0 + 0.5)
-                                .floor()
-                                .clamp(-524_288.0, 524_287.0)
-                                as i32;
-                            converted.push(quantized * 4096);
-                        }
-                    }
-                    converted.as_ptr().cast::<u8>()
+            let needed = capacity.max(1);
+            if needed > self.swr_capacity || self.swr_data.is_null() {
+                self.free_swr_buffer();
+                done(av_samples_alloc_array_and_samples(
+                    &raw mut self.swr_data,
+                    ptr::null_mut(),
+                    self.channels,
+                    needed,
+                    self.format,
+                    0,
+                ))?;
+                self.swr_capacity = needed;
+            }
+            let data = self.swr_data;
+            let count = swr_convert(
+                self.swr,
+                data,
+                needed,
+                if frame.is_null() {
+                    ptr::null()
                 } else {
-                    *data
-                };
-                if packed.is_null() {
+                    (*frame).extended_data().cast()
+                },
+                input_count,
+            );
+            done(count)?;
+            if count == 0 {
+                return Ok(());
+            }
+            let sample_count = usize::try_from(count).map_err(|_| EINVAL)?;
+            let channels = usize::try_from(self.channels).map_err(|_| EINVAL)?;
+            let values = sample_count.checked_mul(channels).ok_or(ENOMEM)?;
+            let max_values = usize::try_from(isize::MAX).map_err(|_| ENOMEM)? / 4;
+            if values > max_values {
+                return Err(ENOMEM);
+            }
+            let source = if let Some(dither) = &mut self.dither {
+                let plane = *data;
+                if plane.is_null() {
                     return Err(INVALID);
                 }
-                self.samples += i64::from(count);
-                if let Some(wave) = &mut self.wave {
-                    if self.bits == 16 {
-                        wave.write_frames(std::slice::from_raw_parts(packed, values * 2))
-                            .map_err(|error| open_error(&error))?;
-                    } else {
-                        let mut bytes = Vec::with_capacity(values * 3);
-                        for index in 0..values {
-                            let value = read_unaligned_sample::<u32>(packed, index) >> 8;
-                            bytes.extend_from_slice(&value.to_le_bytes()[..3]);
-                        }
-                        wave.write_frames(&bytes)
-                            .map_err(|error| open_error(&error))?;
-                    }
+                self.scratch_quantized.clear();
+                self.scratch_quantized.reserve(values);
+                for index in 0..values {
+                    self.scratch_quantized
+                        .push(dither.quantize(read_unaligned_sample::<f64>(plane, index)));
                 }
-                if !self.fifo.is_null() {
-                    let mut plane = packed.cast_mut();
-                    if av_audio_fifo_write(self.fifo, (&raw mut plane).cast(), count) != count {
-                        return Err(ENOMEM);
-                    }
-                    self.encode_fifo(call, false)?;
-                }
-                if !self.md5.is_null() {
-                    if self.bits == 16 {
-                        av_md5_update(self.md5, packed, values * 2);
-                    } else {
-                        let mut md5_bytes = Vec::with_capacity(values * 3);
-                        for index in 0..values {
-                            let value = read_unaligned_sample::<u32>(packed, index) >> 8;
-                            md5_bytes.extend_from_slice(&value.to_le_bytes()[..3]);
+                PackedSource::Quantized
+            } else if self.bits == 20 {
+                self.scratch_converted.clear();
+                self.scratch_converted.reserve(values);
+                for sample in 0..sample_count {
+                    for channel in 0..channels {
+                        let plane = *data.add(channel);
+                        if plane.is_null() {
+                            return Err(INVALID);
                         }
-                        av_md5_update(self.md5, md5_bytes.as_ptr(), md5_bytes.len());
-                    }
-                }
-                if let Some(file) = &mut self.file {
-                    if request.output_format == 2 {
-                        let mut bytes = Vec::with_capacity(values * 3);
-                        for i in 0..values {
-                            let value = read_unaligned_sample::<u32>(packed, i) >> 8;
-                            bytes.extend_from_slice(&value.to_le_bytes()[..3]);
-                        }
-                        file.write_all(&bytes).map_err(|_| EIO)?;
-                    } else {
-                        file.write_all(std::slice::from_raw_parts(
-                            packed,
-                            values * if request.output_format == 3 { 2 } else { 4 },
-                        ))
-                        .map_err(|_| EIO)?;
-                    }
-                }
-                if let Some(sink) = self.pcm_sink.as_deref_mut() {
-                    if self.bits == 16 {
-                        let mut pcm = Vec::with_capacity(values);
-                        for index in 0..values {
-                            pcm.push(i32::from(read_unaligned_sample::<i16>(packed, index)) << 8);
-                        }
-                        sink.write(&pcm)?;
-                    } else {
+                        let value = read_unaligned_sample::<f64>(plane, sample);
+                        // The clamp guarantees the destination i32 range before quantization.
                         #[expect(
-                            clippy::cast_ptr_alignment,
-                            reason = "This branch receives only FFmpeg-aligned S32 planes or Vec<i32>; i16 and f64 planes use other branches"
+                            clippy::cast_possible_truncation,
+                            reason = "floor and clamp produce integral values in the 20-bit signed range before this cast"
                         )]
-                        sink.write(std::slice::from_raw_parts(packed.cast::<i32>(), values))?;
+                        let quantized = (value * 524_288.0 + 0.5)
+                            .floor()
+                            .clamp(-524_288.0, 524_287.0)
+                            as i32;
+                        self.scratch_converted.push(quantized * 4096);
                     }
                 }
-                if self.samples - self.progress >= i64::from((self.rate / 4).max(1)) {
-                    self.progress = self.samples;
-                    call.message(
-                        3,
-                        &format!(
-                            "out_time_us={}",
-                            av_rescale(self.samples, 1_000_000, i64::from(self.rate))
-                        ),
+                PackedSource::Converted
+            } else {
+                PackedSource::Resampled
+            };
+            let packed = self.packed_ptr(source);
+            if packed.is_null() {
+                return Err(INVALID);
+            }
+            self.samples += i64::from(count);
+            if let Some(wave) = &mut self.wave {
+                if self.bits == 16 {
+                    wave.write_frames(std::slice::from_raw_parts(packed, values * 2))
+                        .map_err(|error| open_error(&error))?;
+                } else {
+                    pack_u24_le(&mut self.scratch_bytes, packed, values);
+                    wave.write_frames(&self.scratch_bytes)
+                        .map_err(|error| open_error(&error))?;
+                }
+            }
+            if !self.fifo.is_null() {
+                let mut plane = packed.cast_mut();
+                if av_audio_fifo_write(self.fifo, (&raw mut plane).cast(), count) != count {
+                    return Err(ENOMEM);
+                }
+                self.encode_fifo(call, false)?;
+            }
+            let packed = self.packed_ptr(source);
+            if !self.md5.is_null() {
+                if self.bits == 16 {
+                    av_md5_update(self.md5, packed, values * 2);
+                } else {
+                    pack_u24_le(&mut self.scratch_bytes, packed, values);
+                    av_md5_update(
+                        self.md5,
+                        self.scratch_bytes.as_ptr(),
+                        self.scratch_bytes.len(),
                     );
                 }
-                Ok(())
-            })();
-            av_freep(data.cast());
-            av_freep((&raw mut data).cast());
-            result
+            }
+            if let Some(file) = &mut self.file {
+                if request.output_format == 2 {
+                    pack_u24_le(&mut self.scratch_bytes, packed, values);
+                    file.write_all(&self.scratch_bytes).map_err(|_| EIO)?;
+                } else {
+                    file.write_all(std::slice::from_raw_parts(
+                        packed,
+                        values * if request.output_format == 3 { 2 } else { 4 },
+                    ))
+                    .map_err(|_| EIO)?;
+                }
+            }
+            if let Some(sink) = self.pcm_sink.as_deref_mut() {
+                if self.bits == 16 {
+                    self.scratch_pcm.clear();
+                    self.scratch_pcm.reserve(values);
+                    for index in 0..values {
+                        self.scratch_pcm
+                            .push(i32::from(read_unaligned_sample::<i16>(packed, index)) << 8);
+                    }
+                    sink.write(&self.scratch_pcm)?;
+                } else {
+                    #[expect(
+                        clippy::cast_ptr_alignment,
+                        reason = "This branch receives only FFmpeg-aligned S32 planes or Vec<i32>; i16 and f64 planes use other branches"
+                    )]
+                    sink.write(std::slice::from_raw_parts(packed.cast::<i32>(), values))?;
+                }
+            }
+            if self.samples - self.progress >= i64::from((self.rate / 4).max(1)) {
+                self.progress = self.samples;
+                call.message(
+                    3,
+                    &format!(
+                        "out_time_us={}",
+                        av_rescale(self.samples, 1_000_000, i64::from(self.rate))
+                    ),
+                );
+            }
+            Ok(())
         }
     }
     /// # Safety
@@ -804,10 +868,15 @@ impl Audio<'_> {
             if !bytes.len().is_multiple_of(frame_bytes) {
                 return Err(INVALID);
             }
-            let mut samples = Vec::new();
-            encoding.decode(bytes, &mut samples).map_err(|_| INVALID)?;
-            let frames = i32::try_from(samples.len() / channels).map_err(|_| EINVAL)?;
-            let sample_bytes = samples.len().checked_mul(size_of::<f64>()).ok_or(ENOMEM)?;
+            encoding
+                .decode(bytes, &mut self.pcm_samples)
+                .map_err(|_| INVALID)?;
+            let frames = i32::try_from(self.pcm_samples.len() / channels).map_err(|_| EINVAL)?;
+            let sample_bytes = self
+                .pcm_samples
+                .len()
+                .checked_mul(size_of::<f64>())
+                .ok_or(ENOMEM)?;
             av_frame_unref(self.frame);
             *(*self.frame).format_ptr() = AV_SAMPLE_FMT_DBL;
             *(*self.frame).sample_rate_ptr() = (*self.decoder).sample_rate();
@@ -818,7 +887,7 @@ impl Audio<'_> {
             ))?;
             done(av_frame_get_buffer(self.frame, 0))?;
             std::ptr::copy_nonoverlapping(
-                samples.as_ptr().cast::<u8>(),
+                self.pcm_samples.as_ptr().cast::<u8>(),
                 (*self.frame).data()[0],
                 sample_bytes,
             );
@@ -899,11 +968,20 @@ pub(crate) unsafe fn audio_input(
             decoder: avcodec_alloc_context3(codec),
             frame: av_frame_alloc(),
             packet: av_packet_alloc(),
+            encode_frame: ptr::null_mut(),
+            encode_packet: ptr::null_mut(),
             swr: ptr::null_mut(),
+            swr_data: ptr::null_mut(),
+            swr_capacity: 0,
             md5: ptr::null_mut(),
             file: None,
             wave: None,
             wave_tags: Vec::new(),
+            scratch_converted: Vec::new(),
+            scratch_quantized: Vec::new(),
+            scratch_bytes: Vec::new(),
+            scratch_pcm: Vec::new(),
+            pcm_samples: Vec::new(),
             rate: 0,
             bits: 0,
             channels: 0,
@@ -939,7 +1017,7 @@ pub(crate) unsafe fn audio_input(
             done(avcodec_open2(a.decoder, codec, ptr::null_mut()))?;
         }
         if let Some(reader) = &mut wave {
-            let mut bytes = vec![0; reader.format.block_align() * 4096];
+            let mut bytes = vec![0; reader.format.block_align() * 16384];
             loop {
                 if call.cancelled() {
                     return Err(EXIT);

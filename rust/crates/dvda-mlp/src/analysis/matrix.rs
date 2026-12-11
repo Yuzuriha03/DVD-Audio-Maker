@@ -7,29 +7,18 @@ pub(crate) struct MlpMatrixPrimitive {
 }
 
 #[allow(
-    clippy::cast_possible_truncation,
     clippy::cast_possible_wrap,
     clippy::cast_sign_loss,
-    reason = "Noise matrix coefficients deliberately pack signed values and channel indices into protocol-width bit patterns"
+    reason = "Noise LFSR advances protocol-width seed state without allocating sample buffers"
 )]
-pub(crate) fn mlp_matrix_noise(
-    seed: &mut u32,
-    count: usize,
-    shift: u32,
-    first: &mut [i32],
-    second: &mut [i32],
-) -> i32 {
-    if count > 160 || shift > 31 || first.len() < count || second.len() < count {
+pub(crate) fn mlp_matrix_noise_advance(seed: &mut u32, count: usize) -> i32 {
+    if count > 160 {
         return -1;
     }
     let mut state = *seed;
-    for (first, second) in first[..count].iter_mut().zip(&mut second[..count]) {
+    for _ in 0..count {
         let t = ((state as i32) >> 7) as u32;
-        let a = i32::from((t >> 8) as u8 as i8);
-        let b = i32::from(t as u8 as i8);
         state = ((((state & 127) << 11) ^ t) << 5) ^ t;
-        *first = (a as u32).wrapping_shl(shift) as i32;
-        *second = (b as u32).wrapping_shl(shift) as i32;
     }
     *seed = state;
     0
@@ -118,9 +107,10 @@ pub(crate) fn mlp_matrix_apply(args: MatrixApplyArgs<'_>) -> i32 {
         let p = &matrix[if inverse { matrix.len() - 1 - i } else { i }];
         let target = p.target as usize;
         let step = f64::from(1u32 << qss[target]);
+        let inv_step = 1.0 / step;
         let coefficients = p
             .coefficient
-            .map(|coefficient| f64::from(coefficient) / 16384.0);
+            .map(|coefficient| f64::from(coefficient) * (1.0 / 16384.0));
         for (n, (frame, bits)) in work[..count * channels]
             .chunks_exact_mut(channels)
             .zip(&mut bits[..count])
@@ -154,7 +144,7 @@ pub(crate) fn mlp_matrix_apply(args: MatrixApplyArgs<'_>) -> i32 {
                     value = f64::midpoint(value, 1.0).floor();
                 }
             } else {
-                value = (sum / step).floor() * step;
+                value = (sum * inv_step).floor() * step;
             }
             if !value.is_finite() || value < f64::from(i32::MIN) || value > f64::from(i32::MAX) {
                 return -1;

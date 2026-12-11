@@ -263,8 +263,6 @@ pub(crate) fn encode(
     }
     let mut channel_scratch = crate::pipeline::channels::ChannelScratch::default();
     let mut recycled_au: Vec<PlannedAu> = Vec::new();
-    let mut noise_left: Vec<i32> = Vec::new();
-    let mut noise_right: Vec<i32> = Vec::new();
     while frames < input.frames() {
         let mut span = restart_interval as usize;
         let is_restart = if cycle != 0 {
@@ -328,45 +326,46 @@ pub(crate) fn encode(
         {
             return Err(());
         }
-        let (pcm, count, bypass, bypass_bits, end_markers) = if let Some(m) = matrix.as_deref() {
-            let count = m.lengths[m.slot];
-            p.matrix_count = m.count as u32;
-            initial.matrix_count = m.count as u32;
-            p.matrix[..m.count].copy_from_slice(&m.matrix[..m.count]);
-            initial.matrix[..m.count].copy_from_slice(&m.matrix[..m.count]);
-            p.matrix_changed = u32::from(is_restart && m.selected_matrix);
-            initial.matrix_changed = p.matrix_changed;
-            for (ch, plan) in search.iter_mut().enumerate().take(channels) {
-                if m.original_scale {
-                    p.output_shift[ch] = m.scale.shift[ch] as i32;
-                    initial.output_shift[ch] = p.output_shift[ch];
+        let (pcm, count, bypass_slice, bypass_bits, end_markers) =
+            if let Some(m) = matrix.as_deref() {
+                let count = m.lengths[m.slot];
+                p.matrix_count = m.count as u32;
+                initial.matrix_count = m.count as u32;
+                p.matrix[..m.count].copy_from_slice(&m.matrix[..m.count]);
+                initial.matrix[..m.count].copy_from_slice(&m.matrix[..m.count]);
+                p.matrix_changed = u32::from(is_restart && m.selected_matrix);
+                initial.matrix_changed = p.matrix_changed;
+                for (ch, plan) in search.iter_mut().enumerate().take(channels) {
+                    if m.original_scale {
+                        p.output_shift[ch] = m.scale.shift[ch] as i32;
+                        initial.output_shift[ch] = p.output_shift[ch];
+                    }
+                    if m.joint_search && m.search_ready[ch] {
+                        *plan = Some(&m.prediction[ch]);
+                    }
                 }
-                if m.joint_search && m.search_ready[ch] {
-                    *plan = Some(&m.prediction[ch]);
+                (
+                    Cow::Borrowed(&m.pcm[m.offset * channels..(m.offset + count) * channels]),
+                    count,
+                    Some(&m.bypass[m.offset..m.offset + count]),
+                    m.bits,
+                    frames + count == input.frames(),
+                )
+            } else {
+                let remaining = input.frames() - input.position();
+                let mut capacity = input.au_samples();
+                if remaining > capacity && remaining < capacity + 8 {
+                    capacity = remaining - 8;
                 }
-            }
-            (
-                Cow::Borrowed(&m.pcm[m.offset * channels..(m.offset + count) * channels]),
-                count,
-                m.bypass[m.offset..m.offset + count].to_vec(),
-                m.bits,
-                frames + count == input.frames(),
-            )
-        } else {
-            let remaining = input.frames() - input.position();
-            let mut capacity = input.au_samples();
-            if remaining > capacity && remaining < capacity + 8 {
-                capacity = remaining - 8;
-            }
-            let count = capacity.min(remaining);
-            let chunk = input.read_chunk(count)?;
-            if chunk.samples.len() != count * channels {
-                return Err(());
-            }
-            let input_frames = chunk.frames;
-            let pcm = chunk.samples;
-            (pcm, count, Vec::new(), 0, frames + count == input_frames)
-        };
+                let count = capacity.min(remaining);
+                let chunk = input.read_chunk(count)?;
+                if chunk.samples.len() != count * channels {
+                    return Err(());
+                }
+                let input_frames = chunk.frames;
+                let pcm = chunk.samples;
+                (pcm, count, None, 0, frames + count == input_frames)
+            };
         let first = if is_restart && count >= 16 { 8 } else { 0 };
         p.flags = u32::from(is_restart || count != previous.blocksize as usize) * 2;
         p.blocksize = count as u32;
@@ -407,7 +406,10 @@ pub(crate) fn encode(
                 recycled.initial = initial;
                 recycled.main = p;
                 recycled.previous = previous;
-                recycled.bypass = bypass;
+                recycled.bypass.clear();
+                if let Some(bypass) = bypass_slice {
+                    recycled.bypass.extend_from_slice(bypass);
+                }
                 recycled.count = count;
                 recycled.bypass_bits = bypass_bits;
                 recycled.single_restart = is_restart && first == 0;
@@ -423,7 +425,7 @@ pub(crate) fn encode(
                 previous,
                 residual: Vec::new(),
                 unpredicted: Vec::new(),
-                bypass,
+                bypass: bypass_slice.map_or_else(Vec::new, <[u8]>::to_vec),
                 count,
                 bypass_bits,
                 single_restart: is_restart && first == 0,
@@ -469,18 +471,7 @@ pub(crate) fn encode(
         }
         previous = planned.main.clone();
         pending.au.push(planned);
-        noise_left.clear();
-        noise_left.resize(count, 0);
-        noise_right.clear();
-        noise_right.resize(count, 0);
-        if crate::analysis::matrix::mlp_matrix_noise(
-            &mut noise_seed,
-            count,
-            0,
-            &mut noise_left,
-            &mut noise_right,
-        ) != 0
-        {
+        if crate::analysis::matrix::mlp_matrix_noise_advance(&mut noise_seed, count) != 0 {
             return Err(());
         }
         au += 1;

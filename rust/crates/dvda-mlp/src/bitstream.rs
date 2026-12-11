@@ -89,8 +89,7 @@ impl Bits {
             }
         }
         self.width = bits % 16;
-        self.pending = u32::try_from(packed & ((1u64 << self.width) - 1))
-            .expect("pending bits are masked to at most 15 bits");
+        self.pending = (packed & ((1u64 << self.width) - 1) & 0x7fff) as u32;
     }
     pub(crate) fn seal(mut self, last: bool) -> Vec<u32> {
         if self.width != 0 {

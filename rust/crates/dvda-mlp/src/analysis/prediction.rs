@@ -13,10 +13,13 @@ pub(crate) struct MlpPredictState {
     pub residual: [f32; 4],
 }
 
-fn push(history: &mut [f32], value: f32) {
-    for i in (1..history.len()).rev() {
-        history[i] = history[i - 1];
-    }
+#[expect(
+    clippy::inline_always,
+    reason = "Fixed-size 4/8-tap shift register must inline into inner sample loops without slice-length dispatch"
+)]
+#[inline(always)]
+fn push<const N: usize>(history: &mut [f32; N], value: f32) {
+    history.copy_within(..N - 1, 1);
     history[0] = value;
 }
 
@@ -36,18 +39,9 @@ fn used_coefficients(coefficients: &[f64]) -> usize {
         .map_or(0, |index| index + 1)
 }
 
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "Arithmetic right shift computes an i32-bounded quotient in i64 to preserve negative-value rounding"
-)]
+#[inline]
 fn sar(value: i32, shift: u32) -> i32 {
-    let divisor = 1i64 << shift;
-    let v = i64::from(value);
-    (if v >= 0 {
-        v / divisor
-    } else {
-        -((-v + divisor - 1) / divisor)
-    }) as i32
+    value >> shift
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,14 +50,153 @@ pub(crate) enum PredictionOutcome {
     Fallback,
 }
 
+#[derive(Clone, Copy)]
+struct PredictParams {
+    qss: u32,
+    update_flag: u32,
+    inv_divisor: f64,
+    bound: f64,
+    direct: usize,
+    feedback: usize,
+}
+
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_precision_loss,
     reason = "Prediction deliberately uses the reference f32 state and truncating quantized-filter conversions"
 )]
+fn predict_fir_iir<const FULL_A: bool, const FULL_B: bool>(
+    a: &mut MlpPredictFilter,
+    filter: &mut MlpPredictFilter,
+    initial: MlpPredictState,
+    input: &[i32],
+    temporary: &mut [i32],
+    params: PredictParams,
+) -> (bool, MlpPredictState) {
+    let mut work = initial;
+    let mut fallback = false;
+    for (&sample, destination) in input.iter().zip(&mut *temporary) {
+        let mut prediction = 0.0;
+        if FULL_A {
+            for (&coefficient, &hist) in a.coefficient.iter().zip(&work.input) {
+                prediction += coefficient * f64::from(hist);
+            }
+        } else {
+            for (&coefficient, &hist) in a.coefficient[..params.direct]
+                .iter()
+                .zip(&work.input[..params.direct])
+            {
+                prediction += coefficient * f64::from(hist);
+            }
+        }
+        // Feedback taps accumulate from the highest index down, so
+        // truncating the prefix keeps the original accumulation order.
+        if FULL_B {
+            for (&coefficient, &residual) in
+                filter.coefficient[..4].iter().zip(&work.residual).rev()
+            {
+                prediction += coefficient * f64::from(residual);
+            }
+        } else {
+            for (&coefficient, &residual) in filter.coefficient[..params.feedback]
+                .iter()
+                .zip(&work.residual[..params.feedback])
+                .rev()
+            {
+                prediction += coefficient * f64::from(residual);
+            }
+        }
+        let residual = f64::from(sample) - prediction.floor();
+        let result = (residual * params.inv_divisor).ceil();
+        if !residual.is_finite()
+            || !(-2_147_483_647.0..=2_147_483_647.0).contains(&residual)
+            || result < -params.bound
+            || result >= params.bound
+        {
+            fallback = true;
+            break;
+        }
+        *destination = result as i32;
+        push(&mut work.input, sample as f32);
+        push(&mut work.residual, residual as f32);
+    }
+    if fallback {
+        work = initial;
+        for (&sample, destination) in input.iter().zip(temporary) {
+            *destination = sar(sample, params.qss);
+            push(&mut work.input, sample as f32);
+            push(&mut work.residual, sample as f32);
+        }
+        a.changed = u32::from(params.update_flag == 0);
+        a.order = 1;
+        a.coefficient[0] = 0.0;
+        filter.changed = u32::from(params.update_flag == 0);
+        filter.order = 0;
+    }
+    (fallback, work)
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    reason = "Prediction deliberately uses the reference f32 state and truncating quantized-filter conversions"
+)]
+fn predict_fir_only<const FULL_A: bool>(
+    a: &mut MlpPredictFilter,
+    initial: MlpPredictState,
+    input: &[i32],
+    temporary: &mut [i32],
+    params: PredictParams,
+) -> (bool, MlpPredictState) {
+    let mut work = initial;
+    let mut fallback = false;
+    for (&sample, destination) in input.iter().zip(&mut *temporary) {
+        let mut prediction = 0.0;
+        if FULL_A {
+            for (&coefficient, &hist) in a.coefficient.iter().zip(&work.input) {
+                prediction += coefficient * f64::from(hist);
+            }
+        } else {
+            for (&coefficient, &hist) in a.coefficient[..params.direct]
+                .iter()
+                .zip(&work.input[..params.direct])
+            {
+                prediction += coefficient * f64::from(hist);
+            }
+        }
+        let residual = -(prediction - f64::from(sample)).floor();
+        let result = (residual * params.inv_divisor).ceil();
+        if !residual.is_finite()
+            || !(-2_147_483_647.0..=2_147_483_647.0).contains(&residual)
+            || result < -params.bound
+            || result >= params.bound
+        {
+            fallback = true;
+            break;
+        }
+        *destination = result as i32;
+        push(&mut work.input, sample as f32);
+    }
+    if fallback {
+        work = initial;
+        for (&sample, destination) in input.iter().zip(temporary) {
+            *destination = sar(sample, params.qss);
+            push(&mut work.input, sample as f32);
+        }
+        a.changed = u32::from(params.update_flag == 0);
+        a.order = 1;
+        a.coefficient[0] = 0.0;
+    }
+    (fallback, work)
+}
+
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "Quantization bound checks scale the 24-bit integer threshold in binary64"
+)]
 pub(crate) fn mlp_predict_block(
     a: &mut MlpPredictFilter,
-    mut b: Option<&mut MlpPredictFilter>,
+    b: Option<&mut MlpPredictFilter>,
     state: &mut MlpPredictState,
     qss: u32,
     input: &[i32],
@@ -87,83 +220,60 @@ pub(crate) fn mlp_predict_block(
         return Err(());
     }
     let initial = *state;
-    let mut work = initial;
     let mut temporary = [0i32; 160];
-    let mut fallback = false;
-    let divisor = f64::from(1u32 << qss);
-    let bound = 8_388_608.0 / divisor;
+    let inv_divisor = 1.0 / f64::from(1u32 << qss);
     let direct = used_coefficients(&a.coefficient);
     let feedback = b
         .as_ref()
         .map_or(0, |filter| used_coefficients(&filter.coefficient[..4]));
-    for (&sample, destination) in input.iter().zip(&mut temporary) {
-        let mut prediction = 0.0;
-        if direct == a.coefficient.len() {
-            for (&coefficient, &sample) in a.coefficient.iter().zip(&work.input) {
-                prediction += coefficient * f64::from(sample);
-            }
-        } else {
-            for (&coefficient, &sample) in a.coefficient[..direct].iter().zip(&work.input[..direct])
-            {
-                prediction += coefficient * f64::from(sample);
-            }
+    let params = PredictParams {
+        qss,
+        update_flag,
+        inv_divisor,
+        bound: 8_388_608.0 * inv_divisor,
+        direct,
+        feedback,
+    };
+    let (fallback, work) = if let Some(filter) = b {
+        match (direct == 8, feedback == 4) {
+            (true, true) => predict_fir_iir::<true, true>(
+                a,
+                filter,
+                initial,
+                input,
+                &mut temporary[..count],
+                params,
+            ),
+            (true, false) => predict_fir_iir::<true, false>(
+                a,
+                filter,
+                initial,
+                input,
+                &mut temporary[..count],
+                params,
+            ),
+            (false, true) => predict_fir_iir::<false, true>(
+                a,
+                filter,
+                initial,
+                input,
+                &mut temporary[..count],
+                params,
+            ),
+            (false, false) => predict_fir_iir::<false, false>(
+                a,
+                filter,
+                initial,
+                input,
+                &mut temporary[..count],
+                params,
+            ),
         }
-        if let Some(filter) = b.as_ref() {
-            // Feedback taps accumulate from the highest index down, so
-            // truncating the prefix keeps the original accumulation order.
-            if feedback == 4 {
-                for (&coefficient, &residual) in
-                    filter.coefficient[..4].iter().zip(&work.residual).rev()
-                {
-                    prediction += coefficient * f64::from(residual);
-                }
-            } else {
-                for (&coefficient, &residual) in filter.coefficient[..feedback]
-                    .iter()
-                    .zip(&work.residual[..feedback])
-                    .rev()
-                {
-                    prediction += coefficient * f64::from(residual);
-                }
-            }
-        }
-        let residual = if b.is_some() {
-            f64::from(sample) - prediction.floor()
-        } else {
-            -(prediction - f64::from(sample)).floor()
-        };
-        let result = (residual / divisor).ceil();
-        if !residual.is_finite()
-            || !(-2_147_483_647.0..=2_147_483_647.0).contains(&residual)
-            || result < -bound
-            || result >= bound
-        {
-            fallback = true;
-            break;
-        }
-        *destination = result as i32;
-        push(&mut work.input, sample as f32);
-        if b.is_some() {
-            push(&mut work.residual, residual as f32);
-        }
-    }
-    if fallback {
-        work = initial;
-        for (&sample, destination) in input.iter().zip(&mut temporary) {
-            *destination = sar(sample, qss);
-            push(&mut work.input, sample as f32);
-            if b.is_some() {
-                push(&mut work.residual, sample as f32);
-            }
-        }
-        a.changed = u32::from(update_flag == 0);
-        a.order = 1;
-        a.coefficient[0] = 0.0;
-        if let Some(filter) = b.as_mut() {
-            filter.changed = u32::from(update_flag == 0);
-            filter.order = 0;
-        }
-    }
+    } else if direct == 8 {
+        predict_fir_only::<true>(a, initial, input, &mut temporary[..count], params)
+    } else {
+        predict_fir_only::<false>(a, initial, input, &mut temporary[..count], params)
+    };
     output[..count].copy_from_slice(&temporary[..count]);
     *state = work;
     Ok(if fallback {

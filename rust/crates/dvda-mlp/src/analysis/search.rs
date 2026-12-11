@@ -252,13 +252,14 @@ pub(crate) fn mlp_search_pool_select(
         best_k = trial_k;
     }
     if work.entry[selected].no_perturb == 0 {
+        let delta_scale = 2.0f64.powi(-(work.entry[selected].filter.precision as i32));
         for _ in 0..perturbations {
             let mut coefficients = [0.0; 4];
             let mut changed = false;
             let f = &mut work.entry[selected].filter;
             for (j, c) in coefficients.iter_mut().enumerate().take(f.order as usize) {
                 let delta = (mlp_search_rand(&mut work.rng) / 10922) as i32 - 1;
-                *c = f.coefficient[j] + f64::from(delta) * 2.0f64.powi(-(f.precision as i32));
+                *c = f.coefficient[j] + f64::from(delta) * delta_scale;
                 changed |= delta != 0;
             }
             if !changed || mlp_search_iir_stable(&coefficients, f.order as usize) != 1 {
@@ -621,12 +622,14 @@ pub(crate) fn mlp_search_feedback_state(
             return -1;
         }
         let q = if bits >= 15.0 { 15 } else { bits as u32 };
+        let scale = f64::from(1u32 << q);
+        let inv_scale = 1.0 / scale;
         for k in (1..=p).rev() {
             let mut v = matrix[k - 1][p];
             for (j, &value) in s.iter().enumerate().take(p).skip(k) {
                 v -= f64::from(value) * matrix[k - 1][j];
             }
-            let z = (v * 2.0f64.powi(-(q as i32)) + 0.5).floor() * 2.0f64.powi(q as i32);
+            let z = (v * inv_scale + 0.5).floor() * scale;
             if !z.is_finite() {
                 return -1;
             }
@@ -792,6 +795,19 @@ pub(crate) fn mlp_search_iir_stable(coefficient: &[f64; 4], order: usize) -> i32
     1
 }
 
+fn correlation_window() -> &'static [f64; 160] {
+    static WINDOW: std::sync::OnceLock<[f64; 160]> = std::sync::OnceLock::new();
+    WINDOW.get_or_init(|| {
+        let mut window = [0.0; 160];
+        for (n, w) in window.iter_mut().enumerate() {
+            let index = u32::try_from(n).expect("window index fits in u32") + 1;
+            let t = f64::from(index) * f64::from_bits(0x3f79_70e4_f80c_b872);
+            *w = (3.0 - (t + t)) * t * t;
+        }
+        window
+    })
+}
+
 #[allow(
     clippy::cast_precision_loss,
     reason = "Correlation deliberately stages signed PCM and integer energy through f32 before reference-compatible normalization"
@@ -805,7 +821,6 @@ pub(crate) fn mlp_search_correlation_extended(
     let mut r = [0.0; 50];
     let mut history = [0.0; 49];
     let mut y = [0.0; 209];
-    let mut window = [0.0; 160];
     let mut offset = 0usize;
     if lengths.is_empty() || order > 49 {
         return -1;
@@ -826,27 +841,26 @@ pub(crate) fn mlp_search_correlation_extended(
         }
         offset = end;
     }
-    for (n, w) in window.iter_mut().enumerate() {
-        let t = (n + 1) as f64 * f64::from_bits(0x3f79_70e4_f80c_b872);
-        *w = (3.0 - (t + t)) * t * t;
-    }
+    let window = correlation_window();
+    let last_block = lengths.len() - 1;
     offset = 0;
     for (b, &length) in lengths.iter().enumerate() {
         let step = 160 / length;
         y[..49].copy_from_slice(&history);
-        for (n, (sample, &pcm)) in y[49..49 + length]
-            .iter_mut()
-            .zip(&pcm[offset..offset + length])
-            .enumerate()
-        {
-            let w = if b == 0 {
-                window[n * step]
-            } else if b == lengths.len() - 1 {
-                window[159 - n * step]
-            } else {
-                1.0
-            };
-            *sample = f64::from(pcm as f32) * w;
+        let destination = &mut y[49..49 + length];
+        let source = &pcm[offset..offset + length];
+        if b == 0 {
+            for (n, (sample, &pcm)) in destination.iter_mut().zip(source).enumerate() {
+                *sample = f64::from(pcm as f32) * window[n * step];
+            }
+        } else if b == last_block {
+            for (n, (sample, &pcm)) in destination.iter_mut().zip(source).enumerate() {
+                *sample = f64::from(pcm as f32) * window[159 - n * step];
+            }
+        } else {
+            for (sample, &pcm) in destination.iter_mut().zip(source) {
+                *sample = f64::from(pcm as f32);
+            }
         }
         for (k, correlation) in r[..=order].iter_mut().enumerate() {
             let mut sum = 0.0;

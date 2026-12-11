@@ -1,10 +1,10 @@
 use crate::ffmpeg::{
     AV_CODEC_FLAG_CLOSED_GOP, AV_CODEC_ID_MP2, AV_CODEC_ID_MPEG2VIDEO, AV_PIX_FMT_YUV420P,
     AV_SAMPLE_FMT_S16, Context, Dictionary, EAGAIN, EINVAL, EIO, ENOMEM, EOF, Format, Frame,
-    INVALID, Rational, av_audio_fifo_alloc, av_audio_fifo_free, av_audio_fifo_read,
+    INVALID, Packet, Rational, av_audio_fifo_alloc, av_audio_fifo_free, av_audio_fifo_read,
     av_audio_fifo_size, av_audio_fifo_write, av_channel_layout_copy, av_channel_layout_from_mask,
-    av_dict_count, av_dict_set, av_frame_alloc, av_frame_free, av_frame_get_buffer, av_grow_packet,
-    av_interleaved_write_frame, av_opt_set_int, av_packet_alloc, av_packet_free,
+    av_dict_count, av_dict_set, av_frame_alloc, av_frame_free, av_frame_get_buffer, av_frame_unref,
+    av_grow_packet, av_interleaved_write_frame, av_opt_set_int, av_packet_alloc, av_packet_free,
     av_packet_rescale_ts, av_packet_unref, av_write_trailer, avcodec_alloc_context3,
     avcodec_find_encoder, avcodec_free_context, avcodec_open2, avcodec_parameters_from_context,
     avcodec_receive_packet, avcodec_send_frame, avformat_alloc_output_context2,
@@ -18,6 +18,7 @@ use std::{
 };
 struct State {
     frame: *mut Frame,
+    packet: *mut Packet,
     video: *mut Context,
     audio: *mut Context,
     output: *mut Format,
@@ -31,6 +32,7 @@ impl Drop for State {
             }
             avcodec_free_context(&raw mut self.video);
             avcodec_free_context(&raw mut self.audio);
+            av_packet_free(&raw mut self.packet);
             av_frame_free(&raw mut self.frame);
         }
     }
@@ -38,65 +40,55 @@ impl Drop for State {
 /// # Safety
 /// `codec` must be an open encoder and `output` an open output format context, both owned by
 /// the caller and alive for the call. `index` must be a stream of `output`. `frame` is sent to
-/// `codec`: NULL flushes it, otherwise it must be a valid frame for that encoder. When `end` is
-/// set, the packet gets an MPEG sequence-end code if it does not already end with one.
+/// `codec`: NULL flushes it, otherwise it must be a valid frame for that encoder. `packet` must be
+/// a valid allocated `AVPacket`. When `end` is set, the packet gets an MPEG sequence-end code if
+/// it does not already end with one.
 unsafe fn packets(
     codec: *mut Context,
     output: *mut Format,
     index: usize,
     frame: *mut Frame,
     end: bool,
+    packet: *mut Packet,
 ) -> Result<(), i32> {
     unsafe {
         done(avcodec_send_frame(codec, frame))?;
         let stream_index = i32::try_from(index).map_err(|_| INVALID)?;
-        let mut packet = av_packet_alloc();
-        if packet.is_null() {
-            return Err(ENOMEM);
-        }
-        let result = (|| {
-            loop {
-                let status = avcodec_receive_packet(codec, packet);
-                if status == EOF || status == EAGAIN {
-                    return Ok(());
+        loop {
+            let status = avcodec_receive_packet(codec, packet);
+            if status == EOF || status == EAGAIN {
+                return Ok(());
+            }
+            done(status)?;
+            if end {
+                let packet_size = usize::try_from((*packet).size()).map_err(|_| INVALID)?;
+                let data = (*packet).data();
+                if packet_size > 0 && data.is_null() {
+                    return Err(INVALID);
                 }
-                done(status)?;
-                if end {
-                    let packet_size = usize::try_from((*packet).size()).map_err(|_| INVALID)?;
-                    let data = (*packet).data();
-                    if packet_size > 0 && data.is_null() {
+                let bytes = if packet_size == 0 {
+                    &[][..]
+                } else {
+                    std::slice::from_raw_parts(data, packet_size)
+                };
+                if !bytes.ends_with(&[0, 0, 1, 0xb7]) {
+                    done(av_grow_packet(packet, 4))?;
+                    let grown = (*packet).data();
+                    if grown.is_null() {
                         return Err(INVALID);
                     }
-                    let bytes = if packet_size == 0 {
-                        &[][..]
-                    } else {
-                        std::slice::from_raw_parts(data, packet_size)
-                    };
-                    if !bytes.ends_with(&[0, 0, 1, 0xb7]) {
-                        done(av_grow_packet(packet, 4))?;
-                        let grown = (*packet).data();
-                        if grown.is_null() {
-                            return Err(INVALID);
-                        }
-                        ptr::copy_nonoverlapping(
-                            [0, 0, 1, 0xb7].as_ptr(),
-                            grown.add(packet_size),
-                            4,
-                        );
-                    }
+                    ptr::copy_nonoverlapping([0, 0, 1, 0xb7].as_ptr(), grown.add(packet_size), 4);
                 }
-                *(*packet).stream_index_ptr() = stream_index;
-                av_packet_rescale_ts(
-                    packet,
-                    (*codec).time_base(),
-                    (*streams(output)[index]).time_base(),
-                );
-                done(av_interleaved_write_frame(output, packet))?;
-                av_packet_unref(packet);
             }
-        })();
-        av_packet_free(&raw mut packet);
-        result
+            *(*packet).stream_index_ptr() = stream_index;
+            av_packet_rescale_ts(
+                packet,
+                (*codec).time_base(),
+                (*streams(output)[index]).time_base(),
+            );
+            done(av_interleaved_write_frame(output, packet))?;
+            av_packet_unref(packet);
+        }
     }
 }
 /// # Safety
@@ -107,10 +99,16 @@ unsafe fn audio(path: *const c_char, codec: *mut Context, output: *mut Format) -
     unsafe {
         struct Decode {
             fifo: *mut c_void,
+            frame: *mut Frame,
+            packet: *mut Packet,
         }
         impl Drop for Decode {
             fn drop(&mut self) {
-                unsafe { av_audio_fifo_free(self.fifo) };
+                unsafe {
+                    av_frame_free(&raw mut self.frame);
+                    av_packet_free(&raw mut self.packet);
+                    av_audio_fifo_free(self.fifo);
+                }
             }
         }
         let file = std::fs::File::open(CStr::from_ptr(path).to_str().map_err(|_| EINVAL)?)
@@ -124,8 +122,10 @@ unsafe fn audio(path: *const c_char, codec: *mut Context, output: *mut Format) -
         }
         let d = Decode {
             fifo: av_audio_fifo_alloc(AV_SAMPLE_FMT_S16, 2, 4096),
+            frame: av_frame_alloc(),
+            packet: av_packet_alloc(),
         };
-        if d.fifo.is_null() {
+        if d.fifo.is_null() || d.frame.is_null() || d.packet.is_null() {
             return Err(ENOMEM);
         }
         let mut samples = 0i64;
@@ -141,7 +141,7 @@ unsafe fn audio(path: *const c_char, codec: *mut Context, output: *mut Format) -
                 return Err(EIO);
             }
             while av_audio_fifo_size(d.fifo) >= audio_frame_size(codec) {
-                encode_audio(d.fifo, codec, output, &mut samples)?;
+                encode_audio(d.fifo, codec, output, &mut samples, d.frame, d.packet)?;
             }
         }
         let remaining = av_audio_fifo_size(d.fifo);
@@ -153,12 +153,12 @@ unsafe fn audio(path: *const c_char, codec: *mut Context, output: *mut Format) -
             if av_audio_fifo_write(d.fifo, (&raw mut plane).cast(), missing) != missing {
                 return Err(EIO);
             }
-            encode_audio(d.fifo, codec, output, &mut samples)?;
+            encode_audio(d.fifo, codec, output, &mut samples, d.frame, d.packet)?;
         }
         if samples == 0 {
             return Err(EOF);
         }
-        packets(codec, output, 1, ptr::null_mut(), false)
+        packets(codec, output, 1, ptr::null_mut(), false, d.packet)
     }
 }
 /// # Safety
@@ -172,37 +172,35 @@ unsafe fn audio_frame_size(codec: *mut Context) -> i32 {
 /// # Safety
 /// `fifo` must be a live audio FIFO with at least `audio_frame_size(codec)` samples queued,
 /// or the call fails with EIO. `codec` and `output` are as in `packets`. `samples` is the
-/// running sample count used as the frame timestamp.
+/// running sample count used as the frame timestamp. `frame` and `packet` must be valid
+/// allocated FFmpeg objects owned by the caller.
 unsafe fn encode_audio(
     fifo: *mut c_void,
     codec: *mut Context,
     output: *mut Format,
     samples: &mut i64,
+    frame: *mut Frame,
+    packet: *mut Packet,
 ) -> Result<(), i32> {
     unsafe {
-        let mut frame = av_frame_alloc();
-        if frame.is_null() {
-            return Err(ENOMEM);
+        av_frame_unref(frame);
+        let count = audio_frame_size(codec);
+        *(*frame).nb_samples_ptr() = count;
+        *(*frame).format_ptr() = AV_SAMPLE_FMT_S16;
+        *(*frame).sample_rate_ptr() = 48000;
+        *(*frame).pts_ptr() = *samples;
+        *samples += i64::from(count);
+        done(av_channel_layout_copy(
+            (*frame).ch_layout_ptr(),
+            (*codec).ch_layout_ptr(),
+        ))?;
+        done(av_frame_get_buffer(frame, 0))?;
+        if av_audio_fifo_read(fifo, (*frame).data().as_mut_ptr().cast(), count) != count {
+            return Err(EIO);
         }
-        let result = (|| {
-            let count = audio_frame_size(codec);
-            *(*frame).nb_samples_ptr() = count;
-            *(*frame).format_ptr() = AV_SAMPLE_FMT_S16;
-            *(*frame).sample_rate_ptr() = 48000;
-            *(*frame).pts_ptr() = *samples;
-            *samples += i64::from(count);
-            done(av_channel_layout_copy(
-                (*frame).ch_layout_ptr(),
-                (*codec).ch_layout_ptr(),
-            ))?;
-            done(av_frame_get_buffer(frame, 0))?;
-            if av_audio_fifo_read(fifo, (*frame).data().as_mut_ptr().cast(), count) != count {
-                return Err(EIO);
-            }
-            packets(codec, output, 1, frame, false)
-        })();
-        av_frame_free(&raw mut frame);
-        result
+        packets(codec, output, 1, frame, false, packet)?;
+        av_frame_unref(frame);
+        Ok(())
     }
 }
 /// # Safety
@@ -288,11 +286,12 @@ unsafe fn create(
         }
         let mut s = State {
             frame: av_frame_alloc(),
+            packet: av_packet_alloc(),
             video: ptr::null_mut(),
             audio: ptr::null_mut(),
             output: ptr::null_mut(),
         };
-        if s.frame.is_null() {
+        if s.frame.is_null() || s.packet.is_null() {
             return Err(ENOMEM);
         }
         *(*s.frame).format_ptr() = AV_PIX_FMT_YUV420P;
@@ -443,8 +442,8 @@ unsafe fn create(
         ))?;
         let result = (|| {
             done(avformat_write_header(s.output, ptr::null_mut()))?;
-            packets(s.video, s.output, 0, s.frame, true)?;
-            packets(s.video, s.output, 0, ptr::null_mut(), true)?;
+            packets(s.video, s.output, 0, s.frame, true, s.packet)?;
+            packets(s.video, s.output, 0, ptr::null_mut(), true, s.packet)?;
             if !s.audio.is_null() {
                 audio(wav, s.audio, s.output)?;
             }

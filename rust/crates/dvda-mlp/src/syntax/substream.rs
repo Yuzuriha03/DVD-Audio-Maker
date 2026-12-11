@@ -24,21 +24,38 @@ fn samples(
     first: usize,
     count: usize,
 ) -> Result<(), ()> {
-    let channels = p.minimum_channel as usize..=p.maximum_channel as usize;
+    use crate::syntax::residual::PreparedCoding;
+
+    let min_ch = p.minimum_channel as usize;
+    let max_ch = p.maximum_channel as usize;
+    let channels = min_ch..=max_ch;
+    let channel_count = p.coding[channels.clone()].len();
+    let mut prepared = [PreparedCoding::EMPTY; 16];
+    for (dst, (coding, &qss)) in prepared[..channel_count].iter_mut().zip(
+        p.coding[channels.clone()]
+            .iter()
+            .zip(&p.qss[channels.clone()]),
+    ) {
+        *dst = PreparedCoding::prepare(coding, qss)?;
+    }
+    let active = &prepared[..channel_count];
     let frames = s.residual[first * s.stride..(first + count) * s.stride].chunks_exact(s.stride);
-    for (offset, frame) in frames.enumerate() {
-        if s.bypass_bits != 0 {
+    if s.bypass_bits != 0 {
+        let bypass_shift = 8 - s.bypass_bits;
+        for (offset, frame) in frames.enumerate() {
             w.put(
-                u32::from(s.bypass[first + offset]) >> (8 - s.bypass_bits),
+                u32::from(s.bypass[first + offset]) >> bypass_shift,
                 s.bypass_bits,
             );
+            for (&residual, &coding) in frame[channels.clone()].iter().zip(active) {
+                coding.put(w, residual)?;
+            }
         }
-        for ((&residual, coding), &qss) in frame[channels.clone()]
-            .iter()
-            .zip(&p.coding[channels.clone()])
-            .zip(&p.qss[channels.clone()])
-        {
-            crate::syntax::residual::mlp_entropy_put(w, residual, coding, qss)?;
+    } else {
+        for frame in frames {
+            for (&residual, &coding) in frame[channels.clone()].iter().zip(active) {
+                coding.put(w, residual)?;
+            }
         }
     }
     Ok(())

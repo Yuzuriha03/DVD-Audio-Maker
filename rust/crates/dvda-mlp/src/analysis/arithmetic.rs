@@ -36,6 +36,46 @@ impl Extended {
         self.0 < other.0
     }
 }
+#[inline]
+pub(crate) const fn div_pow2_trunc(value: i32, shift: u32) -> i32 {
+    let mask = (1i32 << shift) - 1;
+    (value + ((value >> 31) & mask)) >> shift
+}
+
+#[test]
+fn div_pow2_trunc_matches_integer_division() {
+    for shift in 0..=15 {
+        let divisor = 1i32 << shift;
+        for value in [
+            i32::MIN,
+            -8_388_608,
+            -8_388_607,
+            -32_769,
+            -32_768,
+            -32_767,
+            -257,
+            -256,
+            -255,
+            -3,
+            -2,
+            -1,
+            0,
+            1,
+            2,
+            3,
+            255,
+            256,
+            257,
+            32_767,
+            32_768,
+            8_388_607,
+            i32::MAX,
+        ] {
+            assert_eq!(div_pow2_trunc(value, shift), value / divisor);
+        }
+    }
+}
+
 #[test]
 fn binary64_boundaries() {
     let e = Extended::from_f64;

@@ -96,13 +96,14 @@ pub(crate) fn encode_channels(
         for i in 0..p.count {
             let value = pcm[i * channels + ch];
             input.push(value);
-            p.unpredicted[i * channels + ch] = value / (1i32 << qss);
+            p.unpredicted[i * channels + ch] =
+                crate::analysis::arithmetic::div_pow2_trunc(value, qss);
         }
         output.clear();
         output.resize(p.count, 0);
         p.initial.qss[ch] = qss;
         for i in 0..first {
-            output[i] = input[i] / (1i32 << qss);
+            output[i] = crate::analysis::arithmetic::div_pow2_trunc(input[i], qss);
             context.history[ch].input[i] = input[7 - i] as f32;
         }
         if first != 0 {
@@ -136,10 +137,8 @@ pub(crate) fn encode_channels(
         }
         if (p.count - first) & 1 != 0 {
             for i in first..p.count {
-                output[i] = input[i] / (1i32 << qss);
-                for k in (1..8).rev() {
-                    context.history[ch].input[k] = context.history[ch].input[k - 1];
-                }
+                output[i] = crate::analysis::arithmetic::div_pow2_trunc(input[i], qss);
+                context.history[ch].input.copy_within(..7, 1);
                 context.history[ch].input[0] = input[i] as f32;
             }
         } else if p.count > first {

@@ -17,6 +17,7 @@ use crate::analysis::search::{MlpSearchPlan, MlpSearchPool, mlp_search_interval}
 )]
 pub(crate) struct MatrixInterval {
     pub pcm: Vec<i32>,
+    pub mono: Vec<i32>,
     pub bypass: Vec<u8>,
     pub lengths: Vec<usize>,
     pub checks: Vec<u32>,
@@ -226,16 +227,16 @@ pub(crate) fn prepare_matrix(
         m.selected_matrix = false;
     }
     if m.joint_search {
-        let mut mono = vec![0; total];
+        m.mono.resize(total, 0);
         for ch in 0..channels {
             let limited = input.au_samples() == 160;
-            for (sample, frame) in mono.iter_mut().zip(m.pcm.chunks_exact(channels)) {
+            for (sample, frame) in m.mono.iter_mut().zip(m.pcm.chunks_exact(channels)) {
                 *sample = frame[ch];
             }
             m.pool[ch].rng = m.search_rng;
             let mut rc = mlp_search_interval(
                 Some(&mut m.pool[ch]),
-                &mono,
+                &m.mono,
                 &m.lengths,
                 crate::analysis::search::SearchOptions {
                     maximum_a: if limited { 4 } else { 8 },
@@ -250,7 +251,7 @@ pub(crate) fn prepare_matrix(
             if rc != 0 {
                 rc = mlp_search_interval(
                     None,
-                    &mono,
+                    &m.mono,
                     &m.lengths,
                     crate::analysis::search::SearchOptions {
                         maximum_a: if limited { 4 } else { 8 },

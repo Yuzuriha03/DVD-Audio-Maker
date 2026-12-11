@@ -82,9 +82,7 @@ pub(crate) fn mlp_matrix_analysis_add(
         {
             // The caller no longer divides the shared interval buffer first:
             // scale here while the sample is already in cache for analysis.
-            if shift != 0 {
-                frame[ch] /= 1i32 << shift;
-            }
+            frame[ch] = crate::analysis::arithmetic::div_pow2_trunc(frame[ch], shift);
             let v = frame[ch];
             if !(-8_388_608..=8_388_607).contains(&v) {
                 return Err(());

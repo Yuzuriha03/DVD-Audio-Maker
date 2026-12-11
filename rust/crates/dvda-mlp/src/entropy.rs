@@ -73,7 +73,7 @@ fn arithmetic_shift(value: i32, shift: u32) -> i32 {
     value >> shift
 }
 
-fn mlp_cost_table(mode: u32, q: i32) -> u32 {
+const fn build_cost_triples() -> [[u32; 3]; 36] {
     const TABLES: [[u32; 18]; 2] = [
         [
             0x0090_1403,
@@ -154,14 +154,16 @@ fn mlp_cost_table(mode: u32, q: i32) -> u32 {
         0x0ff0_1804,
         0x0ff0_1804,
     ];
-    assert!((1..=3).contains(&mode) && (-18..=17).contains(&q));
-    let index = usize::try_from(q + 18).expect("asserted q range is nonnegative");
-    if mode < 3 {
-        TABLES[usize::try_from(mode - 1).expect("mode is at least one")][index / 2]
-    } else {
-        THIRD[index]
+    let mut triples = [[0u32; 3]; 36];
+    let mut index = 0usize;
+    while index < 36 {
+        triples[index] = [TABLES[0][index / 2], TABLES[1][index / 2], THIRD[index]];
+        index += 1;
     }
+    triples
 }
+
+const COST_TRIPLES: [[u32; 3]; 36] = build_cost_triples();
 
 fn mlp_cost_analyze(samples: &[i32]) -> MlpCostStats {
     let first = samples.first().copied().unwrap_or_default();
@@ -171,24 +173,32 @@ fn mlp_cost_analyze(samples: &[i32]) -> MlpCostStats {
         ..MlpCostStats::default()
     };
     for &sample in samples {
-        assert!((-8_388_608..=8_388_607).contains(&sample));
         stats.minimum = stats.minimum.min(sample);
         stats.maximum = stats.maximum.max(sample);
     }
+    assert!(
+        (-8_388_608..=8_388_607).contains(&stats.minimum)
+            && (-8_388_608..=8_388_607).contains(&stats.maximum)
+    );
     while arithmetic_shift(stats.minimum, stats.shift) < -9
         || arithmetic_shift(stats.maximum, stats.shift) > 8
     {
         stats.shift += 1;
     }
+    let shift = stats.shift;
+    let mut cost0 = 0u32;
+    let mut cost1 = 0u32;
+    let mut cost2 = 0u32;
     for &sample in samples {
-        let q = arithmetic_shift(sample * 2, stats.shift);
-        for (mode, packed_cost) in stats.packed_cost.iter_mut().enumerate() {
-            *packed_cost = packed_cost.wrapping_add(mlp_cost_table(
-                u32::try_from(mode).expect("three entropy modes") + 1,
-                q,
-            ));
-        }
+        let q = arithmetic_shift(sample * 2, shift);
+        debug_assert!((-18..=17).contains(&q));
+        let index = (q + 18).clamp(0, 35).cast_unsigned() as usize;
+        let [c0, c1, c2] = COST_TRIPLES[index];
+        cost0 = cost0.wrapping_add(c0);
+        cost1 = cost1.wrapping_add(c1);
+        cost2 = cost2.wrapping_add(c2);
     }
+    stats.packed_cost = [cost0, cost1, cost2];
     stats
 }
 
