@@ -24,8 +24,8 @@ from worker_policy import worker_count
 
 TARGETS = {'x64': 'x86_64-pc-windows-msvc', 'arm64': 'aarch64-pc-windows-msvc'}
 TARGET = TARGETS['x64']
-VERSION = '9.0.2'
-SOURCE_SHA256 = '8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e'
+VERSION = '9.1'
+SOURCE_SHA256 = '1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433'
 SIGNER = 'FCF986EA15E6E293A5644F10B4322F04D67658D8'
 SOXR_URL = 'https://codeload.github.com/chirlu/soxr/tar.gz/refs/tags/0.1.3'
 SOXR_SHA256 = 'db6ca1b1e8405c6ef92f8294fc123d910abf0a114003b3f0f13fa57a95fd62d0'
