@@ -207,15 +207,20 @@ class FormattedLogView {
 
 typedef LogFormatter = FormattedLogView Function(String language, String log);
 typedef LineFormatter = String Function(String language, String line);
-typedef TaskProgressReader =
-    BridgeProgress Function({required int lastRevision});
+typedef TaskProgressReader = BridgeProgress Function({
+  required int lastRevision,
+});
 
 /// Injectable bridge entry points so widget/SAF tests never need a live Rust
 /// library; production keeps the shared `AppBridge` implementations.
-typedef TaskBridgeRunner =
-    Future<String> Function(String profileJson, String action);
-typedef ProfileIssueValidator =
-    List<ProfileIssueView> Function(String valuesJson, bool forTask);
+typedef TaskBridgeRunner = Future<String> Function(
+  String profileJson,
+  String action,
+);
+typedef ProfileIssueValidator = List<ProfileIssueView> Function(
+  String valuesJson,
+  bool forTask,
+);
 typedef ProfileIssueText = String Function(String language, String code);
 
 // Explicit adapters: `AppBridge.profileValidate` takes named arguments, so its
@@ -305,6 +310,7 @@ class AppController extends ChangeNotifier {
   int _elapsedSeconds = 0;
   bool _disposed = false;
   bool _runtimePathsReady = true;
+  bool _runtimeFontsVerified = false;
   bool _deliveryCleanupPending = false;
   String _cleanupDetail = '';
   String _lastNotificationSignature = '';
@@ -426,32 +432,47 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> initialize() async {
-    if (!_bridgeInitialized) {
-      try {
-        await AppBridge.init();
-        _bridgeInitialized = true;
-      } catch (error) {
-        _initError = error.toString();
-      }
+    String? bridgeError;
+    String? pathsError;
+    Map<String, String>? paths;
+    await Future.wait<void>(<Future<void>>[
+      if (!_bridgeInitialized)
+        () async {
+          try {
+            await AppBridge.init();
+            _bridgeInitialized = true;
+          } catch (error) {
+            bridgeError = error.toString();
+          }
+        }(),
+      () async {
+        try {
+          paths = await platform.appPaths();
+        } catch (error) {
+          paths = null;
+          pathsError = error.toString();
+        }
+      }(),
+    ]);
+    if (bridgeError != null) {
+      _initError = bridgeError;
+    }
+    if (pathsError != null) {
+      _initError = pathsError;
     }
     // The bundled menu font is unpacked from the APK asset into app-private
     // storage before any Rust task runs. A development build without the asset
     // reports a warning instead of blocking the rest of the app.
     try {
       final fonts = await platform.ensureRuntimeFonts();
-      if (fonts != null && fonts['path'] is! String) {
+      if (fonts != null && fonts['path'] is String) {
+        _runtimeFontsVerified = true;
+      } else if (fonts != null && fonts['path'] is! String) {
         final reason = fonts['error'] ?? 'unknown error';
         _initError ??= 'Cannot install the bundled menu font: $reason';
       }
     } catch (error) {
       _initError ??= error.toString();
-    }
-    Map<String, String>? paths;
-    try {
-      paths = await platform.appPaths();
-    } catch (error) {
-      paths = null;
-      _initError = error.toString();
     }
     final files = paths?['filesDir'];
     final build = paths?['buildDir'];
@@ -791,10 +812,15 @@ class AppController extends ChangeNotifier {
     _beginAction(action);
     // The shared menu renderer reads the bundled font from app-private storage;
     // install it from the APK asset before any Rust task starts (idempotent).
-    try {
-      await platform.ensureRuntimeFonts();
-    } catch (_) {
-      // The Rust task reports the shared font failure if the asset is missing.
+    if (!_runtimeFontsVerified) {
+      try {
+        final fonts = await platform.ensureRuntimeFonts();
+        if (fonts != null && fonts['path'] is String) {
+          _runtimeFontsVerified = true;
+        }
+      } catch (_) {
+        // The Rust task reports the shared font failure if the asset is missing.
+      }
     }
     await persistNow();
     if (_disposed) {
@@ -1428,7 +1454,7 @@ class AppController extends ChangeNotifier {
 
   void _startPolling() {
     _pollTimer?.cancel();
-    _pollTimer = Timer.periodic(const Duration(milliseconds: 150), (_) {
+    _pollTimer = Timer.periodic(const Duration(milliseconds: 250), (_) {
       if (_disposed || _phase != TaskPhase.running) {
         return;
       }

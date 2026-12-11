@@ -32,6 +32,12 @@ class LogPanel extends StatefulWidget {
 class _LogPanelState extends State<LogPanel> {
   final ScrollController _scroll = ScrollController();
   bool _followTail = true;
+  late List<String> _lines = _splitLines(widget.text);
+
+  static List<String> _splitLines(String raw) {
+    final trimmed = raw.trim();
+    return trimmed.isEmpty ? const <String>[] : trimmed.split('\n');
+  }
 
   @override
   void initState() {
@@ -62,13 +68,16 @@ class _LogPanelState extends State<LogPanel> {
   @override
   void didUpdateWidget(covariant LogPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.text != oldWidget.text && widget.text.isNotEmpty) {
-      if (_scroll.hasClients) {
-        final position = _scroll.position;
-        _followTail = position.maxScrollExtent - position.pixels <= 120;
-      }
-      if (_followTail) {
-        _jumpToEnd();
+    if (widget.text != oldWidget.text) {
+      _lines = _splitLines(widget.text);
+      if (_lines.isNotEmpty) {
+        if (_scroll.hasClients) {
+          final position = _scroll.position;
+          _followTail = position.maxScrollExtent - position.pixels <= 120;
+        }
+        if (_followTail) {
+          _jumpToEnd();
+        }
       }
     }
   }
@@ -84,9 +93,8 @@ class _LogPanelState extends State<LogPanel> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final text = widget.text.trim();
     final Widget body;
-    if (text.isEmpty) {
+    if (_lines.isEmpty) {
       body = Center(
         child: Padding(
           padding: const EdgeInsets.all(20),
@@ -111,12 +119,17 @@ class _LogPanelState extends State<LogPanel> {
         ),
       );
     } else {
+      final style = logTextStyle(context);
       body = Scrollbar(
         controller: _scroll,
-        child: SingleChildScrollView(
-          controller: _scroll,
-          padding: widget.contentPadding,
-          child: SelectableText(text, style: logTextStyle(context)),
+        child: SelectionArea(
+          child: ListView.builder(
+            controller: _scroll,
+            shrinkWrap: !widget.expand && _lines.length <= 16,
+            padding: widget.contentPadding,
+            itemCount: _lines.length,
+            itemBuilder: (context, index) => Text(_lines[index], style: style),
+          ),
         ),
       );
     }
@@ -175,87 +188,97 @@ class _LogViewerPageState extends State<LogViewerPage> {
             bottom: false,
             child: Padding(
               padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-              child: Stack(
-                alignment: Alignment.bottomCenter,
-                children: <Widget>[
-                  Positioned.fill(
-                    child: LogPanel(
-                      text: text,
-                      emptyLabel: strings.logEmpty,
-                      expand: true,
-                      contentPadding: const EdgeInsets.fromLTRB(14, 14, 14, 96),
+              child: SizedBox.expand(
+                child: Stack(
+                  alignment: Alignment.bottomCenter,
+                  children: <Widget>[
+                    Positioned.fill(
+                      child: LogPanel(
+                        text: text,
+                        emptyLabel: strings.logEmpty,
+                        expand: true,
+                        contentPadding: const EdgeInsets.fromLTRB(
+                          14,
+                          14,
+                          14,
+                          96,
+                        ),
+                      ),
                     ),
-                  ),
-                  SafeArea(
-                    top: false,
-                    child: Padding(
-                      padding: const EdgeInsets.only(bottom: 12),
-                      child: ExpressiveFloatingToolbar(
-                        actions: <ExpressiveToolbarAction>[
-                          ExpressiveToolbarAction(
-                            icon: Icons.filter_list_rounded,
-                            selectedIcon: Icons.filter_list_rounded,
-                            label: strings.onlyIssues,
-                            selected: _issuesOnly,
-                            showLabel: true,
-                            onPressed: () =>
-                                setState(() => _issuesOnly = !_issuesOnly),
-                          ),
-                          ExpressiveToolbarAction(
-                            icon: Icons.copy_rounded,
-                            label: strings.copyLog,
-                            onPressed: text.isEmpty
-                                ? null
-                                : () async {
-                                    await Clipboard.setData(
-                                      ClipboardData(text: text),
-                                    );
-                                    if (context.mounted) {
-                                      ScaffoldMessenger.of(
-                                        context,
-                                      ).showSnackBar(
-                                        SnackBar(
-                                          content: Text(strings.logCopied),
-                                        ),
+                    SafeArea(
+                      top: false,
+                      child: Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: ExpressiveFloatingToolbar(
+                          actions: <ExpressiveToolbarAction>[
+                            ExpressiveToolbarAction(
+                              icon: Icons.filter_list_rounded,
+                              selectedIcon: Icons.filter_list_rounded,
+                              label: strings.onlyIssues,
+                              selected: _issuesOnly,
+                              showLabel: true,
+                              onPressed: () =>
+                                  setState(() => _issuesOnly = !_issuesOnly),
+                            ),
+                            ExpressiveToolbarAction(
+                              icon: Icons.copy_rounded,
+                              label: strings.copyLog,
+                              onPressed: text.isEmpty
+                                  ? null
+                                  : () async {
+                                      await Clipboard.setData(
+                                        ClipboardData(text: text),
                                       );
-                                    }
-                                  },
-                          ),
-                          ExpressiveToolbarAction(
-                            icon: Icons.download_rounded,
-                            label: strings.exportLog,
-                            onPressed: controller.logText.isEmpty
-                                ? null
-                                : () async {
-                                    try {
-                                      final saved = await controller.exportLog();
-                                      if (context.mounted && saved) {
-                                        ScaffoldMessenger.of(
-                                          context,
-                                        ).showSnackBar(
-                                          SnackBar(
-                                            content: Text(strings.logExported),
-                                          ),
-                                        );
-                                      }
-                                    } catch (_) {
                                       if (context.mounted) {
                                         ScaffoldMessenger.of(
                                           context,
                                         ).showSnackBar(
                                           SnackBar(
-                                            content: Text(strings.logExportFailed),
+                                            content: Text(strings.logCopied),
                                           ),
                                         );
                                       }
-                                    }
-                                  },
-                          ),
-                        ],
+                                    },
+                            ),
+                            ExpressiveToolbarAction(
+                              icon: Icons.download_rounded,
+                              label: strings.exportLog,
+                              onPressed: controller.logText.isEmpty
+                                  ? null
+                                  : () async {
+                                      try {
+                                        final saved = await controller
+                                            .exportLog();
+                                        if (context.mounted && saved) {
+                                          ScaffoldMessenger.of(context)
+                                              .showSnackBar(
+                                                SnackBar(
+                                                  content: Text(
+                                                    strings.logExported,
+                                                  ),
+                                                ),
+                                              );
+                                        }
+                                      } catch (_) {
+                                        if (context.mounted) {
+                                          ScaffoldMessenger.of(context)
+                                              .showSnackBar(
+                                                SnackBar(
+                                                  content: Text(
+                                                    strings.logExportFailed,
+                                                  ),
+                                                ),
+                                              );
+                                        }
+                                      }
+                                    },
+                            ),
+                          ],
+                        ),
                       ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),

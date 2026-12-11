@@ -382,12 +382,14 @@ class _HomeScreenState extends State<HomeScreen> {
       ];
 
   Widget _taskBadge(Widget icon) {
-    final running = _controller.isRunning;
-    final problems = _controller.problemCount;
-    if (running) {
+    if (_controller.isRunning) {
       return Badge(smallSize: 8, child: icon);
     }
-    if (problems > 0 && _controller.phase != TaskPhase.idle) {
+    if (_controller.phase == TaskPhase.idle) {
+      return icon;
+    }
+    final problems = _controller.problemCount;
+    if (problems > 0) {
       return Badge(
         label: Text(problems > 99 ? '99+' : problems.toString()),
         backgroundColor: Theme.of(context).colorScheme.tertiary,
@@ -504,9 +506,8 @@ class _HomeScreenState extends State<HomeScreen> {
                 child: Text(
                   label,
                   textAlign: TextAlign.center,
-                  style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                    fontWeight: FontWeight.w700,
-                  ),
+                  style: Theme.of(context).textTheme.labelMedium
+                      ?.copyWith(fontWeight: FontWeight.w700),
                 ),
               ),
             ),

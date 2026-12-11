@@ -8,7 +8,10 @@ use std::{
     path::{Path, PathBuf},
     ptr,
     rc::Rc,
-    sync::OnceLock,
+    sync::{
+        OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 pub(crate) fn wide(value: &str) -> Vec<u16> {
@@ -205,15 +208,24 @@ pub(crate) fn has_window_hwnd(window: &slint::Window) -> bool {
 
 const WM_SIZE: u32 = 0x0005;
 const WM_PAINT: u32 = 0x000F;
+const WM_SYSCOLORCHANGE: u32 = 0x0015;
+const WM_SETTINGCHANGE: u32 = 0x001A;
 const WM_NCDESTROY: u32 = 0x0082;
 const WM_TIMER: u32 = 0x0113;
 const WM_ENTERSIZEMOVE: u32 = 0x0231;
 const WM_EXITSIZEMOVE: u32 = 0x0232;
+const WM_THEMECHANGED: u32 = 0x031A;
 const SIZE_RESTORED: usize = 0;
 const RDW_INTERNALPAINT: u32 = 0x0002;
 const RESIZE_SUBCLASS_ID: usize = 0x4456_4441;
 const RESIZE_TIMER_ID: usize = 0x4456_4442;
 const RESIZE_TIMER_INTERVAL_MS: u32 = 10;
+
+static VISUAL_ENV_DIRTY: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn take_visual_env_dirty() -> bool {
+    VISUAL_ENV_DIRTY.swap(false, Ordering::AcqRel)
+}
 
 struct ResizeState {
     destroyed: Cell<bool>,
@@ -335,6 +347,10 @@ unsafe extern "system" fn resize_subclass_proc(
                 let _ =
                     unsafe { RedrawWindow(hwnd, ptr::null(), ptr::null_mut(), RDW_INTERNALPAINT) };
             }
+            unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+        }
+        WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_THEMECHANGED => {
+            VISUAL_ENV_DIRTY.store(true, Ordering::Release);
             unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
         }
         WM_NCDESTROY => {

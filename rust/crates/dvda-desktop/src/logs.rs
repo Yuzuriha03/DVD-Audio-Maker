@@ -1,8 +1,9 @@
 use std::{
+    collections::VecDeque,
     env,
     fmt::Write as _,
     fs,
-    io::Write as _,
+    io::{BufWriter, Write as _},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -24,20 +25,39 @@ pub(crate) struct LogLine {
     pub force_summary: bool,
 }
 
+struct RenderedCache {
+    lang: Lang,
+    detail: bool,
+    problems_only: bool,
+    generation: u64,
+    rendered_count: usize,
+    output: String,
+}
+
 pub(crate) struct LogStore {
-    lines: Vec<LogLine>,
-    file: Option<(fs::File, PathBuf)>,
+    lines: VecDeque<LogLine>,
+    file: Option<(BufWriter<fs::File>, PathBuf)>,
     pub problem_count: usize,
     pub activity: String,
+    generation: u64,
+    render_cache: Option<RenderedCache>,
+}
+
+impl Drop for LogStore {
+    fn drop(&mut self) {
+        self.flush();
+    }
 }
 
 impl LogStore {
     pub(crate) fn new() -> Self {
         Self {
-            lines: Vec::new(),
+            lines: VecDeque::new(),
             file: None,
             problem_count: 0,
             activity: String::new(),
+            generation: 0,
+            render_cache: None,
         }
     }
 
@@ -46,14 +66,22 @@ impl LogStore {
             return Ok(());
         }
         let (file, path) = open_session_log().map_err(|error| error.to_string())?;
-        self.file = Some((file, path));
+        self.file = Some((BufWriter::with_capacity(16 * 1024, file), path));
         Ok(())
+    }
+
+    pub(crate) fn flush(&mut self) {
+        if let Some((file, _)) = &mut self.file {
+            let _ = file.flush();
+        }
     }
 
     pub(crate) fn clear(&mut self) {
         self.lines.clear();
         self.problem_count = 0;
         self.activity.clear();
+        self.generation = self.generation.wrapping_add(1);
+        self.render_cache = None;
     }
 
     pub(crate) fn push(&mut self, text: &str) {
@@ -71,7 +99,7 @@ impl LogStore {
             let problem = problem || dvda_core::log_view::problem(raw);
             if let Some((file, _)) = &mut self.file
                 && writeln!(file, "[{timestamp}] {raw}")
-                    .and_then(|()| file.flush())
+                    .and_then(|()| if problem { file.flush() } else { Ok(()) })
                     .is_err()
             {
                 self.file = None;
@@ -82,7 +110,7 @@ impl LogStore {
                         .trim()
                         .starts_with("WARN: Button y coordinates are odd for button "),
             );
-            self.lines.push(LogLine {
+            self.lines.push_back(LogLine {
                 raw: raw.to_owned(),
                 problem,
                 timestamp: timestamp.clone(),
@@ -97,30 +125,42 @@ impl LogStore {
             }
         }
         if self.lines.len() > MAX_LINES {
-            self.lines.drain(..self.lines.len() - TRIMMED_LINES);
+            while self.lines.len() > TRIMMED_LINES {
+                let _ = self.lines.pop_front();
+            }
+            self.generation = self.generation.wrapping_add(1);
         }
     }
 
-    pub(crate) fn render(&self, lang: Lang, detail: bool, problems_only: bool) -> String {
-        let mut output = String::new();
-        for line in &self.lines {
-            if problems_only && !line.problem {
-                continue;
-            }
-            let text = if detail {
-                localized_detail(lang, &line.raw)
-            } else {
-                summary(lang, line)
-            };
-            if text.is_empty() {
-                continue;
-            }
-            output.push_str(&line.timestamp);
-            output.push_str("  ");
-            output.push_str(&text);
-            output.push('\n');
+    pub(crate) fn render(&mut self, lang: Lang, detail: bool, problems_only: bool) -> &str {
+        let total = self.lines.len();
+        let generation = self.generation;
+        let cache = self.render_cache.get_or_insert_with(|| RenderedCache {
+            lang,
+            detail,
+            problems_only,
+            generation: generation.wrapping_sub(1),
+            rendered_count: 0,
+            output: String::new(),
+        });
+        if cache.lang != lang
+            || cache.detail != detail
+            || cache.problems_only != problems_only
+            || cache.generation != generation
+            || cache.rendered_count > total
+        {
+            cache.lang = lang;
+            cache.detail = detail;
+            cache.problems_only = problems_only;
+            cache.generation = generation;
+            cache.rendered_count = 0;
+            cache.output.clear();
         }
-        output
+        for line in self.lines.iter().skip(cache.rendered_count) {
+            append_rendered_line(&mut cache.output, lang, detail, problems_only, line);
+        }
+        cache.rendered_count = total;
+        &cache.output
     }
 
     pub(crate) fn activity_text(&self, lang: Lang) -> String {
@@ -145,9 +185,33 @@ impl LogStore {
     }
 
     #[cfg(test)]
-    pub(crate) fn lines(&self) -> &[LogLine] {
+    pub(crate) fn lines(&self) -> &VecDeque<LogLine> {
         &self.lines
     }
+}
+
+fn append_rendered_line(
+    output: &mut String,
+    lang: Lang,
+    detail: bool,
+    problems_only: bool,
+    line: &LogLine,
+) {
+    if problems_only && !line.problem {
+        return;
+    }
+    let text = if detail {
+        localized_detail(lang, &line.raw)
+    } else {
+        summary(lang, line)
+    };
+    if text.is_empty() {
+        return;
+    }
+    output.push_str(&line.timestamp);
+    output.push_str("  ");
+    output.push_str(&text);
+    output.push('\n');
 }
 
 fn summary(lang: Lang, line: &LogLine) -> String {

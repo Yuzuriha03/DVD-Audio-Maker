@@ -161,7 +161,9 @@ struct AppState {
     license_window: Option<Weak<LicenseWindow>>,
     os_env: OsVisualEnv,
     applied_dark: Option<bool>,
-    os_poll_ticks: u8,
+    poll_timer: Timer,
+    poll_fast: bool,
+    last_elapsed_shown: Option<u64>,
 }
 
 impl AppState {
@@ -191,7 +193,9 @@ impl AppState {
             license_window: None,
             os_env: OsVisualEnv::query(),
             applied_dark: None,
-            os_poll_ticks: 0,
+            poll_timer: Timer::default(),
+            poll_fast: false,
+            last_elapsed_shown: None,
         }
     }
 }
@@ -246,17 +250,8 @@ pub(crate) fn run(profile: Option<PathBuf>, language: Option<&str>) -> Result<()
     }
     sync_visual_environment(&state, &window, false);
 
-    let timer = Timer::default();
-    timer.start(TimerMode::Repeated, Duration::from_millis(100), {
-        let state = Rc::clone(&state);
-        let window = window.as_weak();
-        move || {
-            if let Some(window) = window.upgrade() {
-                poll(&state, &window);
-            }
-        }
-    });
     start_update_check(&state, &window, false);
+    configure_poll_timer(&state, &window, true);
     window.show().map_err(|error| error.to_string())?;
     window.invoke_sync_color_scheme();
     schedule_native_window_setup(window.as_weak(), 0, {
@@ -266,9 +261,34 @@ pub(crate) fn run(profile: Option<PathBuf>, language: Option<&str>) -> Result<()
         }
     });
     slint::run_event_loop().map_err(|error| error.to_string())?;
-    drop(timer);
+    state.borrow().poll_timer.stop();
     autosave(&state, &window);
     Ok(())
+}
+
+fn configure_poll_timer(state: &SharedState, window: &AppWindow, force: bool) {
+    let fast = {
+        let state_ref = state.borrow();
+        state_ref.busy || state_ref.update_receiver.is_some()
+    };
+    {
+        let mut state_ref = state.borrow_mut();
+        if !force && state_ref.poll_fast == fast {
+            return;
+        }
+        state_ref.poll_fast = fast;
+    }
+    let interval = Duration::from_millis(if fast { 100 } else { 1000 });
+    let state_weak = Rc::clone(state);
+    let window_weak = window.as_weak();
+    state
+        .borrow()
+        .poll_timer
+        .start(TimerMode::Repeated, interval, move || {
+            if let Some(window) = window_weak.upgrade() {
+                poll(&state_weak, &window);
+            }
+        });
 }
 
 fn rgb_color([r, g, b]: [u8; 3]) -> Color {
@@ -949,6 +969,7 @@ fn launch_task(state: &SharedState, window: &AppWindow, options: AppOptions) {
         state_ref.cancel = Some(Arc::clone(&cancel));
         state_ref.started = Some(Instant::now());
         state_ref.elapsed_seconds = 0;
+        state_ref.last_elapsed_shown = None;
         state_ref.status_key = "started_build";
         state_ref.pending_finish = None;
         state_ref.close_when_done = false;
@@ -959,6 +980,7 @@ fn launch_task(state: &SharedState, window: &AppWindow, options: AppOptions) {
         let lang = state_ref.lang;
         state_ref.logs.push_status(tr(lang, "started_build"), false);
     }
+    configure_poll_timer(state, window, false);
     window.set_busy(true);
     window.set_cancelling(false);
     window.set_status_kind(STATUS_RUNNING);
@@ -1021,7 +1043,9 @@ fn finish_task(state: &SharedState, window: &AppWindow, finished: TaskFinished) 
             let advice = error_advice(lang, &finished.text);
             state_ref.logs.push_status(&advice, false);
         }
+        state_ref.logs.flush();
     }
+    configure_poll_timer(state, window, false);
     window.set_busy(false);
     window.set_cancelling(false);
     window.set_status_kind(status_kind(finished.status));
@@ -1044,81 +1068,90 @@ fn finish_task(state: &SharedState, window: &AppWindow, finished: TaskFinished) 
 }
 
 fn poll(state: &SharedState, window: &AppWindow) {
-    let started = Instant::now();
-    let mut processed = 0;
-    let mut log_changed = false;
-    while processed < 1024 && started.elapsed() < Duration::from_millis(10) {
-        let event = state.borrow().receiver.try_recv();
-        let Ok(event) = event else {
-            break;
-        };
-        processed += 1;
-        match event {
-            WorkerEvent::Log(text) => {
-                let mut state_ref = state.borrow_mut();
-                state_ref.sender.log_received();
-                state_ref.logs.push(&text);
-                log_changed = true;
-            }
-            WorkerEvent::Retention {
-                options,
-                cancelled,
-                error,
-            } => {
-                show_retention(state, window, options, cancelled, &error);
-            }
-            WorkerEvent::Finished(finished) => {
-                state.borrow_mut().pending_finish = Some(finished);
+    let (busy, has_updates, has_pending_finish) = {
+        let state_ref = state.borrow();
+        (
+            state_ref.busy,
+            state_ref.update_receiver.is_some(),
+            state_ref.pending_finish.is_some(),
+        )
+    };
+    if busy || has_pending_finish {
+        let started = Instant::now();
+        let mut processed = 0;
+        let mut log_changed = false;
+        while processed < 1024 && started.elapsed() < Duration::from_millis(10) {
+            let event = state.borrow().receiver.try_recv();
+            let Ok(event) = event else {
                 break;
-            }
-        }
-    }
-    let progress = state.borrow().sender.take_progress();
-    if let Ok(value) = progress {
-        let value = i32::from(value);
-        if value > window.get_progress() {
-            window.set_progress(value);
-        }
-        if window.get_busy() && !window.get_cancelling() {
-            let lang = state.borrow().lang;
-            window.set_status_text(
-                format!("{} · {}%", tr(lang, "started_build"), window.get_progress()).into(),
-            );
-        }
-    }
-    if log_changed {
-        if window.get_live_log() {
-            refresh_logs(state, window);
-        } else {
-            let (problems, activity) = {
-                let state_ref = state.borrow();
-                (
-                    state_ref.logs.problem_count,
-                    state_ref.logs.activity_text(state_ref.lang),
-                )
             };
-            window.set_problem_count(i32::try_from(problems).unwrap_or(i32::MAX));
-            if window.get_busy() && !window.get_cancelling() && !activity.is_empty() {
-                window.set_activity_text(activity.into());
+            processed += 1;
+            match event {
+                WorkerEvent::Log(text) => {
+                    let mut state_ref = state.borrow_mut();
+                    state_ref.sender.log_received();
+                    state_ref.logs.push(&text);
+                    log_changed = true;
+                }
+                WorkerEvent::Retention {
+                    options,
+                    cancelled,
+                    error,
+                } => {
+                    show_retention(state, window, options, cancelled, &error);
+                }
+                WorkerEvent::Finished(finished) => {
+                    state.borrow_mut().pending_finish = Some(finished);
+                    break;
+                }
             }
         }
+        let progress = state.borrow().sender.take_progress();
+        if let Ok(value) = progress {
+            let value = i32::from(value);
+            if value > window.get_progress() {
+                window.set_progress(value);
+            }
+            if window.get_busy() && !window.get_cancelling() {
+                let lang = state.borrow().lang;
+                window.set_status_text(
+                    format!("{} · {}%", tr(lang, "started_build"), window.get_progress()).into(),
+                );
+            }
+        }
+        if log_changed {
+            if window.get_live_log() {
+                refresh_logs(state, window);
+            } else {
+                let (problems, activity) = {
+                    let state_ref = state.borrow();
+                    (
+                        state_ref.logs.problem_count,
+                        state_ref.logs.activity_text(state_ref.lang),
+                    )
+                };
+                window.set_problem_count(i32::try_from(problems).unwrap_or(i32::MAX));
+                if window.get_busy() && !window.get_cancelling() && !activity.is_empty() {
+                    window.set_activity_text(activity.into());
+                }
+            }
+        }
+        let finished = state.borrow_mut().pending_finish.take();
+        if let Some(finished) = finished {
+            finish_task(state, window, finished);
+        }
+        if busy {
+            update_elapsed(state, window);
+        }
     }
-    let finished = state.borrow_mut().pending_finish.take();
-    if let Some(finished) = finished {
-        finish_task(state, window, finished);
+    if has_updates {
+        poll_update(state, window);
     }
-    update_elapsed(state, window);
-    poll_update(state, window);
     poll_os_visual_environment(state, window);
 }
 
 fn poll_os_visual_environment(state: &SharedState, window: &AppWindow) {
-    let should_check = {
-        let mut state_ref = state.borrow_mut();
-        state_ref.os_poll_ticks = state_ref.os_poll_ticks.wrapping_add(1);
-        state_ref.os_poll_ticks.is_multiple_of(20)
-    };
-    if should_check {
+    if native::take_visual_env_dirty() {
         let env = OsVisualEnv::query();
         if env != state.borrow().os_env {
             sync_visual_environment_with_env(state, window, true, env);
@@ -1127,24 +1160,22 @@ fn poll_os_visual_environment(state: &SharedState, window: &AppWindow) {
 }
 
 fn refresh_logs(state: &SharedState, window: &AppWindow) {
-    let (text, problems, activity) = {
-        let state_ref = state.borrow();
-        (
-            state_ref.logs.render(
-                state_ref.lang,
-                window.get_log_mode() == 1,
-                window.get_log_mode() == 0 && window.get_issues_only(),
-            ),
-            state_ref.logs.problem_count,
-            state_ref.logs.activity_text(state_ref.lang),
-        )
+    let detail = window.get_log_mode() == 1;
+    let problems_only = window.get_log_mode() == 0 && window.get_issues_only();
+    let (text, problems, activity, elapsed) = {
+        let mut state_ref = state.borrow_mut();
+        let lang = state_ref.lang;
+        let problems = state_ref.logs.problem_count;
+        let activity = state_ref.logs.activity_text(lang);
+        let elapsed = state_ref.elapsed_seconds;
+        let text = SharedString::from(state_ref.logs.render(lang, detail, problems_only));
+        (text, problems, activity, elapsed)
     };
-    window.set_log_text(text.into());
+    window.set_log_text(text);
     window.set_problem_count(i32::try_from(problems).unwrap_or(i32::MAX));
     if window.get_busy() && !window.get_cancelling() && !activity.is_empty() {
         window.set_activity_text(activity.into());
     }
-    let elapsed = state.borrow().elapsed_seconds;
     if !window.get_busy() && elapsed > 0 {
         window.set_elapsed_text(format_elapsed(elapsed).into());
     }
@@ -1152,12 +1183,17 @@ fn refresh_logs(state: &SharedState, window: &AppWindow) {
 
 fn update_elapsed(state: &SharedState, window: &AppWindow) {
     let elapsed = {
-        let state_ref = state.borrow();
-        state_ref
+        let mut state_ref = state.borrow_mut();
+        let elapsed = state_ref
             .started
             .map_or(state_ref.elapsed_seconds, |started| {
                 started.elapsed().as_secs()
-            })
+            });
+        if state_ref.last_elapsed_shown == Some(elapsed) {
+            return;
+        }
+        state_ref.last_elapsed_shown = Some(elapsed);
+        elapsed
     };
     let text = format_elapsed(elapsed);
     if window.get_elapsed_text() != text.as_str() {
@@ -1460,6 +1496,7 @@ fn start_update_check(state: &SharedState, window: &AppWindow, manual: bool) {
         return;
     }
     state.borrow_mut().update_receiver = Some(receiver);
+    configure_poll_timer(state, window, false);
 }
 
 fn poll_update(state: &SharedState, window: &AppWindow) {
@@ -1488,6 +1525,7 @@ fn poll_update(state: &SharedState, window: &AppWindow) {
     let Some((result, manual)) = result else {
         return;
     };
+    configure_poll_timer(state, window, false);
     window.set_checking_updates(false);
     let lang = state.borrow().lang;
     match result {

@@ -94,21 +94,23 @@ class _WavyCircularProgressState extends State<WavyCircularProgress>
           tween: Tween<double>(end: widget.value.clamp(0.0, 1.0)),
           duration: springDuration(context, SpringCurve.defaultEffects) * 2,
           curve: SpringCurve.defaultEffects,
-          builder: (context, value, child) => AnimatedBuilder(
-            animation: _phase,
-            builder: (context, child) => CustomPaint(
-              painter: _WavyArcPainter(
-                value: value,
-                phase: _phase.value * 2 * math.pi,
-                color: color,
-                trackColor: track,
-                strokeWidth: widget.strokeWidth,
-                amplitude: widget.amplitude,
-                waves: widget.waves,
+          builder: (context, value, child) => RepaintBoundary(
+            child: AnimatedBuilder(
+              animation: _phase,
+              builder: (context, child) => CustomPaint(
+                painter: _WavyArcPainter(
+                  value: value,
+                  phase: _phase.value * 2 * math.pi,
+                  color: color,
+                  trackColor: track,
+                  strokeWidth: widget.strokeWidth,
+                  amplitude: widget.amplitude,
+                  waves: widget.waves,
+                ),
+                child: child,
               ),
               child: child,
             ),
-            child: child,
           ),
           child: Center(child: widget.child),
         ),
@@ -172,7 +174,7 @@ class _WavyArcPainter extends CustomPainter {
     // Flatten the wave as the arc nears empty or full.
     final ramp = math.min(1.0, math.min(value, 1 - value) * 12);
     final amp = amplitude * ramp;
-    final steps = math.max(8, (sweep / (2 * math.pi) * 360).ceil());
+    final steps = math.max(8, (sweep / (2 * math.pi) * 180).ceil());
     final path = Path();
     for (var i = 0; i <= steps; i++) {
       final angle = start + sweep * i / steps;

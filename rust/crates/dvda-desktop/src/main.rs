@@ -26,6 +26,7 @@ fn main() {
         unsafe { dvda_core::runtime::initialize(EMBEDDED_RUNTIME) }
             .and_then(|()| app::run(args.profile, args.language.as_deref()))
     });
+    dvda_core::runtime::shutdown();
     if let Err(error) = started {
         if let Ok((mut file, _)) = logs::open_session_log() {
             let _ = writeln!(file, "[startup] {error}");

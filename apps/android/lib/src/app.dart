@@ -23,16 +23,66 @@ class DvdaMakerApp extends StatefulWidget {
 
 class _DvdaMakerAppState extends State<DvdaMakerApp>
     with WidgetsBindingObserver {
+  String _lastTheme = '';
+  bool _lastDynamicColor = true;
+  Object? _lastSystemPalette;
+  String _lastLanguage = '';
+  ThemeData? _lightTheme;
+  ThemeData? _darkTheme;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _syncSnapshots();
+    widget.controller.addListener(_onControllerChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant DvdaMakerApp oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.controller, widget.controller)) {
+      oldWidget.controller.removeListener(_onControllerChanged);
+      widget.controller.addListener(_onControllerChanged);
+      _syncSnapshots(forceThemes: true);
+    }
   }
 
   @override
   void dispose() {
+    widget.controller.removeListener(_onControllerChanged);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
+  }
+
+  void _syncSnapshots({bool forceThemes = false}) {
+    final controller = widget.controller;
+    final settings = controller.settings;
+    final palette = settings.dynamicColor ? controller.systemPalette : null;
+    _lastTheme = settings.theme;
+    _lastDynamicColor = settings.dynamicColor;
+    _lastLanguage = settings.language;
+    if (forceThemes ||
+        _lightTheme == null ||
+        _darkTheme == null ||
+        palette != _lastSystemPalette) {
+      _lastSystemPalette = palette;
+      _lightTheme = AppTheme.light(palette: palette);
+      _darkTheme = AppTheme.dark(palette: palette);
+    }
+  }
+
+  void _onControllerChanged() {
+    final controller = widget.controller;
+    final settings = controller.settings;
+    final palette = settings.dynamicColor ? controller.systemPalette : null;
+    if (settings.theme == _lastTheme &&
+        settings.dynamicColor == _lastDynamicColor &&
+        palette == _lastSystemPalette &&
+        settings.language == _lastLanguage) {
+      return;
+    }
+    setState(_syncSnapshots);
   }
 
   @override
@@ -61,42 +111,31 @@ class _DvdaMakerAppState extends State<DvdaMakerApp>
 
   @override
   Widget build(BuildContext context) {
-    final controller = widget.controller;
-    return AnimatedBuilder(
-      animation: controller,
-      builder: (context, _) {
-        final settings = controller.settings;
-        final palette = settings.dynamicColor ? controller.systemPalette : null;
-        return MaterialApp(
-          title: 'DVD-Audio Maker',
-          debugShowCheckedModeBanner: false,
-          theme: AppTheme.light(palette: palette),
-          darkTheme: AppTheme.dark(palette: palette),
-          themeMode: switch (settings.theme) {
-            'light' => ThemeMode.light,
-            'dark' => ThemeMode.dark,
-            _ => ThemeMode.system,
-          },
-          // Edge-to-edge: transparent system bars whose icons follow the
-          // active brightness.
-          builder: (context, child) {
-            final dark = Theme.of(context).brightness == Brightness.dark;
-            return AnnotatedRegion<SystemUiOverlayStyle>(
-              value:
-                  (dark
-                          ? SystemUiOverlayStyle.light
-                          : SystemUiOverlayStyle.dark)
-                      .copyWith(
-                        statusBarColor: Colors.transparent,
-                        systemNavigationBarColor: Colors.transparent,
-                        systemNavigationBarContrastEnforced: false,
-                      ),
-              child: child ?? const SizedBox.shrink(),
-            );
-          },
-          home: _home(),
+    return MaterialApp(
+      title: 'DVD-Audio Maker',
+      debugShowCheckedModeBanner: false,
+      theme: _lightTheme,
+      darkTheme: _darkTheme,
+      themeMode: switch (_lastTheme) {
+        'light' => ThemeMode.light,
+        'dark' => ThemeMode.dark,
+        _ => ThemeMode.system,
+      },
+      // Edge-to-edge: transparent system bars whose icons follow the
+      // active brightness.
+      builder: (context, child) {
+        final dark = Theme.of(context).brightness == Brightness.dark;
+        return AnnotatedRegion<SystemUiOverlayStyle>(
+          value: (dark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark)
+              .copyWith(
+                statusBarColor: Colors.transparent,
+                systemNavigationBarColor: Colors.transparent,
+                systemNavigationBarContrastEnforced: false,
+              ),
+          child: child ?? const SizedBox.shrink(),
         );
       },
+      home: _home(),
     );
   }
 }

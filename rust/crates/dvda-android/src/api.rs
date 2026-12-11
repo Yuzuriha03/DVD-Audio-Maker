@@ -3,8 +3,9 @@
 //! No orchestration or log rules live here: Flutter passes a desktop-compatible
 //! profile JSON and the binding calls the shared `dvda_core::gui` task sequence
 //! and `dvda_core::log_view` formatting, forwarding progress and cancellation.
+use std::collections::VecDeque;
 use std::fs::{self, OpenOptions};
-use std::io::{ErrorKind, Read, Write};
+use std::io::{ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::Mutex;
@@ -14,7 +15,7 @@ use dvda_core::gui;
 use dvda_native::media::Callbacks;
 use flutter_rust_bridge::frb;
 
-static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static LOG: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
 /// Monotonic counter starting at 1 so `last_revision == 0` always fetches the initial log.
 static LOG_REVISION: AtomicU64 = AtomicU64::new(1);
 // Admission and cancellation share one atomic so starting a task cannot erase a
@@ -93,12 +94,9 @@ pub fn install_runtime_font(
             .metadata()
             .is_ok_and(|metadata| metadata.is_file() && metadata.len() == expected_size)
         && fs::File::open(&target).is_ok_and(|file| {
-            let mut cached = Vec::with_capacity(FONT_SIZE);
-            file.take(expected_size + 1)
-                .read_to_end(&mut cached)
-                .is_ok()
-                && cached.len() == FONT_SIZE
-                && dvda_core::hash::hex_digest(&cached) == FONT_SHA256
+            file.metadata()
+                .is_ok_and(|metadata| metadata.is_file() && metadata.len() == expected_size)
+                && dvda_core::hash::reader_digest(file).is_ok_and(|digest| digest == FONT_SHA256)
         })
     {
         return Ok(target.to_string_lossy().into_owned());
@@ -128,6 +126,21 @@ fn clear_log() {
     }
 }
 
+fn join_log(log: &VecDeque<String>) -> String {
+    if log.is_empty() {
+        return String::new();
+    }
+    let total_len: usize = log.iter().map(String::len).sum::<usize>() + log.len().saturating_sub(1);
+    let mut out = String::with_capacity(total_len);
+    for (index, line) in log.iter().enumerate() {
+        if index > 0 {
+            out.push('\n');
+        }
+        out.push_str(line);
+    }
+    out
+}
+
 fn push_log(text: &str) {
     // Raw lines only: classification, hiding and localization are shared in
     // `dvda_core::log_view` and applied by the GUI through `format_log`.
@@ -137,18 +150,17 @@ fn push_log(text: &str) {
         return;
     }
     if let Ok(mut log) = LOG.lock() {
-        log.push(text.to_owned());
-        if log.len() > 300 {
-            let drain = log.len() - 300;
-            log.drain(..drain);
+        while log.len() >= 300 {
+            log.pop_front();
         }
+        log.push_back(text.to_owned());
         LOG_REVISION.fetch_add(1, Ordering::Release);
     }
 }
 
 fn task_log() -> String {
     LOG.lock()
-        .map_or_else(|_| String::new(), |log| log.join("\n"))
+        .map_or_else(|_| String::new(), |log| join_log(&log))
 }
 
 fn set_text(text: &str) {
@@ -814,7 +826,7 @@ pub fn progress_snapshot(last_revision: u64) -> ProgressSnapshot {
     } else {
         LOG.lock().map_or_else(
             |_| (current_revision, String::new()),
-            |log| (LOG_REVISION.load(Ordering::Relaxed), log.join("\n")),
+            |log| (LOG_REVISION.load(Ordering::Relaxed), join_log(&log)),
         )
     };
     ProgressSnapshot {
@@ -1394,7 +1406,7 @@ mod tests {
         forward.emit(1, &format!("源文件不存在: {}", source_path.display()));
         let log = LOG
             .lock()
-            .map_or_else(|_| String::new(), |log| log.join("\n"));
+            .map_or_else(|_| String::new(), |log| join_log(&log));
         // Host Windows uses backslashes in the remaining relative component.
         assert!(log.contains("/sdcard/Music"), "{log}");
         assert!(log.contains("a.flac"), "{log}");
@@ -1440,7 +1452,7 @@ mod tests {
         forward.emit(1, message);
         let log = LOG
             .lock()
-            .map_or_else(|_| String::new(), |log| log.join("\n"));
+            .map_or_else(|_| String::new(), |log| join_log(&log));
         assert_eq!(log, message);
         std::fs::remove_dir_all(root).unwrap();
     }

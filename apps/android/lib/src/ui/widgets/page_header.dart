@@ -140,29 +140,42 @@ class _HeaderMetrics {
     final large = text.headlineLarge ?? const TextStyle(fontSize: 32);
     final small = text.titleLarge ?? const TextStyle(fontSize: 22);
     final subtitle = text.bodyLarge ?? const TextStyle(fontSize: 16);
-    double lineHeight(TextStyle style) {
-      final painter = TextPainter(
-        text: TextSpan(text: 'Hg基', style: style),
-        textDirection: TextDirection.ltr,
-        textScaler: media.textScaler,
-        maxLines: 1,
-      )..layout();
-      final height = painter.height;
-      painter.dispose();
-      return height;
-    }
 
     return _HeaderMetrics(
       topPadding: media.padding.top,
       largeStyle: large,
       smallStyle: small,
       subtitleStyle: subtitle,
-      largeHeight: lineHeight(large),
-      subtitleHeight: hasSubtitle ? lineHeight(subtitle) : 0,
+      largeHeight: _lineHeight(large, media.textScaler),
+      subtitleHeight: hasSubtitle ? _lineHeight(subtitle, media.textScaler) : 0,
       textScaler: media.textScaler,
       hasSubtitle: hasSubtitle,
       hasLeading: hasLeading,
     );
+  }
+
+  static final Map<(TextStyle, TextScaler), double> _lineHeightCache =
+      <(TextStyle, TextScaler), double>{};
+
+  static double _lineHeight(TextStyle style, TextScaler textScaler) {
+    final key = (style, textScaler);
+    final cached = _lineHeightCache[key];
+    if (cached != null) {
+      return cached;
+    }
+    final painter = TextPainter(
+      text: TextSpan(text: 'Hg基', style: style),
+      textDirection: TextDirection.ltr,
+      textScaler: textScaler,
+      maxLines: 1,
+    )..layout();
+    final height = painter.height;
+    painter.dispose();
+    if (_lineHeightCache.length >= 32) {
+      _lineHeightCache.clear();
+    }
+    _lineHeightCache[key] = height;
+    return height;
   }
 
   static const double toolbar = 64;
@@ -378,7 +391,10 @@ class _PageHeaderDelegate extends SliverPersistentHeaderDelegate {
                     end: 0,
                     top: actionsCenter - 24,
                     height: 48,
-                    child: Row(mainAxisSize: MainAxisSize.min, children: actions),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: actions,
+                    ),
                   ),
               ],
             ),

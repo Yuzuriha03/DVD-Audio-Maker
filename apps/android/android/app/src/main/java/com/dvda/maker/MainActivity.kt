@@ -501,10 +501,11 @@ class MainActivity : FlutterActivity() {
         if (!root.mkdirs() && !root.isDirectory) {
             error("Cannot create the app-private folder mirror: $root")
         }
+        val staging = privateChildDirectory(filesDir.canonicalFile, MIRROR_STAGING_DIRECTORY)
         val state = SafMirrorState()
         try {
             val rootId = DocumentsContract.getTreeDocumentId(treeUri)
-            if (!walkTree(treeUri, rootId, root, 0, state)) {
+            if (!walkTree(treeUri, rootId, root, 0, staging, state)) {
                 error(state.failure ?: "Cannot read the selected folder")
             }
             if (state.truncated) {
@@ -523,6 +524,7 @@ class MainActivity : FlutterActivity() {
         documentId: String,
         directory: File,
         depth: Int,
+        staging: File,
         state: SafMirrorState,
     ): Boolean {
         if (depth > MAX_SAF_DEPTH) {
@@ -537,6 +539,7 @@ class MainActivity : FlutterActivity() {
                 DocumentsContract.Document.COLUMN_DOCUMENT_ID,
                 DocumentsContract.Document.COLUMN_DISPLAY_NAME,
                 DocumentsContract.Document.COLUMN_MIME_TYPE,
+                DocumentsContract.Document.COLUMN_SIZE,
             ),
             null,
             null,
@@ -560,11 +563,12 @@ class MainActivity : FlutterActivity() {
                 if (childId != null) {
                     val name = safeSafDocumentName(it.getString(1), ENTRY_FALLBACK_NAME)
                     val mimeType = it.getString(2)
+                    val reportedSize = if (it.isNull(3)) null else it.getLong(3)
                     val childUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
                     val target = uniqueChild(directory, name)
                     if (mimeType == DocumentsContract.Document.MIME_TYPE_DIR) {
                         if (target.mkdirs() || target.isDirectory) {
-                            if (!walkTree(treeUri, childId, target, depth + 1, state)) {
+                            if (!walkTree(treeUri, childId, target, depth + 1, staging, state)) {
                                 return false
                             }
                         } else {
@@ -572,7 +576,7 @@ class MainActivity : FlutterActivity() {
                             state.failure = "Cannot create the folder ${target.name}"
                             return false
                         }
-                    } else if (!copyDocument(childUri, target)) {
+                    } else if (!copyDocument(childUri, target, staging, reportedSize)) {
                         state.truncated = true
                         state.failure = "Cannot read the file ${target.name}"
                         return false
@@ -583,9 +587,9 @@ class MainActivity : FlutterActivity() {
         return true
     }
 
-    private fun ensureMirrorSpace(uri: Uri) {
+    private fun ensureMirrorSpace(uri: Uri, knownSize: Long? = null) {
         val available = StatFs(filesDir.path).availableBytes
-        val required = documentSize(uri)
+        val required = knownSize ?: documentSize(uri)
         if (required != null && required > 0L) {
             if (available < MIRROR_SPACE_MARGIN_BYTES ||
                 available - MIRROR_SPACE_MARGIN_BYTES < required
@@ -617,10 +621,14 @@ class MainActivity : FlutterActivity() {
         return false
     }
 
-    private fun copyDocument(uri: Uri, target: File): Boolean {
+    private fun copyDocument(
+        uri: Uri,
+        target: File,
+        staging: File,
+        knownSize: Long?,
+    ): Boolean {
         // Keep the app-private space margin before copying each mirror file.
-        ensureMirrorSpace(uri)
-        val staging = privateChildDirectory(filesDir.canonicalFile, MIRROR_STAGING_DIRECTORY)
+        ensureMirrorSpace(uri, knownSize)
         return runCatching {
             var temporary: File
             do {
@@ -628,8 +636,8 @@ class MainActivity : FlutterActivity() {
             } while (!temporary.createNewFile())
             try {
                 val input = contentResolver.openInputStream(uri) ?: return@runCatching false
-                BufferedInputStream(input).use { source ->
-                    BufferedOutputStream(temporary.outputStream()).use { sink ->
+                BufferedInputStream(input, COPY_BUFFER_BYTES).use { source ->
+                    BufferedOutputStream(temporary.outputStream(), COPY_BUFFER_BYTES).use { sink ->
                         source.copyTo(sink, COPY_BUFFER_BYTES)
                     }
                 }
@@ -641,7 +649,7 @@ class MainActivity : FlutterActivity() {
             if (failure is InsufficientSpaceException) throw failure
             if (isNoSpaceFailure(failure)) {
                 val available = runCatching { StatFs(filesDir.path).availableBytes }.getOrDefault(0L)
-                throw InsufficientSpaceException(documentSize(uri) ?: 0L, available)
+                throw InsufficientSpaceException(knownSize ?: documentSize(uri) ?: 0L, available)
             }
             false
         }
@@ -932,8 +940,8 @@ class MainActivity : FlutterActivity() {
         val stream = contentResolver.openOutputStream(temporary, "w")
             ?: contentResolver.openOutputStream(temporary, "wt")
             ?: throw ExportFailure("OPEN_TEMPORARY", name)
-        DigestOutputStream(BufferedOutputStream(stream), digest).use { output ->
-            BufferedInputStream(source.inputStream()).use { input ->
+        DigestOutputStream(BufferedOutputStream(stream, COPY_BUFFER_BYTES), digest).use { output ->
+            source.inputStream().use { input ->
                 readExportChunks(input, cancellation) { buffer, size ->
                     output.write(buffer, 0, size)
                     written += size
@@ -1167,7 +1175,7 @@ class MainActivity : FlutterActivity() {
         val input = runCatching { contentResolver.openInputStream(uri) }.getOrNull()
             ?: return null
         try {
-            BufferedInputStream(input).use { stream ->
+            input.use { stream ->
                 readExportChunks(stream, cancellation) { buffer, size -> digest.update(buffer, 0, size) }
             }
         } catch (failure: SafOperationCancelled) {
@@ -1346,7 +1354,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun copyWithinByteLimit(input: InputStream, output: OutputStream, maxBytes: Int): Boolean {
-        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+        val buffer = ByteArray(64 * 1024)
         var remaining = maxBytes
         while (true) {
             val size = input.read(buffer, 0, minOf(buffer.size, remaining + 1))
@@ -1785,7 +1793,7 @@ class MainActivity : FlutterActivity() {
         private const val RUNTIME_DIRECTORY = "runtime"
         private const val FONT_ASSET = "fonts/DvdaNotoCJK-Regular.ttc.xz"
         private const val RUNTIME_FONT_NAME = "DvdaNotoCJK-Regular.ttc"
-        private const val COPY_BUFFER_BYTES = 256 * 1024
+        private const val COPY_BUFFER_BYTES = 512 * 1024
         private const val MIRROR_SPACE_MARGIN_BYTES = 64L * 1024 * 1024
         private const val EXPORT_JOURNAL_DIRECTORY = "saf-export-journals"
         private const val MIRROR_STAGING_DIRECTORY = "saf-mirror-staging"

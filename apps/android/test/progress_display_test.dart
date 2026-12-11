@@ -23,8 +23,7 @@ class _TrackingPlatform extends PlatformService {
 
   @override
   Future<Map<String, Object?>?> ensureRuntimeFonts() async => <String, Object?>{
-    'path':
-        '/data/user/0/com.dvda.maker/files/runtime/fonts/DvdaNotoCJK-Regular.ttc',
+    'path': '/data/user/0/com.dvda.maker/files/runtime/fonts/DvdaNotoCJK-Regular.ttc',
     'installed': false,
   };
 
@@ -103,10 +102,10 @@ void main() {
     });
   });
 
-  group('150ms incremental polling avoids duplicate work and log corruption', () {
-    test(
-      'passes lastRevision, replaces snapshot cleanly, caches line formatting, and deduplicates notifications',
-      () async {
+  group(
+    '250ms incremental polling avoids duplicate work and log corruption',
+    () {
+      test('passes lastRevision, replaces snapshot cleanly, caches line formatting, and deduplicates notifications', () async {
         SharedPreferences.setMockInitialValues(<String, Object>{});
         final platform = _TrackingPlatform();
         final seenRevisions = <int>[];
@@ -171,8 +170,8 @@ void main() {
         addTearDown(controller.dispose);
 
         final running = controller.runAction('build');
-        // Wait across three 150ms poll ticks (~520ms)
-        await Future<void>.delayed(const Duration(milliseconds: 520));
+        // Wait across three 250ms poll ticks (~820ms)
+        await Future<void>.delayed(const Duration(milliseconds: 820));
 
         expect(seenRevisions.take(3).toList(), <int>[0, 5, 5]);
         // Line formatter must only run for distinct raw lines ('raw-step-1' and 'raw-step-2'), not on step 2!
@@ -196,7 +195,7 @@ void main() {
           }),
         );
         await running;
-      },
-    );
-  });
+      });
+    },
+  );
 }

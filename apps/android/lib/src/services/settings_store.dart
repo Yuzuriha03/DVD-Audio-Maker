@@ -139,47 +139,61 @@ class SettingsStore {
   }
 
   Future<void> save(AppSettings settings) async {
-    final futures = <Future<bool>>[
-      _preferences.setString('language', settings.language),
-      _preferences.setString('theme', settings.theme),
-      _preferences.setBool('dynamic_color', settings.dynamicColor),
-      _preferences.setString('source', settings.source),
-      _preferences.setString('source_staging_path', settings.sourceStagingPath),
-      _preferences.setString('source_tree_uri', settings.sourceTreeUri),
-      _preferences.setString('final_dir', settings.finalDir),
-      _preferences.setString('final_tree_uri', settings.finalTreeUri),
-      _preferences.setString('title', settings.title),
-      _preferences.setInt('capacity', settings.capacity),
-      _preferences.setString('custom_bytes', settings.customBytes),
-      _preferences.setBool('advanced', settings.advanced),
-      _preferences.setString('iso_prefix', settings.isoPrefix),
-      _preferences.setString('group_track_limit', settings.groupTrackLimit),
-      _preferences.setString('title_mode', settings.titleMode),
-      _preferences.setString('album_limit', settings.albumLimit),
-      _preferences.setBool('keep_tmp', settings.keepTmp),
-      _preferences.setString('audio_mode', settings.audioMode),
-      _preferences.setString('sample_rate', settings.sampleRate),
-      _preferences.setString('bits', settings.bits),
-      _preferences.setBool('dither16', settings.dither16),
-      _preferences.setString('external_dir', settings.externalDir),
-      _preferences.setString(
-        'external_staging_path',
-        settings.externalStagingPath,
-      ),
-      _preferences.setString('external_tree_uri', settings.externalTreeUri),
-      _preferences.setBool('menu', settings.menu),
-      _preferences.setBool('stills', settings.stills),
-      _preferences.setString('tracks_per_page', settings.tracksPerPage),
-      _preferences.setString('cover_dim', settings.coverDim),
-      _preferences.setString('norm', settings.norm),
-      _preferences.setString('font_sc', settings.fontSc),
-      _preferences.setString('font_jp', settings.fontJp),
-      _preferences.setString('font_kr', settings.fontKr),
-      _preferences.setString(
-        'profile_extras',
-        jsonEncode(settings.profileExtras),
-      ),
-    ];
+    final futures = <Future<bool>>[];
+    void setString(String key, String value) {
+      if (_preferences.getString(key) != value) {
+        futures.add(_preferences.setString(key, value));
+      }
+    }
+
+    void setBool(String key, bool value) {
+      if (_preferences.getBool(key) != value) {
+        futures.add(_preferences.setBool(key, value));
+      }
+    }
+
+    void setInt(String key, int value) {
+      if (_preferences.getInt(key) != value) {
+        futures.add(_preferences.setInt(key, value));
+      }
+    }
+
+    setString('language', settings.language);
+    setString('theme', settings.theme);
+    setBool('dynamic_color', settings.dynamicColor);
+    setString('source', settings.source);
+    setString('source_staging_path', settings.sourceStagingPath);
+    setString('source_tree_uri', settings.sourceTreeUri);
+    setString('final_dir', settings.finalDir);
+    setString('final_tree_uri', settings.finalTreeUri);
+    setString('title', settings.title);
+    setInt('capacity', settings.capacity);
+    setString('custom_bytes', settings.customBytes);
+    setBool('advanced', settings.advanced);
+    setString('iso_prefix', settings.isoPrefix);
+    setString('group_track_limit', settings.groupTrackLimit);
+    setString('title_mode', settings.titleMode);
+    setString('album_limit', settings.albumLimit);
+    setBool('keep_tmp', settings.keepTmp);
+    setString('audio_mode', settings.audioMode);
+    setString('sample_rate', settings.sampleRate);
+    setString('bits', settings.bits);
+    setBool('dither16', settings.dither16);
+    setString('external_dir', settings.externalDir);
+    setString('external_staging_path', settings.externalStagingPath);
+    setString('external_tree_uri', settings.externalTreeUri);
+    setBool('menu', settings.menu);
+    setBool('stills', settings.stills);
+    setString('tracks_per_page', settings.tracksPerPage);
+    setString('cover_dim', settings.coverDim);
+    setString('norm', settings.norm);
+    setString('font_sc', settings.fontSc);
+    setString('font_jp', settings.fontJp);
+    setString('font_kr', settings.fontKr);
+    setString('profile_extras', jsonEncode(settings.profileExtras));
+    if (futures.isEmpty) {
+      return;
+    }
     await Future.wait(futures);
   }
 }

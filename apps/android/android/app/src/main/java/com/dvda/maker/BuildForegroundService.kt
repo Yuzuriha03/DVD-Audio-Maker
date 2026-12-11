@@ -162,6 +162,8 @@ class BuildForegroundService : Service() {
         private var removeOnStop: Boolean = false
         private var pendingTerminalNotification: Notification? = null
         private var activeInstance: WeakReference<BuildForegroundService>? = null
+        @Volatile
+        private var channelCreated: Boolean = false
 
         fun startOrUpdate(
             context: Context,
@@ -241,7 +243,7 @@ class BuildForegroundService : Service() {
         }
 
         fun ensureNotificationChannel(context: Context) {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            if (channelCreated || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
                 return
             }
             val manager = context.getSystemService(NotificationManager::class.java) ?: return
@@ -256,6 +258,7 @@ class BuildForegroundService : Service() {
                 enableVibration(false)
             }
             manager.createNotificationChannel(channel)
+            channelCreated = true
         }
 
         @Suppress("DEPRECATION")

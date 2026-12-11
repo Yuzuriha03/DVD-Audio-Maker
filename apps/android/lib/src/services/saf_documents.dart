@@ -74,6 +74,20 @@ String joinSafLogicalPath(String root, String relativePath) {
   return '$trimmedRoot/$normalizedRelative';
 }
 
+/// Returns true when [relativePath] can participate in authoring or menus.
+bool isRelevantSafSourceDocument(String relativePath) {
+  final lastSlash = relativePath.lastIndexOf('/');
+  final base =
+      (lastSlash >= 0 ? relativePath.substring(lastSlash + 1) : relativePath)
+          .toLowerCase();
+  return base.endsWith('.flac') ||
+      base.endsWith('.m4a') ||
+      base == 'cover.jpg' ||
+      base == 'cover.jpeg' ||
+      base == 'cover.png' ||
+      base == 'cover.webp';
+}
+
 class SafDocumentAdapter {
   SafDocumentAdapter({Saf? saf}) : _saf = saf ?? Saf();
 
@@ -87,10 +101,13 @@ class SafDocumentAdapter {
         if (entry.file.isDir) {
           continue;
         }
+        final relative = normalizeSafRelativePath(entry.relativePath);
+        if (!isRelevantSafSourceDocument(relative)) {
+          continue;
+        }
         if (opened.length >= 512) {
           throw StateError('Too many SAF documents for descriptor mapping');
         }
-        final relative = normalizeSafRelativePath(entry.relativePath);
         final logical = joinSafLogicalPath(root, relative);
         final descriptor = await _saf.openFileDescriptor(entry.file.uri, 'r');
         opened.add(descriptor);

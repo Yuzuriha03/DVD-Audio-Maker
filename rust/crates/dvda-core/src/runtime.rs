@@ -45,6 +45,9 @@ pub unsafe fn initialize(archive: &[u8]) -> Result<(), String> {
     Err("embedded runtime extraction is not available on this platform".into())
 }
 
+#[cfg(not(windows))]
+pub fn shutdown() {}
+
 #[cfg(windows)]
 mod windows {
     //! Required runtime files embedded in the GUI; user documents remain beside it.
@@ -58,12 +61,13 @@ mod windows {
             process::CommandExt,
         },
         path::{Component, Path, PathBuf},
-        sync::OnceLock,
+        sync::{Mutex, OnceLock, PoisonError},
         time::{Duration, Instant},
     };
 
     static DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
-    static LOCKED_FILES: OnceLock<Vec<fs::File>> = OnceLock::new();
+    static LOCKED_FILES: Mutex<Vec<fs::File>> = Mutex::new(Vec::new());
+    static OWNED_WORKSPACE: Mutex<Option<crate::workspace::Workspace>> = Mutex::new(None);
     pub use dvda_native::compression::ARCHIVE_MAGIC;
     const MAX_FILE: usize = 128 * 1024 * 1024;
     const REPARSE_POINT: u32 = 0x400;
@@ -295,10 +299,13 @@ for ($i = 0; $i -lt 30; $i++) {
     /// The header conversion requires exactly four bytes; the checked `8..12`
     /// slice enforces that invariant before conversion.
     pub fn extract(archive: &[u8], cache: &Path) -> Result<PathBuf, String> {
-        extract_locked(archive, cache).map(|(root, _locked)| root)
+        extract_locked(archive, cache).map(|(root, _locked, _has_dll)| root)
     }
 
-    fn extract_locked(archive: &[u8], cache: &Path) -> Result<(PathBuf, Vec<fs::File>), String> {
+    fn extract_locked(
+        archive: &[u8],
+        cache: &Path,
+    ) -> Result<(PathBuf, Vec<fs::File>, bool), String> {
         if archive.get(..8) != Some(ARCHIVE_MAGIC.as_slice()) {
             return Err("Invalid runtime archive header".into());
         }
@@ -316,6 +323,11 @@ for ($i = 0; $i -lt 30; $i++) {
         if entries.is_empty() {
             return Err("Empty runtime archive".into());
         }
+        let has_dll = entries.iter().any(|entry| {
+            Path::new(&entry.path)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("dll"))
+        });
         let payload = &archive[12 + length..];
         let digest = hash::hex_digest(archive);
         let cache = std::path::absolute(cache).map_err(|e| e.to_string())?;
@@ -348,7 +360,7 @@ for ($i = 0; $i -lt 30; $i++) {
         };
         let root = safe_target(&cache, Path::new(&digest))?;
         let locked_files = extract_entries(entries, payload, &root)?;
-        Ok((root, locked_files))
+        Ok((root, locked_files, has_dll))
     }
 
     fn extract_entries(
@@ -415,7 +427,8 @@ for ($i = 0; $i -lt 30; $i++) {
         target: &Path,
         existing: Option<&fs::Metadata>,
     ) -> Result<fs::File, String> {
-        if existing.is_none() || open_locked_entry(target, entry)?.is_none() {
+        let mut freshly_written = false;
+        if existing.is_none() || open_locked_entry(target, entry, true)?.is_none() {
             let data = dvda_native::compression::decompress(compressed, entry.size)
                 .map_err(|e| e.to_string())?;
             if hash::hex_digest(&data) != entry.sha256 {
@@ -434,15 +447,20 @@ for ($i = 0; $i -lt 30; $i++) {
                     error.message
                 ));
             }
+            freshly_written = true;
         }
         let metadata = fs::symlink_metadata(target).map_err(|e| e.to_string())?;
         check_reparse_point(&metadata)?;
         set_readonly(target, metadata.permissions(), true).map_err(|e| e.to_string())?;
-        open_locked_entry(target, entry)?
+        open_locked_entry(target, entry, !freshly_written)?
             .ok_or_else(|| format!("Runtime checksum mismatch: {}", entry.path))
     }
 
-    fn open_locked_entry(target: &Path, entry: &Entry) -> Result<Option<fs::File>, String> {
+    fn open_locked_entry(
+        target: &Path,
+        entry: &Entry,
+        verify_hash: bool,
+    ) -> Result<Option<fs::File>, String> {
         let file = fs::OpenOptions::new()
             .read(true)
             .share_mode(1) // FILE_SHARE_READ (deny write/delete while loaded)
@@ -455,7 +473,8 @@ for ($i = 0; $i -lt 30; $i++) {
             return Err("Invalid runtime target".into());
         }
         if metadata.len() != entry.size as u64
-            || hash::reader_digest(&file).map_err(|e| e.to_string())? != entry.sha256
+            || (verify_hash
+                && hash::reader_digest(&file).map_err(|e| e.to_string())? != entry.sha256)
         {
             return Ok(None);
         }
@@ -566,39 +585,43 @@ for ($i = 0; $i -lt 30; $i++) {
         if archive.is_empty() {
             return Ok(());
         }
-        if LOCKED_FILES.get().is_some() {
+        if DIRECTORY.get().is_some() {
             return Err("Runtime already initialized".into());
         }
         let workspace = crate::workspace::Workspace::create(Path::new(""), false)?;
         let cache = workspace.path().join("runtime");
-        let (root, locked) = extract_locked(archive, &cache)?;
-        // Loaded Windows DLLs cannot be removed before the owning process exits.
-        // The helper owns only this uniquely allocated directory, never a shared cache.
-        let workspace_parent = workspace
-            .path()
-            .parent()
-            .ok_or("Runtime workspace has no parent")?;
-        let powershell = std::env::var_os("SystemRoot")
-            .map(PathBuf::from)
-            .ok_or("SystemRoot is unavailable; cannot locate Windows PowerShell")?
-            .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-        std::process::Command::new(powershell)
-            .args(["-NoProfile", "-NonInteractive", "-Command", CLEANUP_SCRIPT])
-            .env("DVDA_CLEANUP_DIR", workspace.path())
-            .env("DVDA_CLEANUP_PID", std::process::id().to_string())
-            .env(
-                "DVDA_CLEANUP_START_TIME",
-                current_process_start_time()?.to_string(),
-            )
-            .env("DVDA_CLEANUP_ROOT", workspace_parent)
-            .creation_flags(0x0800_0000)
-            .spawn()
-            .map_err(|e| format!("Cannot start runtime cleanup: {e}"))?;
-        // Keep the exclusive lease until process teardown; the helper then removes it.
-        std::mem::forget(workspace);
-        LOCKED_FILES
-            .set(locked)
-            .map_err(|_| "Runtime already initialized".to_owned())?;
+        let (root, locked, has_dll) = extract_locked(archive, &cache)?;
+        if has_dll {
+            // Loaded Windows DLLs cannot be removed before the owning process exits.
+            // The helper owns only this uniquely allocated directory, never a shared cache.
+            let workspace_parent = workspace
+                .path()
+                .parent()
+                .ok_or("Runtime workspace has no parent")?;
+            let powershell = std::env::var_os("SystemRoot")
+                .map(PathBuf::from)
+                .ok_or("SystemRoot is unavailable; cannot locate Windows PowerShell")?
+                .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+            std::process::Command::new(powershell)
+                .args(["-NoProfile", "-NonInteractive", "-Command", CLEANUP_SCRIPT])
+                .env("DVDA_CLEANUP_DIR", workspace.path())
+                .env("DVDA_CLEANUP_PID", std::process::id().to_string())
+                .env(
+                    "DVDA_CLEANUP_START_TIME",
+                    current_process_start_time()?.to_string(),
+                )
+                .env("DVDA_CLEANUP_ROOT", workspace_parent)
+                .creation_flags(0x0800_0000)
+                .spawn()
+                .map_err(|e| format!("Cannot start runtime cleanup: {e}"))?;
+            // Keep the exclusive lease until process teardown; the helper then removes it.
+            std::mem::forget(workspace);
+        } else {
+            *OWNED_WORKSPACE
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(workspace);
+        }
+        *LOCKED_FILES.lock().unwrap_or_else(PoisonError::into_inner) = locked;
         configure_library_search(&root)?;
         // SAFETY: this startup-only call precedes all threads and native library loading.
         unsafe {
@@ -607,6 +630,43 @@ for ($i = 0; $i -lt 30; $i++) {
         DIRECTORY
             .set(root)
             .map_err(|_| "Runtime already initialized".to_owned())
+    }
+
+    fn clear_readonly_tree(root: &Path) {
+        let mut stack = vec![root.to_owned()];
+        while let Some(path) = stack.pop() {
+            let Ok(metadata) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if metadata.file_attributes() & REPARSE_POINT != 0 {
+                continue;
+            }
+            if metadata.is_dir()
+                && let Ok(entries) = fs::read_dir(&path)
+            {
+                for entry in entries.flatten() {
+                    stack.push(entry.path());
+                }
+            }
+            if metadata.permissions().readonly() {
+                let _ = set_readonly(&path, metadata.permissions(), false);
+            }
+        }
+    }
+
+    pub fn shutdown() {
+        LOCKED_FILES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        let workspace = OWNED_WORKSPACE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(workspace) = workspace {
+            clear_readonly_tree(workspace.path());
+            drop(workspace);
+        }
     }
 
     #[cfg(test)]
@@ -678,4 +738,4 @@ for ($i = 0; $i -lt 30; $i++) {
 }
 
 #[cfg(windows)]
-pub use windows::{ARCHIVE_MAGIC, directory, extract, initialize, pack};
+pub use windows::{ARCHIVE_MAGIC, directory, extract, initialize, pack, shutdown};
