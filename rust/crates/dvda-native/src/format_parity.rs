@@ -277,10 +277,10 @@ fn native_format_align_checkdata_eos_and_length_bounds() {
     unit[38] = parity;
     unit[39] = crate::mlp_formats::checksum8(&unit[34..38]);
 
-    let mut nibble = 20u32 ^ u32::from(sub_header >> 8) ^ u32::from(sub_header & 0xff);
+    let mut nibble = 0x0014_u32 ^ u32::from(sub_header >> 8) ^ u32::from(sub_header & 0xff);
     nibble ^= nibble >> 8;
     nibble ^= nibble >> 4;
-    let au_header = ((u16::try_from(nibble & 15).unwrap() ^ 15) << 12) | 20;
+    let au_header = ((u16::try_from(nibble & 0x0f).unwrap() ^ 0x0f) << 12) | 0x0014;
     unit[0..2].copy_from_slice(&au_header.to_be_bytes());
 
     let before = crate::mlp_formats::inspect_buffer(&unit).unwrap();
@@ -325,6 +325,6 @@ fn native_format_align_checkdata_eos_and_length_bounds() {
     overflow[20] = 1;
     let overflow_crc = crate::mlp_formats::checksum16(&overflow[4..30]);
     overflow[30..32].copy_from_slice(&overflow_crc.to_le_bytes());
-    overflow[32..34].copy_from_slice(&(0x2000u16 | 4078).to_be_bytes());
+    overflow[32..34].copy_from_slice(&(0x2000_u16 | 0x0fee).to_be_bytes());
     assert!(crate::mlp_formats::align(&overflow).is_err());
 }
