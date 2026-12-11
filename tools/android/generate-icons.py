@@ -24,17 +24,17 @@ NOTIFICATION_SIZES = {"mdpi": 24, "hdpi": 36, "xhdpi": 48, "xxhdpi": 72, "xxxhdp
 VIEWBOX = 108.0
 SUPERSAMPLE = 2048
 
-DISC_CX, DISC_CY = 48.0, 48.0
-DISC_R = 22.5
-SPINDLE_R = 6.5
-MOAT = (52.1, 52.1, 81.9, 81.9, 9.9)
-BADGE = (54.5, 54.5, 79.5, 79.5, 7.5)
-BAR_R = 1.35
+DISC_CX, DISC_CY = 54.0, 54.0
+DISC_R = 24.5
+SPINDLE_R = 6.0
+MOAT = (57.0, 57.0, 81.0, 81.0, 8.2)
+BADGE = (59.0, 59.0, 79.0, 79.0, 6.2)
+BAR_R = 1.1
 BAR_RECTS = (
-    (58.75, 63.00, 61.45, 71.00),
-    (63.35, 59.50, 66.05, 74.50),
-    (67.95, 61.25, 70.65, 72.75),
-    (72.55, 63.50, 75.25, 70.50),
+    (62.50, 65.80, 64.70, 72.20),
+    (66.10, 63.00, 68.30, 75.00),
+    (69.70, 64.50, 71.90, 73.50),
+    (73.30, 66.20, 75.50, 71.80),
 )
 
 # Light Google-style fallback palette matching res/values/colors.xml
@@ -93,9 +93,8 @@ def render_master_launcher(canvas_size: int = SUPERSAMPLE) -> Image.Image:
 
 def render_notification_glyph(canvas_size: int = 1024) -> Image.Image:
     """Render a crisp 24dp monochrome white-on-transparent notification glyph."""
-    # Bounds: x in [25.5, 79.5], y in [25.5, 79.5] -> square span 54.0 centered at (52.5, 52.5)
-    center_x, center_y = 52.5, 52.5
-    span = 54.0 / 0.84
+    center_x, center_y = 54.0, 54.0
+    span = 50.0 / 0.86
     scale = canvas_size / span
     half = canvas_size / 2.0
 

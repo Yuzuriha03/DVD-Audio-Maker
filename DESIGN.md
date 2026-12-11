@@ -490,7 +490,7 @@ Instead of generic circular avatars, key visual milestones wrap `ShapeIcon` (`@a
 | `AudioSection` Mode Explanatory Note | `gem` | Anchors validation / bit-depth guidance (such as preserving external 20-bit LPCM warnings) |
 | `TaskStatusHero` Outcomes | `softBurst` (running), `cookie12Sided` (success), `pentagon` (warning/cancel), `cookie4Sided` (failure) | Communicates authoring completion state before a single word is read |
 | `ExpressiveLoadingIndicator` | Rotating Material 3 Expressive polygon sequence | Non-monotonous organic progress feedback during initial SAF indexing or unfinished-task lookup |
-| `ExpressiveAppLogo` & Launcher Icon | Rounded square (`26%` tile) + pure circular optical disc + 4-bar equalizer badge | Flat tonal rounded-square tile with a smooth circular optical disc, single center spindle cutout, `2.4dp` moat, Android `108dp` adaptive (`android.R.color.system_accent*` on API 31+), Android 13+ `<monochrome>`, and live `ColorScheme` parity |
+| `ExpressiveAppLogo` & Launcher Icon | Rounded square (`26%` tile) + centered circular optical disc + 4-bar equalizer badge | Flat tonal rounded-square tile with a centered smooth circular optical disc, single center spindle cutout, `2.0dp` moat, Android `108dp` adaptive (`android.R.color.system_accent*` on API 31+), Android 13+ `<monochrome>`, and live `ColorScheme` parity |
 
 ---
 

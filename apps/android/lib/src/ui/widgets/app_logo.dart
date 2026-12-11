@@ -115,16 +115,16 @@ class ExpressiveAppLogoPainter extends CustomPainter {
   // Center 72dp window of the 108dp Android adaptive icon viewport ([18..90]).
   static const double _cropMin = 18.0;
   static const double _cropSpan = 72.0;
-  static const double _discCx = 48.0;
-  static const double _discCy = 48.0;
-  static const double _discR = 22.5;
-  static const double _spindleR = 6.5;
+  static const double _discCx = 54.0;
+  static const double _discCy = 54.0;
+  static const double _discR = 24.5;
+  static const double _spindleR = 6.0;
 
   static const List<List<double>> _barRects = <List<double>>[
-    <double>[58.75, 63.00, 61.45, 71.00],
-    <double>[63.35, 59.50, 66.05, 74.50],
-    <double>[67.95, 61.25, 70.65, 72.75],
-    <double>[72.55, 63.50, 75.25, 70.50],
+    <double>[62.50, 65.80, 64.70, 72.20],
+    <double>[66.10, 63.00, 68.30, 75.00],
+    <double>[69.70, 64.50, 71.90, 73.50],
+    <double>[73.30, 66.20, 75.50, 71.80],
   ];
 
   @override
@@ -155,8 +155,8 @@ class ExpressiveAppLogoPainter extends CustomPainter {
 
     // 2. Smooth circular optical disc minus clean center spindle hole & moat
     final moatRRect = RRect.fromRectAndRadius(
-      mapRect(52.1, 52.1, 81.9, 81.9),
-      Radius.circular(9.9 * scale),
+      mapRect(57.0, 57.0, 81.0, 81.0),
+      Radius.circular(8.2 * scale),
     );
     final moatPath = Path()..addRRect(moatRRect);
     final discCenter = map(_discCx, _discCy);
@@ -176,14 +176,14 @@ class ExpressiveAppLogoPainter extends CustomPainter {
 
     // 3. Rounded-square audio equalizer badge
     final badgeRRect = RRect.fromRectAndRadius(
-      mapRect(54.5, 54.5, 79.5, 79.5),
-      Radius.circular(7.5 * scale),
+      mapRect(59.0, 59.0, 79.0, 79.0),
+      Radius.circular(6.2 * scale),
     );
     canvas.drawRRect(badgeRRect, Paint()..color = palette.badge);
 
     // 4. Four crisp vertical pill equalizer bars
     final barPaint = Paint()..color = palette.bars;
-    final barRadius = Radius.circular(1.35 * scale);
+    final barRadius = Radius.circular(1.1 * scale);
     for (final rect in _barRects) {
       canvas.drawRRect(
         RRect.fromRectAndRadius(
