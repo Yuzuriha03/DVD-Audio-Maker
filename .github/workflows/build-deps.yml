@@ -141,7 +141,7 @@ jobs:
             Write-Host "Found VC.Tools.ARM64 at: $arm64Path"
           }
 
-      - name: Setup MSYS2 (POSIX shell, make, gpg)
+      - name: Setup MSYS2 (POSIX shell, gcc, make, gpg)
         id: msys2
         uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2
         with:
@@ -149,6 +149,7 @@ jobs:
           update: false
           install: >-
             make
+            gcc
             gnupg
             diffutils
 
@@ -165,13 +166,34 @@ jobs:
           Write-Host "Using CMake: $cmake"
           Write-Host "Using MSYS2: $msysRoot"
           Write-Host "Resolved make: $((Get-Command make.exe).Source)"
+          $clangCl = (Get-Command clang-cl.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+          if (-not $clangCl -and (Test-Path "$env:ProgramFiles\LLVM\bin\clang-cl.exe")) {
+            $clangCl = "$env:ProgramFiles\LLVM\bin\clang-cl.exe"
+          }
+          if (-not $clangCl) {
+            $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+            if (Test-Path $vswhere) {
+              $vsRoot = & $vswhere -latest -products '*' -property installationPath
+              if ($vsRoot -and (Test-Path "$vsRoot\VC\Tools\Llvm\x64\bin\clang-cl.exe")) {
+                $clangCl = "$vsRoot\VC\Tools\Llvm\x64\bin\clang-cl.exe"
+              }
+            }
+          }
+          if (-not $clangCl -or -not (Test-Path $clangCl)) { throw "clang-cl.exe not found for ARM64 FFmpeg assembly" }
+          Write-Host "Using clang-cl: $clangCl"
+          & $clangCl --version
           python tools/win-build/build-msvc-ffmpeg.py `
             --arch arm64 `
             --profile static `
             --work-directory D:\dvda-ffmpeg-arm64 `
             --msys-root $msysRoot `
-            --cmake $cmake
+            --cmake $cmake `
+            --clang-cl $clangCl `
+            --host-cc "$msysRoot\usr\bin\gcc.exe" `
+            --require-asm
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host "=== Enabled AArch64 assembly features in config.h ==="
+          Select-String -Path D:\dvda-ffmpeg-arm64\compile\config.h -Pattern '#define HAVE_(NEON|ARMV8|DOTPROD|I8MM|ARM_CRC|ARM_AES|PMULL|EOR3|SVE|SME)' | ForEach-Object { $_.Line }
 
       - name: Dump Windows ARM64 FFmpeg build log on failure
         if: failure()

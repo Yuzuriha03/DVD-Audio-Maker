@@ -162,8 +162,12 @@ def main():
     parser.add_argument('--arch', choices=tuple(TARGETS), default='x64',
                         help='Target MSVC architecture (default x64)')
     parser.add_argument('--nasm', type=Path, help='Path to nasm.exe for x64 FFmpeg assembly')
+    parser.add_argument('--clang-cl', type=Path,
+                        help='Path to clang-cl.exe for ARM64 FFmpeg AArch64/NEON assembly')
+    parser.add_argument('--host-cc', type=Path,
+                        help='Path to host x64 C compiler for ARM64 cross-compile build tools')
     parser.add_argument('--require-asm', action='store_true',
-                        help='Fail if NASM cannot be resolved for x64 FFmpeg assembly')
+                        help='Fail if target assembler (NASM for x64, clang-cl for arm64) cannot be enabled')
     args = parser.parse_args()
     if os.name != 'nt':
         parser.error('Run on Windows with the Visual Studio C++ build tools.')
@@ -215,8 +219,55 @@ def main():
         for name in ('soxr.lib',):
             if not (deps/'lib'/name).is_file():
                 raise FileNotFoundError('MSVC static FFmpeg dependency is missing: '+str(deps/'lib'/name))
+        asm_enabled = False
+        assembler_info = None
         if args.arch == 'arm64':
-            arch_flags = ['--enable-cross-compile', '--arch=aarch64', '--disable-asm']
+            clang_cl = args.clang_cl
+            if not clang_cl:
+                candidates = []
+                vs_dir = env.get('VSINSTALLDIR')
+                if vs_dir:
+                    vs_root = Path(vs_dir)
+                    candidates.extend([
+                        vs_root/'VC/Tools/Llvm/x64/bin/clang-cl.exe',
+                        vs_root/'VC/Tools/Llvm/ARM64/bin/clang-cl.exe',
+                        vs_root/'VC/Tools/Llvm/bin/clang-cl.exe',
+                    ])
+                for pf in (os.environ.get('ProgramFiles'), os.environ.get('ProgramFiles(x86)')):
+                    if pf:
+                        candidates.append(Path(pf)/'LLVM/bin/clang-cl.exe')
+                for candidate in candidates:
+                    if candidate.is_file():
+                        clang_cl = candidate
+                        break
+                if not clang_cl:
+                    resolved = shutil.which('clang-cl.exe', path=env['PATH']) or shutil.which('clang-cl.exe')
+                    clang_cl = Path(resolved) if resolved else None
+            if clang_cl and Path(clang_cl).is_file():
+                clang_cl = Path(clang_cl).resolve()
+                arm64_as = work/'arm64-as.sh'
+                arm64_as.write_text(
+                    '#!/bin/sh\n'
+                    f'exec {shlex.quote(posix(clang_cl))} --target=aarch64-pc-windows-msvc -Qunused-arguments "$@"\n',
+                    encoding='utf-8',
+                    newline='\n',
+                )
+                arm64_as.chmod(0o755)
+                arch_flags = ['--enable-cross-compile', '--arch=aarch64', '--as='+short_path(arm64_as)]
+                host_cc = args.host_cc
+                if not host_cc:
+                    for candidate in (msys/'usr/bin/gcc.exe', msys/'mingw64/bin/gcc.exe', msys/'ucrt64/bin/gcc.exe'):
+                        if candidate.is_file():
+                            host_cc = candidate
+                            break
+                if host_cc and Path(host_cc).is_file():
+                    arch_flags.append('--host-cc='+short_path(Path(host_cc).resolve()))
+                asm_enabled = True
+                assembler_info = f'{clang_cl.name} (--target=aarch64-pc-windows-msvc)'
+            elif args.require_asm:
+                parser.error('clang-cl.exe is required for ARM64 FFmpeg assembly (--require-asm)')
+            else:
+                arch_flags = ['--enable-cross-compile', '--arch=aarch64', '--disable-asm']
         else:
             nasm = args.nasm
             if not nasm:
@@ -228,7 +279,10 @@ def main():
                     resolved = shutil.which('nasm.exe')
                     nasm = Path(resolved) if resolved else None
             if nasm and Path(nasm).is_file():
+                nasm = Path(nasm).resolve()
                 arch_flags = ['--arch=x86_64', '--cpu=x86-64', '--x86asmexe='+short_path(nasm)]
+                asm_enabled = True
+                assembler_info = nasm.name
             elif args.require_asm:
                 parser.error('NASM is required for x64 FFmpeg assembly (--require-asm)')
             else:
@@ -270,6 +324,13 @@ def main():
         script = work/'build.sh'
         script.write_text('\n'.join(commands)+'\n', encoding='utf-8', newline='\n')
         run_logged([msys/'usr/bin/bash.exe', '--noprofile', '--norc', posix(script)], log, env)
+        if args.require_asm:
+            config_h = (build/'config.h').read_text(encoding='utf-8', errors='replace')
+            required_defines = (('#define HAVE_NEON 1', '#define HAVE_NEON_EXTERNAL 1')
+                                if args.arch == 'arm64' else ('#define HAVE_X86ASM 1',))
+            missing_defines = [define for define in required_defines if define not in config_h]
+            if missing_defines:
+                raise ValueError('Required FFmpeg assembly config missing in config.h: '+', '.join(missing_defines))
     libraries = {'avcodec': 'avcodec', 'avformat': 'avformat', 'avutil': 'avutil'}
     if args.profile in ('media', 'shared', 'static'):
         libraries.update({'swscale': 'swscale', 'swresample': 'swresample'})
@@ -286,6 +347,9 @@ def main():
             members = subprocess.check_output([env['DVDA_LIB_TOOL'], '/nologo', '/list', source_lib], env=env)
             if not members.strip() or b'.dll' in members.lower():
                 raise ValueError('FFmpeg archive contains DLL imports: '+name)
+            if args.require_asm and args.arch == 'arm64' and name in ('avcodec', 'avutil', 'swresample', 'swscale'):
+                if b'neon' not in members.lower():
+                    raise ValueError('ARM64 FFmpeg static archive is missing NEON assembly objects: '+name)
             destination = prefix/'lib'/f'{name}.lib'
             if source_lib.resolve() != destination.resolve():
                 shutil.copyfile(source_lib, destination)
@@ -321,7 +385,9 @@ def main():
                  for name in sorted(expected)}
     record = {'version': VERSION, 'profile': args.profile, 'target': target, 'toolchain': 'msvc',
               'source_url': source_url, 'source_sha256': SOURCE_SHA256, 'signer': SIGNER,
-              'compiler': env['CC'], 'configure': configure,
+              'compiler': env['CC'], 'asm': asm_enabled,
+              **({'assembler': assembler_info} if assembler_info else {}),
+              'configure': configure,
               'imports': imports,
               'dependencies': {'soxr': {'version': '0.1.3', 'source_url': SOXR_URL, 'source_sha256': SOXR_SHA256,
                                          'linkage': 'static', 'toolchain': 'msvc',
