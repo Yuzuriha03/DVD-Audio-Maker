@@ -60,11 +60,24 @@ jobs:
           Write-Host "Using CMake: $cmake"
           Write-Host "Using MSYS2: $msysRoot"
           Write-Host "Resolved make: $((Get-Command make.exe).Source)"
+          $nasm = (Get-Command nasm.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+          if (-not $nasm -and (Test-Path "$msysRoot\mingw64\bin\nasm.exe")) {
+            $nasm = "$msysRoot\mingw64\bin\nasm.exe"
+          }
+          if (-not $nasm) {
+            & "$msysRoot\usr\bin\pacman.exe" -Sy --noconfirm --needed mingw-w64-x86_64-nasm
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $nasm = "$msysRoot\mingw64\bin\nasm.exe"
+          }
+          if (-not (Test-Path $nasm)) { throw "nasm.exe not found at $nasm" }
+          Write-Host "Using NASM: $nasm"
           python tools/win-build/build-msvc-ffmpeg.py `
             --profile static `
             --work-directory D:\dvda-ffmpeg `
             --msys-root $msysRoot `
-            --cmake $cmake
+            --cmake $cmake `
+            --nasm $nasm `
+            --require-asm
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Dump Windows FFmpeg build log on failure
@@ -300,7 +313,6 @@ jobs:
             --enable-demuxer=mlp,flac,mov,mpegps,mpegvideo \
             --enable-muxer=flac,mpeg2dvd \
             --enable-protocol=file,pipe \
-            --enable-small \
             --enable-gpl \
             --enable-version3 \
             --extra-cflags="-fPIC -I$SOXR_PREFIX/include" \

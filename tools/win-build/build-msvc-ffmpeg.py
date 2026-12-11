@@ -161,6 +161,9 @@ def main():
     parser.add_argument('--profile', choices=['mlp', 'menu', 'media', 'shared', 'static'], default='shared')
     parser.add_argument('--arch', choices=tuple(TARGETS), default='x64',
                         help='Target MSVC architecture (default x64)')
+    parser.add_argument('--nasm', type=Path, help='Path to nasm.exe for x64 FFmpeg assembly')
+    parser.add_argument('--require-asm', action='store_true',
+                        help='Fail if NASM cannot be resolved for x64 FFmpeg assembly')
     args = parser.parse_args()
     if os.name != 'nt':
         parser.error('Run on Windows with the Visual Studio C++ build tools.')
@@ -212,18 +215,33 @@ def main():
         for name in ('soxr.lib',):
             if not (deps/'lib'/name).is_file():
                 raise FileNotFoundError('MSVC static FFmpeg dependency is missing: '+str(deps/'lib'/name))
-        arch_flags = (['--enable-cross-compile', '--arch=aarch64']
-                      if args.arch == 'arm64'
-                      else ['--arch=x86_64', '--cpu=x86-64'])
+        if args.arch == 'arm64':
+            arch_flags = ['--enable-cross-compile', '--arch=aarch64', '--disable-asm']
+        else:
+            nasm = args.nasm
+            if not nasm:
+                for candidate in (msys/'mingw64/bin/nasm.exe', msys/'usr/bin/nasm.exe'):
+                    if candidate.is_file():
+                        nasm = candidate
+                        break
+                if not nasm:
+                    resolved = shutil.which('nasm.exe')
+                    nasm = Path(resolved) if resolved else None
+            if nasm and Path(nasm).is_file():
+                arch_flags = ['--arch=x86_64', '--cpu=x86-64', '--x86asmexe='+short_path(nasm)]
+            elif args.require_asm:
+                parser.error('NASM is required for x64 FFmpeg assembly (--require-asm)')
+            else:
+                arch_flags = ['--arch=x86_64', '--cpu=x86-64', '--disable-asm']
         configure = [short_path(source)+'/configure', '--prefix='+short_path(prefix),
-                     '--toolchain=msvc', '--target-os=win32', *arch_flags, '--disable-asm',
+                     '--toolchain=msvc', '--target-os=win32', *arch_flags,
                      '--disable-programs', '--disable-doc', '--disable-debug',
                      '--disable-autodetect', '--disable-zlib', '--disable-everything', '--disable-network',
                      '--disable-avdevice', '--disable-avfilter', '--disable-swscale', '--disable-swresample',
                      '--enable-avcodec', '--enable-avformat', '--enable-avutil',
                      '--enable-decoder=mlp', '--enable-parser=mlp',
                      '--enable-demuxer=mlp', '--enable-muxer=mlp', '--enable-protocol=file,pipe',
-                     '--disable-pthreads', '--enable-w32threads', '--enable-small', '--enable-gpl', '--enable-version3',
+                     '--disable-pthreads', '--enable-w32threads', '--enable-gpl', '--enable-version3',
                      '--extra-cflags='+('-MT' if args.profile == 'static' else '-MD')+' -I'+native_short_path(deps/'include'),
                      '--extra-ldflags=-libpath:'+native_short_path(deps/'lib')]
         if args.profile == 'static':
