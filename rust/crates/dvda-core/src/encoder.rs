@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     fs::{File, OpenOptions},
-    io::{self, Read, Seek, SeekFrom, Write},
+    io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
 
@@ -160,8 +160,8 @@ pub fn write_metadata(path: &Path, frames: i64, rate: u32) -> Result<(), Failure
 }
 
 struct PcmStream<'a, 'b> {
-    input: File,
-    output: File,
+    input: BufReader<File>,
+    output: BufWriter<File>,
     layout: &'a WavLayout,
     remaining: u64,
     raw: Vec<u8>,
@@ -417,8 +417,8 @@ fn execute_with(job: &Job, caller: &mut dyn Callbacks) -> Outcome {
             metadata,
         };
         let mut stream = PcmStream {
-            input,
-            output,
+            input: BufReader::with_capacity(256 * 1024, input),
+            output: BufWriter::with_capacity(256 * 1024, output),
             layout: &layout,
             remaining: frame_count,
             raw: vec![
@@ -436,7 +436,8 @@ fn execute_with(job: &Job, caller: &mut dyn Callbacks) -> Outcome {
         let encoded = encode_rust(&request, &mut stream, live_metadata(job));
         stream.callbacks.check()?;
         let encoded = encoded.map_err(io_failure)?;
-        let length = stream.output.metadata()?.len();
+        stream.output.flush().map_err(io_failure)?;
+        let length = stream.output.get_ref().metadata()?.len();
         if encoded.status != 0
             || encoded.input_frames != frame_count
             || encoded.output_bytes != length

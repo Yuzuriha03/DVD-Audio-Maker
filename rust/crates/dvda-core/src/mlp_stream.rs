@@ -7,7 +7,7 @@ use dvda_native::{
 };
 use std::{
     fs::{File, OpenOptions},
-    io::Write,
+    io::{BufWriter, Write},
     path::Path,
     sync::{
         Arc,
@@ -37,7 +37,7 @@ struct EncoderInput {
     current: Vec<i32>,
     offset: usize,
     channels: usize,
-    output: File,
+    output: BufWriter<File>,
     live_stamp: crate::encoder_stamp::LiveStamp,
     cancelled: Arc<AtomicBool>,
     failure: Option<String>,
@@ -252,7 +252,7 @@ impl dvda_bridges::PcmSink for Pipeline {
                 current: Vec::new(),
                 offset: 0,
                 channels,
-                output,
+                output: BufWriter::with_capacity(256 * 1024, output),
                 live_stamp,
                 cancelled,
                 failure: None,
@@ -261,7 +261,7 @@ impl dvda_bridges::PcmSink for Pipeline {
                 &config, &profile, &metadata, &mut input,
             );
             input.output.flush()?;
-            let length = input.output.metadata()?.len();
+            let length = input.output.get_ref().metadata()?.len();
             if let Some(message) = input.failure {
                 return Err(Failure::new("InvalidOperation", &message));
             }

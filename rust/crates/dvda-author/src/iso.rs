@@ -627,7 +627,7 @@ impl Image {
             }
             zeroes(output, u64::from(node.size - offset))?;
         }
-        let mut buffer = vec![0; 64 * 1024];
+        let mut buffer = vec![0; 512 * 1024];
         for id in &self.files {
             let node = &self.nodes[*id];
             let mut input = File::open(&node.path)?;
@@ -799,6 +799,7 @@ struct Progress<'a, W> {
     callbacks: &'a mut dyn crate::Callbacks,
     completed: u64,
     total: u64,
+    last_reported: u64,
 }
 impl<W: Write> Write for Progress<'_, W> {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
@@ -809,7 +810,12 @@ impl<W: Write> Write for Progress<'_, W> {
         }
         let size = self.output.write(data)?;
         self.completed += size as u64;
-        self.callbacks.progress(self.completed, self.total);
+        if self.completed.saturating_sub(self.last_reported) >= 4 * 1024 * 1024
+            || self.completed >= self.total
+        {
+            self.last_reported = self.completed;
+            self.callbacks.progress(self.completed, self.total);
+        }
         Ok(size)
     }
     fn flush(&mut self) -> io::Result<()> {
@@ -855,18 +861,18 @@ pub fn write_with_callbacks(
         }
     };
     {
-        let mut output = BufWriter::with_capacity(64 * 1024, file);
+        let mut output = BufWriter::with_capacity(512 * 1024, file);
         image.write(
             &mut Progress {
                 output: &mut output,
                 callbacks,
                 completed: 0,
                 total: (u64::from(image.end_anchor) + 1) * u64::from(SECTOR),
+                last_reported: 0,
             },
             label.unwrap_or("DVD-AUDIO"),
         )?;
         output.flush()?;
-        output.get_ref().sync_all()?;
     }
     fs::rename(&temporary.0, &destination)
 }

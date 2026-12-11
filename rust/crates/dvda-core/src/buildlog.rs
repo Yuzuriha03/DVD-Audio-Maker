@@ -1,12 +1,23 @@
 //! Build log header formatting.
 use dvda_native::media::Callbacks;
 use serde_json::{Value, json};
-use std::{fs, io::Write, path::Path};
+use std::{
+    fs,
+    io::{BufWriter, Write},
+    path::Path,
+};
 
 pub struct Writer<'a> {
-    file: fs::File,
+    file: BufWriter<fs::File>,
     caller: &'a mut dyn Callbacks,
     failed: bool,
+}
+impl Drop for Writer<'_> {
+    fn drop(&mut self) {
+        if !self.failed {
+            let _ = self.file.flush();
+        }
+    }
 }
 impl<'a> Writer<'a> {
     /// Open an append-only build log, creating its parent directories as needed.
@@ -25,7 +36,7 @@ impl<'a> Writer<'a> {
             .open(path)
             .map_err(|e| e.to_string())?;
         Ok(Self {
-            file,
+            file: BufWriter::with_capacity(16 * 1024, file),
             caller,
             failed: false,
         })
@@ -33,12 +44,19 @@ impl<'a> Writer<'a> {
 }
 impl Callbacks for Writer<'_> {
     fn emit(&mut self, stream: i32, text: &str) {
-        if !self.failed
-            && let Err(error) = writeln!(self.file, "{text}").and_then(|()| self.file.flush())
-        {
-            self.failed = true;
-            self.caller
-                .emit(2, &format!("Cannot write build log: {error}"));
+        if !self.failed {
+            let write_result = writeln!(self.file, "{text}").and_then(|()| {
+                if stream == 2 || crate::log_view::problem(text) {
+                    self.file.flush()
+                } else {
+                    Ok(())
+                }
+            });
+            if let Err(error) = write_result {
+                self.failed = true;
+                self.caller
+                    .emit(2, &format!("Cannot write build log: {error}"));
+            }
         }
         self.caller.emit(stream, text);
     }

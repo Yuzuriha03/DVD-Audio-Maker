@@ -75,6 +75,10 @@ fn task_file_hash(path: &Path) -> Result<String, String> {
     Ok(hash)
 }
 
+pub(crate) fn cached_file_hash(path: &Path) -> Result<String, String> {
+    task_file_hash(path)
+}
+
 /// Cache identity includes the code that converts PCM, its native dependencies,
 /// the codec, and the exact optional metadata context. Full hashes also detect
 /// replacements that preserve file size and timestamps.
@@ -296,11 +300,8 @@ fn build(request: Request) -> Result<String, String> {
     line(&mut canonical, "title", &request.title);
     line(&mut canonical, "title_mode", &request.title_mode);
     line(&mut canonical, "group_limit", &request.group_limit);
-    let author_identity = hash::reader_digest(
-        fs::File::open(std::env::current_exe().map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let author_identity = task_file_hash(&exe)?;
     line(
         &mut canonical,
         "author",
@@ -462,8 +463,7 @@ fn append_library_hashes(
             .cmp(&right.file_name().unwrap_or_default().to_string_lossy())
     });
     for path in paths {
-        let file = fs::File::open(&path).map_err(|error| error.to_string())?;
-        let digest = hash::reader_digest(file).map_err(|error| error.to_string())?;
+        let digest = task_file_hash(&path)?;
         line(
             output,
             label,

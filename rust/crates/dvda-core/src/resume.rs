@@ -145,11 +145,8 @@ pub fn disc_signature(job: &Job, disc: &Disc) -> Result<String, String> {
         }),
     )?;
     // Include the author, source audio and every file affecting menu rendering.
-    let author = crate::hash::reader_digest(
-        fs::File::open(std::env::current_exe().map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let author = crate::signature::cached_file_hash(&exe)?;
     let sources = disc
         .tracks
         .iter()
@@ -190,10 +187,7 @@ pub fn disc_signature(job: &Job, disc: &Disc) -> Result<String, String> {
         .into_iter()
         .map(|path| {
             let digest = if path.is_file() {
-                Some(
-                    crate::hash::reader_digest(fs::File::open(&path).map_err(|e| e.to_string())?)
-                        .map_err(|e| e.to_string())?,
-                )
+                Some(crate::signature::cached_file_hash(&path)?)
             } else {
                 None
             };

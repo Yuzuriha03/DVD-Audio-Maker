@@ -1,7 +1,8 @@
 //! Streaming, read-only DVD-Audio PES payload verification.
 use std::{
+    collections::VecDeque,
     fs::File,
-    io::{Read, Seek, SeekFrom},
+    io::{BufReader, Read, Seek, SeekFrom},
     path::PathBuf,
 };
 
@@ -168,12 +169,14 @@ impl NativeDiscVerifier {
 struct Compare<'a> {
     sources: &'a [PathBuf],
     index: usize,
-    file: Option<File>,
+    file: Option<BufReader<File>>,
     left: u64,
     offset: u64,
     result: ResultInfo,
     coded: bool,
-    coded_buffers: [Vec<u8>; 2],
+    scratch: Vec<u8>,
+    coded_buffers: [VecDeque<u8>; 2],
+    coded_units: [Vec<u8>; 2],
     substreams: [Option<usize>; 2],
 }
 impl<'a> Compare<'a> {
@@ -186,7 +189,9 @@ impl<'a> Compare<'a> {
             offset: 0,
             result: ResultInfo::default(),
             coded: false,
-            coded_buffers: [Vec::new(), Vec::new()],
+            scratch: Vec::new(),
+            coded_buffers: [VecDeque::new(), VecDeque::new()],
+            coded_units: [Vec::new(), Vec::new()],
             substreams: [None, None],
         }
     }
@@ -203,20 +208,30 @@ impl<'a> Compare<'a> {
                 if size == 0 {
                     return Err(-4);
                 }
-                self.file = Some(file);
+                self.file = Some(BufReader::with_capacity(256 * 1024, file));
                 self.left = size;
                 self.offset = 0;
             }
             let n = usize::try_from((data.len() as u64).min(self.left)).map_err(|_| -4)?;
-            let mut expected = vec![0; n];
+            self.scratch.resize(n, 0);
             self.file
                 .as_mut()
                 .unwrap()
-                .read_exact(&mut expected)
+                .read_exact(&mut self.scratch[..n])
                 .map_err(|_| -4)?;
             if self.coded {
-                self.consume_coded(&data[..n], &expected)?;
-            } else if let Some(i) = data[..n].iter().zip(&expected).position(|(a, b)| a != b) {
+                Self::consume_coded(
+                    &mut self.coded_buffers,
+                    &mut self.coded_units,
+                    &mut self.substreams,
+                    &data[..n],
+                    &self.scratch[..n],
+                )?;
+            } else if let Some(i) = data[..n]
+                .iter()
+                .zip(&self.scratch[..n])
+                .position(|(a, b)| a != b)
+            {
                 self.result.offset = self.offset + i as u64;
                 return Err(-5);
             }
@@ -238,27 +253,35 @@ impl<'a> Compare<'a> {
         }
         Ok(())
     }
-    fn consume_coded(&mut self, actual: &[u8], expected: &[u8]) -> Result<(), i32> {
-        self.coded_buffers[0].extend_from_slice(actual);
-        self.coded_buffers[1].extend_from_slice(expected);
+    fn consume_coded(
+        coded_buffers: &mut [VecDeque<u8>; 2],
+        coded_units: &mut [Vec<u8>; 2],
+        substreams: &mut [Option<usize>; 2],
+        actual: &[u8],
+        expected: &[u8],
+    ) -> Result<(), i32> {
+        coded_buffers[0].extend(actual);
+        coded_buffers[1].extend(expected);
         loop {
-            if self.coded_buffers.iter().any(|b| b.len() < 4) {
+            if coded_buffers.iter().any(|b| b.len() < 4) {
                 return Ok(());
             }
-            let lengths = self.coded_buffers.each_ref().map(|b| (be16(b) & 0xfff) * 2);
+            let lengths = coded_buffers
+                .each_ref()
+                .map(|b| ((usize::from(b[0]) << 8 | usize::from(b[1])) & 0xfff) * 2);
             if lengths[0] != lengths[1] || lengths[0] < 8 {
                 return Err(-5);
             }
             let length = lengths[0];
-            if self.coded_buffers.iter().any(|b| b.len() < length) {
+            if coded_buffers.iter().any(|b| b.len() < length) {
                 return Ok(());
             }
-            let mut units = [Vec::new(), Vec::new()];
-            for (i, unit) in units.iter_mut().enumerate() {
-                *unit = self.coded_buffers[i].drain(..length).collect();
-                normalize_mlp_unit(unit, &mut self.substreams[i])?;
+            for (i, unit) in coded_units.iter_mut().enumerate() {
+                unit.clear();
+                unit.extend(coded_buffers[i].drain(..length));
+                normalize_mlp_unit(unit, &mut substreams[i])?;
             }
-            if units[0] != units[1] {
+            if coded_units[0] != coded_units[1] {
                 return Err(-5);
             }
         }
@@ -446,7 +469,6 @@ impl<'a> Pcm<'a> {
     }
     fn open(&mut self, c: &mut Compare<'_>) -> Result<(), i32> {
         let mut f = File::open(&c.sources[c.index]).map_err(|_| -4)?;
-        c.file = Some(f.try_clone().map_err(|_| -4)?);
         let mut h = [0u8; 40];
         f.read_exact(&mut h[..12]).map_err(|_| -4)?;
         if &h[..4] != b"RIFF" || &h[8..12] != b"WAVE" {
@@ -531,7 +553,7 @@ impl<'a> Pcm<'a> {
         c.left = size;
         c.offset = 0;
         f.seek(SeekFrom::Start(data)).map_err(|_| -4)?;
-        c.file = Some(f);
+        c.file = Some(BufReader::with_capacity(256 * 1024, f));
         Ok(())
     }
     fn pair(&mut self, c: &mut Compare<'_>) -> Result<(), i32> {

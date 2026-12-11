@@ -199,11 +199,17 @@ impl Comparison {
         let index = side.index();
         self.received[index] += samples.len() as u64;
         if matches!(side, Side::Decoded) && self.tail_samples != 0 {
-            for &sample in &samples {
-                if self.decoded_tail.len() == self.tail_samples {
-                    self.decoded_tail.pop_front();
+            if samples.len() >= self.tail_samples {
+                self.decoded_tail.clear();
+                self.decoded_tail
+                    .extend(&samples[samples.len() - self.tail_samples..]);
+            } else {
+                let excess =
+                    (self.decoded_tail.len() + samples.len()).saturating_sub(self.tail_samples);
+                if excess > 0 {
+                    self.decoded_tail.drain(..excess);
                 }
-                self.decoded_tail.push_back(sample);
+                self.decoded_tail.extend(&samples);
             }
         }
         self.chunks[index].push_back(Chunk { samples, offset: 0 });

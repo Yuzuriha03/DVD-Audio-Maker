@@ -130,6 +130,7 @@ pub(crate) fn encode_stream(
         failure: None,
     };
     let mut queue = crate::output::queue::MlpOutputQueue::mlp_output_queue_init();
+    let mut au_bytes = Vec::with_capacity(8192);
     let ok = encode(
         &mut pcm,
         &crate::pipeline::encode::EncodeOptions {
@@ -147,16 +148,17 @@ pub(crate) fn encode_stream(
             if words.len() > 4095 {
                 return false;
             }
-            let bytes: Vec<u8> = words
-                .iter()
-                .flat_map(|w| (*w as u16).to_be_bytes())
-                .collect();
-            if io.write.write(&bytes).is_err() {
+            au_bytes.clear();
+            au_bytes.reserve(words.len() * 2);
+            for &word in words {
+                au_bytes.extend_from_slice(&(word as u16).to_be_bytes());
+            }
+            if io.write.write(&au_bytes).is_err() {
                 status.set(-4);
                 return false;
             }
             result.access_units += 1;
-            result.output_bytes += bytes.len() as u64;
+            result.output_bytes += au_bytes.len() as u64;
             true
         },
     );
