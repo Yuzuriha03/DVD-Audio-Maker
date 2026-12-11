@@ -702,13 +702,15 @@ fn msvc_environment(repository: &Path, arm64: bool) -> Result<BTreeMap<String, S
 }
 
 fn compress_zip(stage: &Path, archive: &Path) -> Result<(), String> {
-    let script = format!(
-        "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; Compress-Archive -Path '{}' -DestinationPath '{}' -CompressionLevel Optimal -Force",
-        stage.join("*").display().to_string().replace('\'', "''"),
-        archive.display().to_string().replace('\'', "''")
-    );
+    const SCRIPT: &str = "$ErrorActionPreference = 'Stop'; \
+$ProgressPreference = 'SilentlyContinue'; \
+Add-Type -AssemblyName System.IO.Compression.FileSystem; \
+if (Test-Path -LiteralPath $env:DVDA_ZIP_ARCHIVE) { Remove-Item -LiteralPath $env:DVDA_ZIP_ARCHIVE -Force }; \
+[System.IO.Compression.ZipFile]::CreateFromDirectory($env:DVDA_ZIP_STAGE, $env:DVDA_ZIP_ARCHIVE, [System.IO.Compression.CompressionLevel]::Optimal, $false)";
     let status = Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+        .env("DVDA_ZIP_STAGE", stage)
+        .env("DVDA_ZIP_ARCHIVE", archive)
         .status()
         .map_err(io_error)?;
     if status.success() {

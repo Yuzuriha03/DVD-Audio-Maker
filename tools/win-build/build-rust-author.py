@@ -30,7 +30,7 @@ def read_json(path):
 
 def rust_sources(repo):
     result = {}
-    for crate in ('dvda-author', 'dvda-core', 'dvda-cli', 'dvda-native', 'dvda-bridges', 'dvda-menu', 'dvda-mlp', 'dvda-image'):
+    for crate in ('dvda-author', 'dvda-audio', 'dvda-core', 'dvda-cli', 'dvda-native', 'dvda-bridges', 'dvda-menu', 'dvda-mlp', 'dvda-image'):
         root = repo/'rust/crates'/crate
         for path in sorted(root.rglob('*')):
             if path.is_file() and (path.suffix in ('.rs', '.toml') or path.name.endswith('-probe.c')) and not any(part in ('tests','examples') for part in path.relative_to(root).parts):

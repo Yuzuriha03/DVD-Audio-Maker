@@ -23,7 +23,8 @@ if not defined DVDA_PACKAGE_VERSION (
   echo [ERROR] Cannot read the product version from apps\android\pubspec.yaml.
   exit /b 2
 )
-for /f "delims=+" %%V in ("%DVDA_PACKAGE_VERSION%") do set "DVDA_PACKAGE_VERSION=v%%V"
+for /f "delims=+" %%V in ("%DVDA_PACKAGE_VERSION%") do set "DVDA_PACKAGE_VERSION=%%V"
+if /i not "%DVDA_PACKAGE_VERSION:~0,1%"=="v" set "DVDA_PACKAGE_VERSION=v%DVDA_PACKAGE_VERSION%"
 cargo build --target %TARGET% --manifest-path "%MANIFEST%" --release --offline -p dvda-toolchain
 if errorlevel 1 exit /b 1
 cargo run --target %TARGET% --manifest-path "%MANIFEST%" --release --offline -p dvda-toolchain -- package --repo "%ROOT%" --output "%ROOT%\build\gui-only-release\x64" --version "%DVDA_PACKAGE_VERSION%" --target x86_64-pc-windows-msvc --media-runtime "%ROOT%\build\msvc-native\ffmpeg-static\install" --image-author "%ROOT%\build\gui-only-author-v1.1\x64" --prebuilt "%ROOT%\build\gui-only-author-v1.1\x64" --source "%ROOT%\build\gui-only-author-v1.1\x64\data" --single-exe

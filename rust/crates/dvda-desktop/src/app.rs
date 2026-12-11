@@ -1,6 +1,6 @@
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
@@ -13,6 +13,7 @@ use std::{
 };
 
 use dvda_core::app::AppOptions;
+use raw_window_handle::HasWindowHandle;
 use slint::winit_030::winit::platform::windows::WindowAttributesExtWindows;
 use slint::{
     CloseRequestResponse, Color, ComponentHandle, ModelRc, SharedString, Timer, TimerMode,
@@ -96,9 +97,45 @@ enum DialogAction {
     Download(String),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DialogOutcome {
+    Primary,
+    Secondary,
+    Dismiss,
+}
+
+struct PendingDialog {
+    title: String,
+    message: String,
+    primary: String,
+    secondary: Option<String>,
+    action: DialogAction,
+}
+
+struct NativeDialogGuard<'a>(&'a SharedState);
+
+impl<'a> NativeDialogGuard<'a> {
+    fn enter(state: &'a SharedState) -> Option<Self> {
+        {
+            let mut state_ref = state.borrow_mut();
+            if state_ref.native_dialog_open {
+                return None;
+            }
+            state_ref.native_dialog_open = true;
+        }
+        Some(Self(state))
+    }
+}
+
+impl Drop for NativeDialogGuard<'_> {
+    fn drop(&mut self) {
+        self.0.borrow_mut().native_dialog_open = false;
+    }
+}
+
 #[allow(
     clippy::struct_excessive_bools,
-    reason = "Busy, cancellation, deferred close and manual update state are independent UI flags"
+    reason = "Busy, cancellation, deferred close, native dialog and manual update state are independent UI flags"
 )]
 struct AppState {
     lang: Lang,
@@ -115,6 +152,8 @@ struct AppState {
     pending_finish: Option<TaskFinished>,
     close_when_done: bool,
     dialog_action: DialogAction,
+    pending_dialogs: VecDeque<PendingDialog>,
+    native_dialog_open: bool,
     update_receiver: Option<Receiver<UpdateResult>>,
     update_manual: bool,
     update_url: Option<String>,
@@ -143,6 +182,8 @@ impl AppState {
             pending_finish: None,
             close_when_done: false,
             dialog_action: DialogAction::None,
+            pending_dialogs: VecDeque::new(),
+            native_dialog_open: false,
             update_receiver: None,
             update_manual: false,
             update_url: None,
@@ -194,7 +235,10 @@ pub(crate) fn run(profile: Option<PathBuf>, language: Option<&str>) -> Result<()
     window.set_status_text(tr(lang, "ready").into());
     window.set_activity_text(tr(lang, "ready_hint").into());
     let state = Rc::new(RefCell::new(AppState::new(lang, Some(options))));
-    state.borrow_mut().logs.ensure_file()?;
+    let log_init = state.borrow_mut().logs.ensure_file();
+    if let Err(error) = log_init {
+        state.borrow_mut().logs.push_status(&error, true);
+    }
     bind_callbacks(&window, &state);
     form.apply(&window);
     if let Some(path) = selected {
@@ -249,7 +293,15 @@ fn apply_theme_globals(theme: &Theme, env: &OsVisualEnv) {
 }
 
 fn sync_visual_environment(state: &SharedState, window: &AppWindow, force_backdrop: bool) {
-    let env = OsVisualEnv::query();
+    sync_visual_environment_with_env(state, window, force_backdrop, OsVisualEnv::query());
+}
+
+fn sync_visual_environment_with_env(
+    state: &SharedState,
+    window: &AppWindow,
+    force_backdrop: bool,
+    env: OsVisualEnv,
+) {
     let dark = env.effective_dark(window.get_theme_mode());
     let high_contrast = env.high_contrast.is_some();
 
@@ -346,7 +398,8 @@ fn bind_callbacks(window: &AppWindow, state: &SharedState) {
         start_update_check(state, window, true);
     }));
     window.on_open_project(bind(state, window, |state, window| {
-        if let Err(error) = native::open_url(tr(state.borrow().lang, "project_url")) {
+        let url = tr(state.borrow().lang, "project_url");
+        if let Err(error) = native::open_url(url) {
             show_error(state, window, error);
         }
     }));
@@ -363,10 +416,13 @@ fn bind_callbacks(window: &AppWindow, state: &SharedState) {
         }
     }));
     window.on_dialog_primary(bind(state, window, |state, window| {
-        resolve_dialog(state, window, true);
+        resolve_dialog(state, window, DialogOutcome::Primary);
     }));
     window.on_dialog_secondary(bind(state, window, |state, window| {
-        resolve_dialog(state, window, false);
+        resolve_dialog(state, window, DialogOutcome::Secondary);
+    }));
+    window.on_dialog_dismiss(bind(state, window, |state, window| {
+        resolve_dialog(state, window, DialogOutcome::Dismiss);
     }));
     bind_close_handler(window, state);
 }
@@ -379,7 +435,14 @@ fn bind_close_handler(window: &AppWindow, state: &SharedState) {
             let Some(window) = window.upgrade() else {
                 return CloseRequestResponse::HideWindow;
             };
-            if state.borrow().busy {
+            let (busy, native_dialog_open) = {
+                let state_ref = state.borrow();
+                (state_ref.busy, state_ref.native_dialog_open)
+            };
+            if native_dialog_open {
+                return CloseRequestResponse::KeepWindowShown;
+            }
+            if busy {
                 if !window.get_dialog_open() {
                     show_close_confirmation(&state, &window);
                 }
@@ -442,18 +505,26 @@ fn browse_target(state: &SharedState, window: &AppWindow, target: &str) {
         "font-kr" => window.get_font_kr(),
         _ => return,
     };
-    let lang = state.borrow().lang;
-    let dialog = file_dialog_at(&current).set_title(tr(lang, "browse"));
-    let path = if target.starts_with("font-") {
-        dialog
-            .add_filter(tr(lang, "font_filter"), &["ttf", "otf", "ttc"])
-            .pick_file()
-    } else {
-        dialog.pick_folder()
+    let path = {
+        let Some(_guard) = NativeDialogGuard::enter(state) else {
+            return;
+        };
+        let lang = state.borrow().lang;
+        let dialog = file_dialog_at(window, &current).set_title(tr(lang, "browse"));
+        if target.starts_with("font-") {
+            dialog
+                .add_filter(tr(lang, "font_filter"), &["ttf", "otf", "ttc"])
+                .pick_file()
+        } else {
+            dialog.pick_folder()
+        }
     };
     let Some(path) = path else {
         return;
     };
+    if window.get_busy() || window.get_dialog_open() {
+        return;
+    }
     let value = SharedString::from(path.to_string_lossy().as_ref());
     match target {
         "source" => window.set_source(value),
@@ -471,11 +542,21 @@ fn open_profile(state: &SharedState, window: &AppWindow) {
     if window.get_busy() || window.get_dialog_open() {
         return;
     }
-    let current = window.get_profile_path().to_string();
-    let dialog = file_dialog_at(&current).add_filter("JSON", &["json"]);
-    let Some(path) = dialog.pick_file() else {
+    let path = {
+        let Some(_guard) = NativeDialogGuard::enter(state) else {
+            return;
+        };
+        let current = window.get_profile_path().to_string();
+        file_dialog_at(window, &current)
+            .add_filter("JSON", &["json"])
+            .pick_file()
+    };
+    let Some(path) = path else {
         return;
     };
+    if window.get_busy() || window.get_dialog_open() {
+        return;
+    }
     match AppOptions::load(Some(&path)) {
         Ok(options) => {
             let form = ProfileForm::from_options(&options);
@@ -516,25 +597,34 @@ fn save_profile_as(state: &SharedState, window: &AppWindow) {
     if window.get_busy() || window.get_dialog_open() {
         return;
     }
-    let current = normalized_profile_path(&window.get_profile_path());
-    let mut dialog = file_dialog_at(&current.to_string_lossy());
-    dialog = dialog
-        .set_file_name(
-            current
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .as_ref(),
-        )
-        .add_filter("JSON", &["json"]);
-    if let Some(path) = dialog.save_file() {
-        window.set_profile_path(path.to_string_lossy().as_ref().into());
-        save_profile_to(state, window, &path);
+    let path = {
+        let Some(_guard) = NativeDialogGuard::enter(state) else {
+            return;
+        };
+        let current = normalized_profile_path(&window.get_profile_path());
+        file_dialog_at(window, &current.to_string_lossy())
+            .set_file_name(
+                current
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .as_ref(),
+            )
+            .add_filter("JSON", &["json"])
+            .save_file()
+    };
+    let Some(path) = path else {
+        return;
+    };
+    if window.get_busy() || window.get_dialog_open() {
+        return;
     }
+    window.set_profile_path(path.to_string_lossy().as_ref().into());
+    save_profile_to(state, window, &path);
 }
 
 fn save_profile_to(state: &SharedState, window: &AppWindow, path: &Path) {
-    if window.get_busy() || window.get_dialog_open() {
+    if window.get_busy() || window.get_dialog_open() || state.borrow().native_dialog_open {
         return;
     }
     let lang = state.borrow().lang;
@@ -786,7 +876,7 @@ fn paragraph_kind(index: usize, text: &str) -> LicenseParagraphKind {
 }
 
 fn start_task(state: &SharedState, window: &AppWindow) {
-    if window.get_busy() || window.get_dialog_open() {
+    if window.get_busy() || window.get_dialog_open() || state.borrow().native_dialog_open {
         return;
     }
     let lang = state.borrow().lang;
@@ -877,12 +967,11 @@ fn launch_task(state: &SharedState, window: &AppWindow, options: AppOptions) {
     window.set_activity_text(tr(state.borrow().lang, "started_build").into());
     window.set_active_page(3);
     refresh_logs(state, window);
-    if let Err(error) = task::spawn(
-        options,
-        state.borrow().sender.clone(),
-        cancel,
-        state.borrow().lang,
-    ) {
+    let (sender, lang) = {
+        let state_ref = state.borrow();
+        (state_ref.sender.clone(), state_ref.lang)
+    };
+    if let Err(error) = task::spawn(options, sender, cancel, lang) {
         finish_task(
             state,
             window,
@@ -895,7 +984,8 @@ fn launch_task(state: &SharedState, window: &AppWindow, options: AppOptions) {
 }
 
 fn cancel_task(state: &SharedState, window: &AppWindow) {
-    if let Some(cancel) = state.borrow().cancel.clone() {
+    let cancel = state.borrow().cancel.clone();
+    if let Some(cancel) = cancel {
         cancel.store(true, Ordering::Relaxed);
         state.borrow_mut().cancelling = true;
         window.set_cancelling(true);
@@ -1026,10 +1116,13 @@ fn poll_os_visual_environment(state: &SharedState, window: &AppWindow) {
     let should_check = {
         let mut state_ref = state.borrow_mut();
         state_ref.os_poll_ticks = state_ref.os_poll_ticks.wrapping_add(1);
-        state_ref.os_poll_ticks.is_multiple_of(5)
+        state_ref.os_poll_ticks.is_multiple_of(20)
     };
-    if should_check && OsVisualEnv::query() != state.borrow().os_env {
-        sync_visual_environment(state, window, true);
+    if should_check {
+        let env = OsVisualEnv::query();
+        if env != state.borrow().os_env {
+            sync_visual_environment_with_env(state, window, true, env);
+        }
     }
 }
 
@@ -1106,20 +1199,35 @@ fn copy_log(state: &SharedState, window: &AppWindow) {
 fn export_log(state: &SharedState, window: &AppWindow) {
     poll(state, window);
     let lang = state.borrow().lang;
-    let Some(path) = rfd::FileDialog::new()
-        .set_title(tr(lang, "select_log"))
-        .set_file_name("DVD-Audio-Maker.log.txt")
-        .add_filter(tr(lang, "text_filter"), &["txt", "log"])
-        .save_file()
-    else {
+    let path = {
+        let Some(_guard) = NativeDialogGuard::enter(state) else {
+            return;
+        };
+        owned_file_dialog(window)
+            .set_title(tr(lang, "select_log"))
+            .set_file_name("DVD-Audio-Maker.log.txt")
+            .add_filter(tr(lang, "text_filter"), &["txt", "log"])
+            .save_file()
+    };
+    let Some(path) = path else {
         return;
     };
-    match state.borrow_mut().logs.export_to(&path) {
+    let exported = state.borrow_mut().logs.export_to(&path);
+    match exported {
         Ok(()) => {
-            state
-                .borrow_mut()
-                .logs
-                .push_status(&format!("Log exported: {}", path.display()), false);
+            let status = format!(
+                "{}: {}",
+                phrase(
+                    lang,
+                    "日志已导出",
+                    "日誌已匯出",
+                    "Log exported",
+                    "ログを出力しました",
+                    "로그 내보내기 완료",
+                ),
+                path.display()
+            );
+            state.borrow_mut().logs.push_status(&status, false);
             refresh_logs(state, window);
         }
         Err(error) => show_error(
@@ -1211,38 +1319,56 @@ fn show_close_confirmation(state: &SharedState, window: &AppWindow) {
     );
 }
 
-fn resolve_dialog(state: &SharedState, window: &AppWindow, primary: bool) {
+fn resolve_dialog(state: &SharedState, window: &AppWindow, outcome: DialogOutcome) {
+    if !window.get_dialog_open() {
+        return;
+    }
     let action = {
         let mut state_ref = state.borrow_mut();
         std::mem::replace(&mut state_ref.dialog_action, DialogAction::None)
     };
     window.set_dialog_open(false);
-    match action {
-        DialogAction::None => {}
-        DialogAction::Close => {
-            if primary {
-                state.borrow_mut().close_when_done = true;
-                cancel_task(state, window);
-            } else {
-                state.borrow_mut().close_when_done = false;
-            }
+    match (action, outcome) {
+        (DialogAction::None, _)
+        | (DialogAction::Recovery(_), DialogOutcome::Dismiss)
+        | (DialogAction::Retention(_), DialogOutcome::Primary | DialogOutcome::Dismiss)
+        | (DialogAction::Download(_), DialogOutcome::Secondary | DialogOutcome::Dismiss) => {}
+        (DialogAction::Close, DialogOutcome::Primary) => {
+            state.borrow_mut().close_when_done = true;
+            cancel_task(state, window);
         }
-        DialogAction::Recovery(options) => match options.recover_task(!primary) {
+        (DialogAction::Close, DialogOutcome::Secondary | DialogOutcome::Dismiss) => {
+            state.borrow_mut().close_when_done = false;
+        }
+        (
+            DialogAction::Recovery(options),
+            outcome @ (DialogOutcome::Primary | DialogOutcome::Secondary),
+        ) => match options.recover_task(matches!(outcome, DialogOutcome::Secondary)) {
             Ok(options) => launch_task(state, window, options),
             Err(error) => show_error(state, window, error),
         },
-        DialogAction::Retention(options) => {
-            if !primary {
-                options.discard_task();
-            }
+        (DialogAction::Retention(options), DialogOutcome::Secondary) => {
+            options.discard_task();
         }
-        DialogAction::Download(url) => {
-            if primary && let Err(error) = native::open_url(&url) {
-                show_error(state, window, error);
+        (DialogAction::Download(url), DialogOutcome::Primary) => match native::open_url(&url) {
+            Ok(()) => {
+                window.set_update_version("".into());
+                state.borrow_mut().update_url = None;
             }
+            Err(error) => show_error(state, window, error),
+        },
+    }
+    if !window.get_dialog_open() {
+        let next = state.borrow_mut().pending_dialogs.pop_front();
+        if let Some(dialog) = next {
+            present_dialog(state, window, dialog);
         }
     }
-    if state.borrow().close_when_done && !state.borrow().busy {
+    let should_quit = {
+        let state_ref = state.borrow();
+        state_ref.close_when_done && !state_ref.busy
+    };
+    if should_quit && !window.get_dialog_open() {
         let _ = slint::quit_event_loop();
     }
 }
@@ -1271,12 +1397,27 @@ fn show_dialog(
     secondary: Option<String>,
     action: DialogAction,
 ) {
-    state.borrow_mut().dialog_action = action;
-    window.set_dialog_title(title.into());
-    window.set_dialog_message(message.into());
-    window.set_dialog_primary_label(primary.into());
-    let show_secondary = secondary.is_some();
-    window.set_dialog_secondary_label(secondary.unwrap_or_default().into());
+    let dialog = PendingDialog {
+        title,
+        message,
+        primary,
+        secondary,
+        action,
+    };
+    if window.get_dialog_open() {
+        state.borrow_mut().pending_dialogs.push_back(dialog);
+    } else {
+        present_dialog(state, window, dialog);
+    }
+}
+
+fn present_dialog(state: &SharedState, window: &AppWindow, dialog: PendingDialog) {
+    state.borrow_mut().dialog_action = dialog.action;
+    window.set_dialog_title(dialog.title.into());
+    window.set_dialog_message(dialog.message.into());
+    window.set_dialog_primary_label(dialog.primary.into());
+    let show_secondary = dialog.secondary.is_some();
+    window.set_dialog_secondary_label(dialog.secondary.unwrap_or_default().into());
     window.set_dialog_show_secondary(show_secondary);
     window.set_dialog_open(true);
     window.invoke_focus_dialog();
@@ -1396,8 +1537,17 @@ fn poll_update(state: &SharedState, window: &AppWindow) {
     }
 }
 
-fn file_dialog_at(current: &str) -> rfd::FileDialog {
-    let mut dialog = rfd::FileDialog::new();
+fn owned_file_dialog(window: &AppWindow) -> rfd::FileDialog {
+    let handle = window.window().window_handle();
+    if handle.window_handle().is_ok() {
+        rfd::FileDialog::new().set_parent(&handle)
+    } else {
+        rfd::FileDialog::new()
+    }
+}
+
+fn file_dialog_at(window: &AppWindow, current: &str) -> rfd::FileDialog {
+    let mut dialog = owned_file_dialog(window);
     let path = Path::new(current);
     let folder = if path.is_dir() {
         Some(path)

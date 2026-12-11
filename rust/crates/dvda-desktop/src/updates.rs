@@ -208,12 +208,12 @@ fn read_release_json(request: &Request) -> Result<String, UpdateCheckError> {
         {
             return Err(UpdateCheckError::Network(last_error("WinHttpReadData")));
         }
-        if Instant::now() >= deadline {
-            return Err(timeout());
-        }
         let read = usize::try_from(read).unwrap_or(0);
         if read == 0 {
             break;
+        }
+        if Instant::now() >= deadline {
+            return Err(timeout());
         }
         if body.len().saturating_add(read) > MAX_RESPONSE_BYTES {
             return Err(UpdateCheckError::ResponseTooLarge);

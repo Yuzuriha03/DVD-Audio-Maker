@@ -1,4 +1,5 @@
 use std::{
+    env,
     fmt::Write as _,
     fs,
     io::Write as _,
@@ -232,11 +233,27 @@ pub(crate) fn localized_detail(lang: Lang, text: &str) -> String {
 }
 
 pub(crate) fn open_session_log() -> std::io::Result<(fs::File, PathBuf)> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let root = dvda_core::app::default_profile_path()
+    let primary = dvda_core::app::default_profile_path()
         .parent()
         .ok_or_else(|| std::io::Error::other("Missing application directory"))?
         .to_owned();
+    match open_session_log_in(&primary) {
+        Ok(opened) => Ok(opened),
+        Err(primary_error) => {
+            let Some(local_app_data) = env::var_os("LOCALAPPDATA") else {
+                return Err(primary_error);
+            };
+            let fallback = PathBuf::from(local_app_data)
+                .join("DVD-Audio Maker")
+                .join("logs");
+            fs::create_dir_all(&fallback)?;
+            open_session_log_in(&fallback)
+        }
+    }
+}
+
+fn open_session_log_in(root: &Path) -> std::io::Result<(fs::File, PathBuf)> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let timestamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -251,7 +268,7 @@ pub(crate) fn open_session_log() -> std::io::Result<(fs::File, PathBuf)> {
         .read(true)
         .create_new(true)
         .open(&path)?;
-    let _ = prune_session_logs(&root, &path);
+    let _ = prune_session_logs(root, &path);
     Ok((file, path))
 }
 
@@ -281,7 +298,7 @@ fn prune_session_logs(root: &Path, current: &Path) -> std::io::Result<()> {
     }
     previous.sort_by(|first, second| second.cmp(first));
     for (_, path) in previous.into_iter().skip(2) {
-        fs::remove_file(path)?;
+        let _ = fs::remove_file(path);
     }
     Ok(())
 }

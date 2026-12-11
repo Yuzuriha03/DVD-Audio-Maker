@@ -91,7 +91,7 @@ def is_vc_runtime(name):
     return name.endswith('.dll') and name.startswith(('vcruntime140', 'msvcp140', 'concrt140'))
 
 
-def vc_runtime_roots(environment=None):
+def vc_runtime_roots(environment=None, arch='x64'):
     env = os.environ if environment is None else environment
     redist = []
     if env.get('VCToolsRedistDir'):
@@ -100,7 +100,7 @@ def vc_runtime_roots(environment=None):
         redist.extend(sorted((Path(env['VSINSTALLDIR'])/'VC/Redist/MSVC').glob('*'), reverse=True))
     roots = []
     for directory in redist:
-        for path in sorted((directory/'x64').glob('Microsoft.VC*.CRT'), reverse=True):
+        for path in sorted((directory/arch).glob('Microsoft.VC*.CRT'), reverse=True):
             if path.is_dir() and path not in roots:
                 roots.append(path)
     roots.append(Path(env.get('SystemRoot', r'C:\Windows'))/'System32')
@@ -119,7 +119,7 @@ if __name__ == '__main__':
     if args.json:
         print(json.dumps(environment))
     elif args.runtime_roots_json:
-        print(json.dumps([str(path) for path in vc_runtime_roots(environment)]))
+        print(json.dumps([str(path) for path in vc_runtime_roots(environment, arch=args.arch)]))
     else:
         print(f'MSVC {args.arch} compiler: '+environment['CC'])
         print(f'MSVC {args.arch} librarian: '+environment['DVDA_LIB_TOOL'])

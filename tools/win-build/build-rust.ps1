@@ -5,7 +5,7 @@ param(
 )
 $ErrorActionPreference='Stop'
 if($Target -ne 'x86_64-pc-windows-msvc'){
-    & (Join-Path $PSScriptRoot 'build-rust-arm64.ps1') -Configuration $Configuration -CheckOnly:(-not $Check)
+    & (Join-Path $PSScriptRoot 'build-rust-arm64.ps1') -Configuration $Configuration -CheckOnly:$Check
     exit $LASTEXITCODE
 }
 $root=(Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
