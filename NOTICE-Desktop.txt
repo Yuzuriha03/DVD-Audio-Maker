@@ -10,7 +10,7 @@ The complete GPL version 3 text is reproduced in LICENSE.
 
 ----------------------------------------------------------------------
 
-rfd 0.15.4 (Rusty File Dialog)
+rfd 0.18.0 (Rusty File Dialog)
 https://github.com/PolyMeilex/rfd
 
 MIT License

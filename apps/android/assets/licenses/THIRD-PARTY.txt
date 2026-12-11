@@ -7,7 +7,7 @@
   许可证全文：LICENSE.txt
 
 二、FFmpeg 媒体库
-  FFmpeg 9.0.2：GPL-3.0-or-later（启用 --enable-gpl --enable-version3）
+  FFmpeg 9.1：GPL-3.0-or-later（启用 --enable-gpl --enable-version3）
   libsoxr 0.1.3：LGPL-2.1-or-later
   用途：音频解码、重采样、PCM 检查和菜单 MPEG 生成
   独立许可证说明：FFMPEG-LICENSE.txt（GPL-3.0 全文见 LICENSE.txt）

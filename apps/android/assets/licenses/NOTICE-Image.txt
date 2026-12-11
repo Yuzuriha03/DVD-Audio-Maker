@@ -8385,7 +8385,7 @@ DEALINGS IN THE SOFTWARE.
 
 
 ========================================================================
-unicode-segmentation 1.13.3 — MIT OR Apache-2.0
+unicode-segmentation 1.14.0 — MIT OR Apache-2.0
 
 --- COPYRIGHT ---
 Licensed under the Apache License, Version 2.0

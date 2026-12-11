@@ -342,8 +342,8 @@ This specification governs the Flutter UI client in `@apps/android/lib/src/theme
 
 ### Platform Scope & Implementation Architecture
 
-- **Framework Stack**: Flutter `3.50.0` (Dart SDK `^3.8.0`), `material_ui: 1.11.0`, and `material_color_utilities: 0.13.1` (`@apps/android/pubspec.yaml`), compiled against `compileSdk = 37`, `targetSdk = 37`, and `minSdk = 24`.
-- **Single-Codebase MD3E Vocabulary**: Because `material_ui: 1.11.0` supplies `Springs.expressive*`, `MaterialShapes`, and `DynamicSchemeVariant.vibrant`, the app renders a cohesive Material 3 Expressive design system natively on Flutter without duplicating components in Android Views or Jetpack Compose.
+- **Framework Stack**: Flutter `3.50.3` (Dart SDK `^3.13.0`), `material_ui: 1.13.0`, and `material_color_utilities: 0.13.0` (`@apps/android/pubspec.yaml`), compiled against `compileSdk = 37`, `targetSdk = 37`, and `minSdk = 24`.
+- **Single-Codebase MD3E Vocabulary**: Because `material_ui: 1.13.0` supplies `Springs.expressive*`, `MaterialShapes`, and `DynamicSchemeVariant.vibrant`, the app renders a cohesive Material 3 Expressive design system natively on Flutter without duplicating components in Android Views or Jetpack Compose.
 - **XR Scope Exclusion**: This codebase targets handheld phones, tablets, foldables, and ChromeOS/desktop windows (`adaptiveScaffold`). Optical see-through eyewear guidelines (such as Jetpack Compose Glimmer high-contrast wireframe frames) are intentionally out of scope for handheld disc authoring.
 
 ---

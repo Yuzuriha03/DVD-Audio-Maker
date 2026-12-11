@@ -109,7 +109,7 @@ prepare → 编码 → author → verify 链路需要单独在设备上执行。
 
 ## 工具链
 
-- Flutter 3.50.0 stable：官方预编译包，已解压到 `build/flutter`；不要 clone
+- Flutter 3.50.3 stable：官方预编译包，已解压到 `build/flutter`；不要 clone
   Flutter 仓库。
 - Android NDK：`build/android-ndk-r30`；`tools/android/ndk-env.ps1` 设置
   `ANDROID_NDK_ROOT`、API 24 的 clang/linker 与 `DVDA_FFMPEG_PREFIX`。

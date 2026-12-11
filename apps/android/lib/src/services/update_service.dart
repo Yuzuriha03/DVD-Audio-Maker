@@ -71,17 +71,14 @@ class UpdateCheckResult {
 /// installs anything; the download action opens the release URL in the browser.
 class UpdateService extends ChangeNotifier {
   UpdateService({
-    required PlatformService platform,
-    required UpdateApiUrl updateApiUrl,
-    required SelectUpdate selectUpdate,
+    required this._platform,
+    required this._updateApiUrl,
+    required this._selectUpdate,
     HttpClient Function()? clientFactory,
     this.connectTimeout = const Duration(seconds: 10),
     this.totalTimeout = const Duration(seconds: 20),
     this.maxResponseBytes = 1024 * 1024,
-  }) : _platform = platform,
-       _updateApiUrl = updateApiUrl,
-       _selectUpdate = selectUpdate,
-       _clientFactory = clientFactory ?? (() => HttpClient());
+  }) : _clientFactory = clientFactory ?? (() => HttpClient());
 
   /// Production wiring: both callbacks are implemented by the shared bridge.
   factory UpdateService.forCurrentApp(PlatformService platform) {

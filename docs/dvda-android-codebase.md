@@ -49,7 +49,7 @@ Flutter UI
 
 ## 工具链与约束
 
-- Flutter 3.50.0 stable：官方预编译包，解压到 `build/flutter`；不要 clone 仓库
+- Flutter 3.50.3 stable：官方预编译包，解压到 `build/flutter`；不要 clone 仓库
 - Android NDK r30：`build/android-ndk-r30`
 - `minSdk/NDK API 24`，`compileSdk/targetSdk 37`
 - 仅 ARM64 Android（`aarch64-linux-android` / `arm64-v8a`）

@@ -62,17 +62,17 @@ License: GPL-3.0
 ### FFmpeg
 
 本节早期流程曾使用系统 FFmpeg（实测 8.0.1）完成解码与 MLP 编码。
-当前随包静态构建使用 `--enable-gpl --enable-version3 --enable-libsoxr` 编译 FFmpeg 9.0.2（由项目 Rust 编码器生成 MLP），因此 FFmpeg 部分适用 **GPL-3.0-or-later**，静态链接的 `libsoxr 0.1.3` 适用 **LGPL-2.1-or-later**：
+当前随包静态构建使用 `--enable-gpl --enable-version3 --enable-libsoxr` 编译 FFmpeg 9.1（由项目 Rust 编码器生成 MLP），因此 FFmpeg 部分适用 **GPL-3.0-or-later**，静态链接的 `libsoxr 0.1.3` 适用 **LGPL-2.1-or-later**：
 
 | 情况 / 组件 | 许可 |
 |------|------|
-| 当前发布构建的 FFmpeg 9.0.2（启用 `--enable-gpl --enable-version3`） | **GPL-3.0-or-later** |
+| 当前发布构建的 FFmpeg 9.1（启用 `--enable-gpl --enable-version3`） | **GPL-3.0-or-later** |
 | **libsoxr 0.1.3**（静态链接） | **LGPL-2.1-or-later** |
 | FFmpeg 默认构建 / **MLP 编解码器**（`mlpdec.c` / `mlpenc.c`，未使用 GPL 组件时） | **LGPL-2.1-or-later** |
 
 链接关系检查：
 
-- 主程序（GPL-3.0）+ FFmpeg 9.0.2（GPL-3.0-or-later）+ `libsoxr`（LGPL-2.1-or-later）→ 完整兼容 GPL-3.0，独立说明与 LGPL-2.1 全文见根目录 `FFMPEG-LICENSE.txt`
+- 主程序（GPL-3.0）+ FFmpeg 9.1（GPL-3.0-or-later）+ `libsoxr`（LGPL-2.1-or-later）→ 完整兼容 GPL-3.0，独立说明与 LGPL-2.1 全文见根目录 `FFMPEG-LICENSE.txt`
 - 若你自行从源码编译精简版本并希望仅采用 LGPL 成分，可移除 `--enable-gpl`、`--enable-version3` 与 `--enable-nonfree` 自行构建，同时对应调整打包配置与声明。
 
 ---

@@ -68,17 +68,17 @@ retains corresponding attribution, golden fixtures and source provenance records
 
 ### FFmpeg
 
-The early workflow described in this review used system FFmpeg (tested with 8.0.1) for decoding and MLP encoding. Current official static builds compile FFmpeg 9.0.2 with `--enable-gpl --enable-version3 --enable-libsoxr` (while the project's own Rust encoder produces MLP), so the FFmpeg build is **GPL-3.0-or-later** and statically linked `libsoxr 0.1.3` is **LGPL-2.1-or-later**:
+The early workflow described in this review used system FFmpeg (tested with 8.0.1) for decoding and MLP encoding. Current official static builds compile FFmpeg 9.1 with `--enable-gpl --enable-version3 --enable-libsoxr` (while the project's own Rust encoder produces MLP), so the FFmpeg build is **GPL-3.0-or-later** and statically linked `libsoxr 0.1.3` is **LGPL-2.1-or-later**:
 
 | Build or component | License |
 |------|------|
-| Current official static FFmpeg 9.0.2 (`--enable-gpl --enable-version3`) | **GPL-3.0-or-later** |
+| Current official static FFmpeg 9.1 (`--enable-gpl --enable-version3`) | **GPL-3.0-or-later** |
 | **libsoxr 0.1.3** (statically linked) | **LGPL-2.1-or-later** |
 | Default FFmpeg build / **MLP codecs** (`mlpdec.c` / `mlpenc.c`, without GPL options) | **LGPL-2.1-or-later** |
 
 Linking compatibility:
 
-- DVD-Audio Maker (**GPL-3.0**) + FFmpeg 9.0.2 (**GPL-3.0-or-later**) + `libsoxr 0.1.3` (**LGPL-2.1-or-later**) are mutually compatible (see `FFMPEG-LICENSE.txt` for the separate notice and full LGPL-2.1 text).
+- DVD-Audio Maker (**GPL-3.0**) + FFmpeg 9.1 (**GPL-3.0-or-later**) + `libsoxr 0.1.3` (**LGPL-2.1-or-later**) are mutually compatible (see `FFMPEG-LICENSE.txt` for the separate notice and full LGPL-2.1 text).
 - To build a stripped-down LGPL-only variant from source, remove `--enable-gpl`, `--enable-version3`, and `--enable-nonfree` and update packaging notices accordingly.
 
 ---

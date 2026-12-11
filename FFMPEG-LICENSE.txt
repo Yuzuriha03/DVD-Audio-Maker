@@ -1,6 +1,6 @@
 FFmpeg and libsoxr — separate license notice
 
-FFmpeg 9.0.2 is configured with --enable-gpl --enable-version3 and is
+FFmpeg 9.1 is configured with --enable-gpl --enable-version3 and is
 therefore licensed under the GNU General Public License, version 3 or later
 (GPL-3.0-or-later). The static build links libavcodec, libavformat,
 libavutil, libswresample, and libswscale into DVD-Audio Maker.
@@ -15,9 +15,9 @@ source code is available at:
 
   https://github.com/Yuzuriha03/DVD-Audio-Maker
 
-FFmpeg source for version 9.0.2:
+FFmpeg source for version 9.1:
 
-  https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz
+  https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz
 
 libsoxr source for version 0.1.3:
 
