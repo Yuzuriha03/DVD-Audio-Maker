@@ -69,9 +69,9 @@ contains x64 GUI and CLI debug entries.
 Use GitHub Actions for official Windows x64, Windows ARM64, and Android ARM64
 releases.
 
-1. Bump the version in `apps/android/pubspec.yaml` (for example, `1.3.2+6`) and
+1. Bump the version in `apps/android/pubspec.yaml` (for example, `1.3.3+7`) and
    keep the default preview value of the `version` property in
-   `rust/crates/dvda-desktop/ui/app.slint` in sync (for example, `v1.3.2`). Prepend
+   `rust/crates/dvda-desktop/ui/app.slint` in sync (for example, `v1.3.3`). Prepend
    a `## vX.Y.Z (YYYY-MM-DD)` entry under the title in `UPDATELOG.md` with
    `中文`, `English`, and `日本語` sections.
 2. Push to `main` and confirm **CI Build & Check** passes on all affected
@@ -82,7 +82,7 @@ releases.
    release trigger.
 
    ```powershell
-   gh workflow run release.yml --ref main -f version=v1.3.2 -f draft=false
+   gh workflow run release.yml --ref main -f version=v1.3.3 -f draft=false
    ```
 
    You can also run **Release** from the GitHub Actions UI. The `draft` input

@@ -6,7 +6,7 @@ FLAC 및 ALAC/M4A 음악으로 DVD-Audio ISO 이미지를 만드는 프로그램
 
 ## 다운로드 및 설치
 
-### Windows (v1.3.2, Windows 10 / 11 x64 · ARM64)
+### Windows (v1.3.3, Windows 10 / 11 x64 · ARM64)
 
 1. [GitHub Releases](https://github.com/Yuzuriha03/DVD-Audio-Maker/releases/latest)에서 PC에 맞는 단일 EXE를 내려받습니다(파일 이름의 `<version>`은 실제 릴리스에 맞게 읽으세요).
    - Intel / AMD PC: `DVD-Audio-Maker-<version>-win-x64.exe`

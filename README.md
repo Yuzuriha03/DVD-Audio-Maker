@@ -6,10 +6,10 @@
 
 ## 下载与安装
 
-从 [GitHub Releases](https://github.com/Yuzuriha03/DVD-Audio-Maker/releases/latest) 下载适合设备的文件；以下以 v1.3.2 为例。
+从 [GitHub Releases](https://github.com/Yuzuriha03/DVD-Audio-Maker/releases/latest) 下载适合设备的文件；以下以 v1.3.3 为例。
 
-- **Windows 10 / 11**：Intel / AMD 电脑用 `DVD-Audio-Maker-v1.3.2-win-x64.exe`，Windows on ARM 用 `DVD-Audio-Maker-v1.3.2-win-arm64.exe`。将单文件 EXE 放在可写目录后直接运行，无需解压、安装或另装运行库。首次启动会准备内置组件。
-- **Android 7.0 及以上（ARM64）**：下载 `DVD-Audio-Maker-v1.3.2-android-arm64.apk`，在设备上打开安装。若系统提示，需允许所用浏览器或文件管理器安装此来源的应用。当前 APK 供直接安装，未通过 Google Play 分发。
+- **Windows 10 / 11**：Intel / AMD 电脑用 `DVD-Audio-Maker-v1.3.3-win-x64.exe`，Windows on ARM 用 `DVD-Audio-Maker-v1.3.3-win-arm64.exe`。将单文件 EXE 放在可写目录后直接运行，无需解压、安装或另装运行库。首次启动会准备内置组件。
+- **Android 7.0 及以上（ARM64）**：下载 `DVD-Audio-Maker-v1.3.3-android-arm64.apk`，在设备上打开安装。若系统提示，需允许所用浏览器或文件管理器安装此来源的应用。当前 APK 供直接安装，未通过 Google Play 分发。
 
 制作时应为编码中间文件和成品 ISO 留出足够空间。Android 需同时检查应用内部存储和所选成品目录的可用空间。
 

@@ -6,12 +6,12 @@ Windows 标准发布资产为两个单文件 EXE：`DVD-Audio-Maker-<版本>-win
 
 项目默认通过 GitHub Actions 的 `Release` 工作流发布 Windows x64、Windows ARM64 和 Android ARM64 三个平台。
 
-1. 更新 `apps/android/pubspec.yaml` 中的版本（如 `1.3.2+6`）。这是 Android 与 Windows 开发构建读取的唯一版本来源。同步 `rust/crates/dvda-desktop/ui/app.slint` 中的 `version` 属性默认预览值（如 `v1.3.2`），并在 `UPDATELOG.md` 顶部标题下新增 `## vX.Y.Z (YYYY-MM-DD)` 段落，包含 `中文`、`English`、`日本語` 三节，保留历史段落。
+1. 更新 `apps/android/pubspec.yaml` 中的版本（如 `1.3.3+7`）。这是 Android 与 Windows 开发构建读取的唯一版本来源。同步 `rust/crates/dvda-desktop/ui/app.slint` 中的 `version` 属性默认预览值（如 `v1.3.3`），并在 `UPDATELOG.md` 顶部标题下新增 `## vX.Y.Z (YYYY-MM-DD)` 段落，包含 `中文`、`English`、`日本語` 三节，保留历史段落。
 2. 推送到 `main`，确认受影响的平台（`win-x64`、`win-arm64`、`android-arm64`）均通过 **CI Build & Check**。版本更新同时涉及 Android 和 Windows 时，三平台均须通过。 [ci-build.yml](../.github/workflows/ci-build.yml)
 3. 推荐对通过 CI 的 `main` 提交使用 **`workflow_dispatch`（由工作流自动创建标签）** 触发 `Release`。
 
    ```powershell
-   gh workflow run release.yml --ref main -f version=v1.3.2 -f draft=false
+   gh workflow run release.yml --ref main -f version=v1.3.3 -f draft=false
    ```
 
    也可在 GitHub Actions 页面选择 `Release` 工作流并在 `main` 上手动运行。`draft` 默认为 `true`，用于生成草稿 Release 供发版前验收。设置 `draft=false` 会直接公开发布。

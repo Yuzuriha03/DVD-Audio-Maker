@@ -1,5 +1,79 @@
 # Update log
 
+## v1.3.3 (2026-12-11)
+
+### 中文
+
+**Windows 版**
+
+- 主窗口改用 Mica Alt 系统背景质感，修复窗口最大化时标题栏按钮悬停区域的颜色溢出，并确保主题切换后 Slint 全局配色、系统对比度模式与版本徽章对比度始终保持一致。
+- 重排桌面应用图标使光盘圆心严格处于画布正中心，保留中心通孔与前景音频徽章层次，并同步更新多分辨率 ICO 与高清 PNG 资源。
+- 消除对话框回调重入崩溃风险，支持确认对话框顺序排队、`Escape` 键关闭、原生文件选择器互斥保护及窗口句柄归属；为程序清单补充 Windows 10/11 兼容性声明与 `longPathAware` 长路径支持，多语言本地化日志导出提示，并修复更新检查 EOF 判定、视觉轮询开销与打包脚本缺陷。
+
+**Android 版**
+
+- 应用图标改用 Google 风格扁平圆角方形构图并将光盘圆心严格置于几何正中心，同步更新自适应桌面前景/背景矢量、Android 13+ 单色主题轮廓、状态栏通知小图标、品牌图标与「关于」页实时动态重绘。
+- 新增专用 `dataSync` 前台服务，在长时间编码制作期间可靠维护后台运行与进度通知（含快速完成态同步与后台限制回退），关闭明文 HTTP 流量，并为终态与异常详情补充 TalkBack `liveRegion` 无障碍播报。
+- 加固 SAF 目录导出/相对路径校验、跨边界文件复制回退、私有目录初始化保护、跨线程状态同步、返回手势行为与横竖屏头部溢出适配。
+
+**底层媒体、合规与构建**
+
+- 加固 ISO 解析与工作区租约锁定（支持非 Windows 环境 `flock`、Android `F_DUPFD_CLOEXEC` 及一致的磁盘空间挂载点估算）、MLP 输出路径防遍历与重名拦截、校验多生产端反压队列，以及 FFmpeg/menu/SPU/VM 边界检查。
+- 全面校对并同步 `FFMPEG-LICENSE.txt`（FFmpeg 9.0.2 GPL-3.0-or-later 与 `libsoxr 0.1.3` LGPL-2.1-or-later）、`NOTICE-Image.txt`、`NOTICE-Menu.txt`（附带 Noto CJK SIL OFL 1.1 与 `lzma-rust2` Apache-2.0 全文）与第三方声明文本。
+- 收紧 GitHub Actions 工作流权限与独立签名隔离，并将全部引用 Action 固定至不可变 Commit SHA。
+
+**升级提示**
+
+- Windows 版和 Android 版均可从 v1.3.2、v1.3.1 或 v1.3.0 直接覆盖升级。Android 版沿用相同的正式发布签名密钥。原有设置、方案与未完成的进度均会自动保留。
+
+### English
+
+**Windows**
+
+- Switched the main desktop window backdrop to Mica Alt, eliminated maximized caption-button hover bleed, ensured Slint color-scheme globals always follow resolved theme transitions, and improved version badge contrast.
+- Centered the optical disc in the Fluent desktop icon (`svg`, `png`, and 10-frame `ico`) while keeping the transparent spindle cutout and crisp audio waveform badge alignment.
+- Eliminated `RefCell` dialog re-entrancy crashes with queued confirmations, `Escape` dismissal, native picker mutual exclusion, and proper window ownership; added `longPathAware` and Windows 10/11 compatibility declarations to `app.manifest`, localized log export status text, fixed update-check EOF handling, throttled OS visual polling, and repaired `tools/win-build` packaging bugs.
+
+**Android**
+
+- Redesigned the rounded-square launcher and in-app emblem with the optical disc centered cleanly at the viewport midpoint across adaptive foreground vectors, Android 13+ monochrome icons, notification glyphs, `app_icon.png`, and `ExpressiveAppLogo`.
+- Added a dedicated `dataSync` foreground service (`BuildForegroundService`) for reliable long-running build notifications and completion handoff, disabled cleartext network traffic (`usesCleartextTraffic="false"`), and added TalkBack `liveRegion` announcements for terminal build details.
+- Hardened SAF relative-path validation, private-directory initialization, atomic task state synchronization, back navigation handling, and responsive page headers.
+
+**Core, Media, Compliance & CI**
+
+- Hardened ISO directory traversal/cycle limits, cross-platform workspace leases (`flock` on Unix), `F_DUPFD_CLOEXEC` descriptor duplication on Android, st_dev volume-root grouping, non-hardlink copy fallback, MLP output uniqueness checks, bounded verification backpressure, and FFmpeg/menu SPU & VM bounds checks.
+- Aligned `FFMPEG-LICENSE.txt` (GPL-3.0-or-later FFmpeg 9.0.2 + LGPL-2.1-or-later `libsoxr 0.1.3`), `NOTICE-Image.txt`, `NOTICE-Menu.txt` (including SIL OFL 1.1 and Apache-2.0 for `lzma-rust2`), and third-party attribution files across Windows and Android.
+- Scoped GitHub Actions workflow permissions, isolated APK signing artifacts, and pinned all workflow actions to immutable commit SHAs.
+
+**Upgrade notes**
+
+- Both Windows and Android support upgrading directly from v1.3.2, v1.3.1, or v1.3.0. The Android app uses the same release signing key. Existing settings, profiles, and unfinished progress are kept automatically.
+
+### 日本語
+
+**Windows 版**
+
+- メインウィンドウの背景に Mica Alt を適用し、最大化時のキャプションボタン周辺の色滲みを解消しました。テーマ切り替え時に Slint の配色グローバルとバージョンバッジのコントラストが常に同期するよう改善しました。
+- デスクトップアプリアイコンの光ディスク中心をキャンバス中央に配置し直し、センターホールとオーディオ波形バッジの視認性を維持したまま SVG / PNG / 10 サイズ対応 ICO を再生成しました。
+- ダイアログの `RefCell` 再入クラッシュを解消し、確認ダイアログの順次キュー処理、`Escape` キーでの閉じる動作、ネイティブファイル選択の排他制御および親ウィンドウ紐付けを実装しました。あわせてマニフェストへの長パス（`longPathAware`）と Windows 10/11 互換性宣言の追加、ログ出力メッセージの多言語化、更新確認の EOF 判定順序およびビルドスクリプトの不具合を修正しました。
+
+**Android 版**
+
+- 角丸スクエアアイコン全体の光学ディスク中心をキャンバス中央に揃えて再設計し、108dp アダプティブアイコン、`monochrome` シルエット、通知アイコン、`app_icon.png`、およびアプリ内 `ExpressiveAppLogo` を同期更新しました。
+- 長時間ビルドを安定動作させる `dataSync` フォアグラウンドサービス（`BuildForegroundService`）を導入して高速完了時の通知競合を解消し、平文 HTTP 通信を無効化するとともに、終了状態詳細の TalkBack `liveRegion` 読み上げを追加しました。
+- SAF パス検証、プライベートディレクトリの初期化保護、スレッド間状態同期、戻るナビゲーションおよび画面ヘッダーのレイアウト適応を強化しました。
+
+**コア基盤・ライセンス・CI**
+
+- ISO 構造検証、クロスプラットフォームのワークスペース排他ロック（Unix `flock` 対応）、Android での `F_DUPFD_CLOEXEC` 複製、ボリューム単位の空き容量集約、MLP 出力重複検証、検証バックプレッシャー制御、および FFmpeg / メニュー SPU・VM の境界チェックを強化しました。
+- `FFMPEG-LICENSE.txt`（FFmpeg 9.0.2 GPL-3.0-or-later と `libsoxr 0.1.3` LGPL-2.1-or-later）、`NOTICE-Image.txt`、`NOTICE-Menu.txt`（Noto CJK SIL OFL 1.1 および `lzma-rust2` Apache-2.0 全文を含む）と各種サードパーティ表記を現行ビルド構成に一致させました。
+- GitHub Actions の最小権限設定と署名分離を徹底し、すべての利用 Action をコミット SHA で固定しました。
+
+**アップグレードについて**
+
+- Windows 版・Android 版ともに v1.3.2、v1.3.1、v1.3.0 からの上書きアップグレードに対応しています。Android 版は従来と同じ正式署名鍵を使用しており、設定やプロファイル、未完了の進行状況はそのまま引き継がれます。
+
 ## v1.3.2 (2026-12-09)
 
 ### 中文
