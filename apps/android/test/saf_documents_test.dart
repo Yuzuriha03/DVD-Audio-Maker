@@ -14,4 +14,22 @@ void main() {
     expect(document.nativePath, '/proc/self/fd/42');
     expect(document.logicalPath, '/storage/Music/Album/01.flac');
   });
+
+  test('normalizeSafRelativePath cleans valid segments and blocks traversal', () {
+    expect(
+      normalizeSafRelativePath(r'\Disc 1\./Track:01?.flac'),
+      'Disc 1/Track_01_.flac',
+    );
+    expect(
+      joinSafLogicalPath('/storage/Music/', r'Album\01.flac'),
+      '/storage/Music/Album/01.flac',
+    );
+    for (final invalid in ['', '/', './', '../secret.flac', r'a\..\b.flac']) {
+      expect(
+        () => normalizeSafRelativePath(invalid),
+        throwsFormatException,
+        reason: 'expected traversal/empty rejection for $invalid',
+      );
+    }
+  });
 }

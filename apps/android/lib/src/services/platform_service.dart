@@ -501,7 +501,7 @@ class PlatformService {
       'content': content,
       'suggestedName': suggestedName,
     });
-    return result != false;
+    return result == true;
   }
 
   /// Saves [content] as a UTF-8 text file through the system create-document UI.

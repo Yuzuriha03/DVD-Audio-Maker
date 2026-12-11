@@ -36,6 +36,44 @@ class SafDocumentCollection {
   }
 }
 
+final RegExp _safInvalidChars = RegExp(r'[<>:"|?*\x00-\x1f\x7f]');
+
+/// Normalizes a provider-reported SAF relative path and rejects traversal (`..`).
+String normalizeSafRelativePath(String raw) {
+  final parts = raw.replaceAll('\\', '/').split('/');
+  final clean = <String>[];
+  for (final part in parts) {
+    final trimmed = part.trim();
+    if (trimmed.isEmpty || trimmed == '.') {
+      continue;
+    }
+    if (trimmed == '..') {
+      throw FormatException('Invalid SAF relative path segment: $raw');
+    }
+    final sanitized = trimmed
+        .replaceAll(_safInvalidChars, '_')
+        .replaceAll(RegExp(r'[. ]+$'), '');
+    if (sanitized.isEmpty || sanitized == '.' || sanitized == '..') {
+      throw FormatException('Invalid SAF relative path segment: $raw');
+    }
+    clean.add(sanitized);
+  }
+  if (clean.isEmpty) {
+    throw FormatException('Empty SAF relative path: $raw');
+  }
+  return clean.join('/');
+}
+
+/// Joins a SAF root prefix and normalized relative path with a single separator.
+String joinSafLogicalPath(String root, String relativePath) {
+  final normalizedRelative = normalizeSafRelativePath(relativePath);
+  final trimmedRoot = root.replaceFirst(RegExp(r'/+$'), '');
+  if (trimmedRoot.isEmpty) {
+    return '/$normalizedRelative';
+  }
+  return '$trimmedRoot/$normalizedRelative';
+}
+
 class SafDocumentAdapter {
   SafDocumentAdapter({Saf? saf}) : _saf = saf ?? Saf();
 
@@ -49,15 +87,13 @@ class SafDocumentAdapter {
         if (entry.file.isDir) {
           continue;
         }
-        final descriptor = await _saf.openFileDescriptor(entry.file.uri, 'r');
-        opened.add(descriptor);
-        if (opened.length > 512) {
+        if (opened.length >= 512) {
           throw StateError('Too many SAF documents for descriptor mapping');
         }
-        final relative = entry.relativePath.replaceAll('\\', '/');
-        final logical = root.endsWith('/')
-            ? '$root$relative'
-            : '$root/$relative';
+        final relative = normalizeSafRelativePath(entry.relativePath);
+        final logical = joinSafLogicalPath(root, relative);
+        final descriptor = await _saf.openFileDescriptor(entry.file.uri, 'r');
+        opened.add(descriptor);
         documents.add(
           SafNativeDocument(
             uri: entry.file.uri,

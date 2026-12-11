@@ -296,6 +296,8 @@ class AppController extends ChangeNotifier {
   String _failureAction = '';
   List<AppDiagnostic> _diagnostics = const <AppDiagnostic>[];
   bool _cancelRequested = false;
+  bool _rustBuildInFlight = false;
+  bool _cleanupRunning = false;
   String? _initError;
   Timer? _pollTimer;
   Timer? _saveTimer;
@@ -752,11 +754,21 @@ class AppController extends ChangeNotifier {
   }
 
   /// True only when the shared action really removed a task directory.
-  Future<bool> discardProgress() async =>
-      (await _discardProgressResult()).outcome == _DiscardOutcome.deleted;
+  Future<bool> discardProgress() async {
+    if (isRunning || _cleanupRunning || !_runtimePathsReady) {
+      return false;
+    }
+    _cleanupRunning = true;
+    try {
+      return (await _discardProgressResult()).outcome ==
+          _DiscardOutcome.deleted;
+    } finally {
+      _cleanupRunning = false;
+    }
+  }
 
   Future<TaskOutcome?> runAction(String action) async {
-    if (!action.startsWith('build') || isRunning) {
+    if (!action.startsWith('build') || isRunning || _cleanupRunning) {
       return null;
     }
     _normalizeFontPaths();
@@ -773,6 +785,10 @@ class AppController extends ChangeNotifier {
         _initError ?? 'Cannot access the app-private working directories',
       );
     }
+    // Claim the running state before the first await so a double tap cannot
+    // start two concurrent native tasks. The SAF mirror for a newly picked
+    // folder is built here, which can take a while for a large folder.
+    _beginAction(action);
     // The shared menu renderer reads the bundled font from app-private storage;
     // install it from the APK asset before any Rust task starts (idempotent).
     try {
@@ -780,15 +796,15 @@ class AppController extends ChangeNotifier {
     } catch (_) {
       // The Rust task reports the shared font failure if the asset is missing.
     }
-    // Claim the running state before the first await so a double tap cannot
-    // start two concurrent native tasks. The SAF mirror for a newly picked
-    // folder is built here, which can take a while for a large folder.
-    _beginAction(action);
     await persistNow();
     if (_disposed) {
       return null;
     }
     try {
+      if (_cancelRequested) {
+        _applyOutcome(action, TaskOutcome.failure(''), cancelled: true);
+        return null;
+      }
       if (action != 'status' && action != 'discard') {
         final sourceError = await _ensureSourceReady();
         if (sourceError != null) {
@@ -811,11 +827,14 @@ class AppController extends ChangeNotifier {
       _startPolling();
 
       TaskOutcome outcome;
+      _rustBuildInFlight = true;
       try {
         final raw = await _bridgeRunProfile(buildTaskProfileJson(), action);
         outcome = TaskOutcome.parse(raw);
       } catch (error) {
         outcome = TaskOutcome.failure(error.toString());
+      } finally {
+        _rustBuildInFlight = false;
       }
 
       var cancelled = false;
@@ -878,6 +897,7 @@ class AppController extends ChangeNotifier {
       }
       return outcome;
     } finally {
+      _rustBuildInFlight = false;
       await _closeDocumentCollections();
     }
   }
@@ -895,10 +915,12 @@ class AppController extends ChangeNotifier {
       return;
     }
     _cancelRequested = true;
-    try {
-      AppBridge.cancel();
-    } catch (_) {
-      // The task will fail on its own if the bridge is unavailable.
+    if (_rustBuildInFlight) {
+      try {
+        AppBridge.cancel();
+      } catch (_) {
+        // The task will fail on its own if the bridge is unavailable.
+      }
     }
     // Also abort the SAF I/O adapters: they run before/around the Rust task and
     // otherwise keep copying a large ISO after the user pressed cancel.
@@ -994,6 +1016,7 @@ class AppController extends ChangeNotifier {
     _phase = TaskPhase.running;
     _activeAction = action;
     _cancelRequested = false;
+    _rustBuildInFlight = false;
     _failureAction = '';
     if (action.startsWith('build')) {
       // A new build owns a fresh workspace; an earlier cleanup failure must not
@@ -1166,9 +1189,13 @@ class AppController extends ChangeNotifier {
   /// cleanup is repeated; success is only reported when the shared finish
   /// reports it.
   Future<TaskOutcome?> retryDeliveryCleanup() async {
-    if (isRunning || !_deliveryCleanupPending || !_runtimePathsReady) {
+    if (isRunning ||
+        _cleanupRunning ||
+        !_deliveryCleanupPending ||
+        !_runtimePathsReady) {
       return null;
     }
+    _cleanupRunning = true;
     _phase = TaskPhase.running;
     _activeAction = 'finish_delivery';
     _cancelRequested = false;
@@ -1177,31 +1204,43 @@ class AppController extends ChangeNotifier {
     _progressText = strings.cleanupRetrying;
     _message = '';
     _notify();
-    final finished = await finishDeliveredTask();
-    _stopPolling();
-    if (finished != null && finished.ok) {
-      _deliveryCleanupPending = false;
-      _cleanupDetail = '';
+    try {
+      final finished = await finishDeliveredTask();
+      _stopPolling();
+      if (finished != null && finished.ok) {
+        _deliveryCleanupPending = false;
+        _cleanupDetail = '';
+        await _saveDeliveryCleanup();
+        final total = finished.total > 1 ? finished.total : 100;
+        final done = finished.done > 0 ? finished.done : total;
+        final outcome = TaskOutcome.success(
+          strings.statusDone,
+          done: done,
+          total: total,
+          log: _logText,
+        );
+        _applyOutcome('finish_delivery', outcome);
+        _notify();
+        return outcome;
+      }
+      _deliveryCleanupPending = true;
+      _cleanupDetail = finished?.message ?? '';
       await _saveDeliveryCleanup();
-      final total = finished.total > 1 ? finished.total : 100;
-      final done = finished.done > 0 ? finished.done : total;
-      final outcome = TaskOutcome.success(
-        strings.statusDone,
-        done: done,
-        total: total,
-        log: _logText,
-      );
-      _applyOutcome('finish_delivery', outcome);
+      final failure = TaskOutcome.failure(strings.cleanupFailedRetained);
+      _applyOutcome('finish_delivery', failure);
       _notify();
-      return outcome;
+      return failure;
+    } finally {
+      _cleanupRunning = false;
     }
-    _deliveryCleanupPending = true;
-    _cleanupDetail = finished?.message ?? '';
-    await _saveDeliveryCleanup();
-    final failure = TaskOutcome.failure(strings.cleanupFailedRetained);
-    _applyOutcome('finish_delivery', failure);
-    _notify();
-    return failure;
+  }
+
+  Future<CleanupResult> _runInternalCacheCleanup() async {
+    try {
+      return await platform.cleanupInternalCaches();
+    } catch (error) {
+      return CleanupResult(ok: false, error: error.toString());
+    }
   }
 
   /// Removes known rebuildable app-private caches left by older versions.
@@ -1210,13 +1249,14 @@ class AppController extends ChangeNotifier {
   /// shared finish, and user-granted SAF folders, the unfinished workspace and
   /// exported ISOs are never deleted.
   Future<CleanupResult> cleanupInternalCaches() async {
-    if (isRunning) {
+    if (isRunning || _cleanupRunning) {
       return const CleanupResult(ok: false, error: 'A task is running');
     }
+    _cleanupRunning = true;
     try {
-      return await platform.cleanupInternalCaches();
-    } catch (error) {
-      return CleanupResult(ok: false, error: error.toString());
+      return await _runInternalCacheCleanup();
+    } finally {
+      _cleanupRunning = false;
     }
   }
 
@@ -1228,42 +1268,47 @@ class AppController extends ChangeNotifier {
   /// by the shared discard action and the adapters own the app-private mirrors.
   /// A running task or an unreachable app directory fails the whole operation.
   Future<CleanupResult> discardProgressAndCleanup() async {
-    if (isRunning || !_runtimePathsReady) {
+    if (isRunning || _cleanupRunning || !_runtimePathsReady) {
       return const CleanupResult(
         ok: false,
         error: 'A task is running or the app directories are unavailable',
       );
     }
-    final discard = await _discardProgressResult();
-    if (discard.outcome == _DiscardOutcome.failed) {
-      // A real discard failure keeps the pending retry state and aborts the
-      // merged cleanup; it must never look like a successful cleanup.
-      return CleanupResult(ok: false, error: discard.error);
-    }
-    final cleanup = await cleanupInternalCaches();
-    if (!cleanup.ok) {
+    _cleanupRunning = true;
+    try {
+      final discard = await _discardProgressResult();
+      if (discard.outcome == _DiscardOutcome.failed) {
+        // A real discard failure keeps the pending retry state and aborts the
+        // merged cleanup; it must never look like a successful cleanup.
+        return CleanupResult(ok: false, error: discard.error);
+      }
+      final cleanup = await _runInternalCacheCleanup();
+      if (!cleanup.ok) {
+        return CleanupResult(
+          ok: false,
+          freedBytes: cleanup.freedBytes,
+          deleted: cleanup.deleted,
+          error: cleanup.error,
+        );
+      }
+      // No progress to delete is a valid outcome: the cache cleanup still runs.
+      final progressDiscarded = discard.outcome == _DiscardOutcome.deleted;
+      if (!progressDiscarded) {
+        // No workspace exists, so an earlier finish-cleanup retry flag is stale.
+        _deliveryCleanupPending = false;
+        _cleanupDetail = '';
+        await _saveDeliveryCleanup();
+        _notify();
+      }
       return CleanupResult(
-        ok: false,
+        ok: true,
         freedBytes: cleanup.freedBytes,
         deleted: cleanup.deleted,
-        error: cleanup.error,
+        progressDiscarded: progressDiscarded,
       );
+    } finally {
+      _cleanupRunning = false;
     }
-    // No progress to delete is a valid outcome: the cache cleanup still runs.
-    final progressDiscarded = discard.outcome == _DiscardOutcome.deleted;
-    if (!progressDiscarded) {
-      // No workspace exists, so an earlier finish-cleanup retry flag is stale.
-      _deliveryCleanupPending = false;
-      _cleanupDetail = '';
-      await _saveDeliveryCleanup();
-      _notify();
-    }
-    return CleanupResult(
-      ok: true,
-      freedBytes: cleanup.freedBytes,
-      deleted: cleanup.deleted,
-      progressDiscarded: progressDiscarded,
-    );
   }
 
   Future<bool> openOutputFolder() {

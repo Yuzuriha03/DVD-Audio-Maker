@@ -72,7 +72,7 @@ class PageHeader extends StatelessWidget {
     final position = Scrollable.maybeOf(scrollContext)?.position;
     final duration = springDuration(context, SpringCurve.defaultEffects) * 2;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (position == null || !position.hasPixels) {
+      if (!scrollContext.mounted || position == null || !position.hasPixels) {
         return;
       }
       if (duration == Duration.zero) {
@@ -297,12 +297,6 @@ class _PageHeaderDelegate extends SliverPersistentHeaderDelegate {
             top + _HeaderMetrics.toolbar / 2,
             eased,
           )!;
-    final width = MediaQuery.sizeOf(context).width;
-    final actionsReserve = actions.isEmpty ? 20.0 : _actionsWidth;
-    // The unscaled title may use the available width minus the actions;
-    // scaling happens around its leading edge so it never runs under them.
-    final titleWidth = math.max(0.0, width - titleLeft - actionsReserve);
-
     final currentStyle = TextStyle.lerp(
       metrics.largeStyle,
       metrics.largeStyle.copyWith(
@@ -313,66 +307,84 @@ class _PageHeaderDelegate extends SliverPersistentHeaderDelegate {
     )!;
     final subtitleText = subtitle;
 
-    return Material(
-      color: background,
-      child: ClipRect(
-        child: Stack(
-          children: <Widget>[
-            if (leading != null)
-              PositionedDirectional(
-                start: 4,
-                top: top + (_HeaderMetrics.toolbar - 48) / 2,
-                width: 48,
-                height: 48,
-                child: Center(child: leading),
-              ),
-            if (subtitleText != null && subtitleOpacity > 0)
-              PositionedDirectional(
-                top: subtitleTop,
-                start: _left,
-                end: actionsReserve + 12,
-                child: Opacity(
-                  opacity: subtitleOpacity,
-                  child: Text(
-                    subtitleText,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: metrics.subtitleStyle.copyWith(
-                      color: scheme.onSurfaceVariant,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth.isFinite
+            ? constraints.maxWidth
+            : MediaQuery.sizeOf(context).width;
+        final actionsReserve = actions.isEmpty
+            ? 20.0
+            : math.min(width * 0.5, actions.length * _actionsWidth);
+        // The unscaled title may use the available width minus the actions;
+        // scaling happens around its leading edge so it never runs under them.
+        final titleWidth = math.max(0.0, width - titleLeft - actionsReserve);
+        final showSubtitle =
+            subtitleText != null &&
+            subtitleOpacity > 0 &&
+            width > _left + actionsReserve + 12;
+
+        return Material(
+          color: background,
+          child: ClipRect(
+            child: Stack(
+              children: <Widget>[
+                if (leading != null)
+                  PositionedDirectional(
+                    start: 4,
+                    top: top + (_HeaderMetrics.toolbar - 48) / 2,
+                    width: 48,
+                    height: 48,
+                    child: Center(child: leading),
+                  ),
+                if (showSubtitle)
+                  PositionedDirectional(
+                    top: subtitleTop,
+                    start: _left,
+                    end: actionsReserve + 12,
+                    child: Opacity(
+                      opacity: subtitleOpacity,
+                      child: Text(
+                        subtitleText,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: metrics.subtitleStyle.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ),
+                PositionedDirectional(
+                  top: titleTop,
+                  start: titleLeft,
+                  width: titleWidth,
+                  child: Transform.scale(
+                    scale: scale,
+                    alignment: AlignmentDirectional.topStart.resolve(
+                      Directionality.of(context),
+                    ),
+                    child: Semantics(
+                      header: true,
+                      child: Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: currentStyle.copyWith(color: scheme.onSurface),
+                      ),
                     ),
                   ),
                 ),
-              ),
-            PositionedDirectional(
-              top: titleTop,
-              start: titleLeft,
-              width: titleWidth,
-              child: Transform.scale(
-                scale: scale,
-                alignment: AlignmentDirectional.topStart.resolve(
-                  Directionality.of(context),
-                ),
-                child: Semantics(
-                  header: true,
-                  child: Text(
-                    title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: currentStyle.copyWith(color: scheme.onSurface),
+                if (actions.isNotEmpty)
+                  PositionedDirectional(
+                    end: 0,
+                    top: actionsCenter - 24,
+                    height: 48,
+                    child: Row(mainAxisSize: MainAxisSize.min, children: actions),
                   ),
-                ),
-              ),
+              ],
             ),
-            if (actions.isNotEmpty)
-              PositionedDirectional(
-                end: 0,
-                top: actionsCenter - 24,
-                height: 48,
-                child: Row(mainAxisSize: MainAxisSize.min, children: actions),
-              ),
-          ],
-        ),
-      ),
+          ),
+        );
+      },
     );
   }
 

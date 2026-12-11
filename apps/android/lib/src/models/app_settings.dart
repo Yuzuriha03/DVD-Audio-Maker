@@ -416,5 +416,7 @@ class AppSettings {
     finalTreeUri = '';
     externalStagingPath = '';
     externalTreeUri = '';
+    sourceMirrorDirty = false;
+    externalMirrorDirty = false;
   }
 }

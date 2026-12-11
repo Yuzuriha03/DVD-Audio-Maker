@@ -227,19 +227,27 @@ class _LogViewerPageState extends State<LogViewerPage> {
                             onPressed: controller.logText.isEmpty
                                 ? null
                                 : () async {
-                                    final saved = await controller.exportLog();
-                                    if (context.mounted) {
-                                      ScaffoldMessenger.of(
-                                        context,
-                                      ).showSnackBar(
-                                        SnackBar(
-                                          content: Text(
-                                            saved
-                                                ? strings.logExported
-                                                : strings.logExportFailed,
+                                    try {
+                                      final saved = await controller.exportLog();
+                                      if (context.mounted && saved) {
+                                        ScaffoldMessenger.of(
+                                          context,
+                                        ).showSnackBar(
+                                          SnackBar(
+                                            content: Text(strings.logExported),
                                           ),
-                                        ),
-                                      );
+                                        );
+                                      }
+                                    } catch (_) {
+                                      if (context.mounted) {
+                                        ScaffoldMessenger.of(
+                                          context,
+                                        ).showSnackBar(
+                                          SnackBar(
+                                            content: Text(strings.logExportFailed),
+                                          ),
+                                        );
+                                      }
                                     }
                                   },
                           ),

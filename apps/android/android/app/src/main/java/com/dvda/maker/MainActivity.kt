@@ -320,7 +320,7 @@ class MainActivity : FlutterActivity() {
             }
             "clearStatusNotification" -> {
                 pendingNotification = null
-                getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
+                BuildForegroundService.stopAndClear(this)
                 result.success(null)
             }
             else -> result.notImplemented()
@@ -553,7 +553,7 @@ class MainActivity : FlutterActivity() {
                     state.truncated = true
                     state.failure =
                         "The selected folder has more than $MAX_SAF_ENTRIES entries"
-                    return@use
+                    return false
                 }
                 state.entries++
                 val childId = it.getString(0)
@@ -564,14 +564,18 @@ class MainActivity : FlutterActivity() {
                     val target = uniqueChild(directory, name)
                     if (mimeType == DocumentsContract.Document.MIME_TYPE_DIR) {
                         if (target.mkdirs() || target.isDirectory) {
-                            walkTree(treeUri, childId, target, depth + 1, state)
+                            if (!walkTree(treeUri, childId, target, depth + 1, state)) {
+                                return false
+                            }
                         } else {
                             state.truncated = true
                             state.failure = "Cannot create the folder ${target.name}"
+                            return false
                         }
                     } else if (!copyDocument(childUri, target)) {
                         state.truncated = true
                         state.failure = "Cannot read the file ${target.name}"
+                        return false
                     }
                 }
             }
@@ -583,7 +587,9 @@ class MainActivity : FlutterActivity() {
         val available = StatFs(filesDir.path).availableBytes
         val required = documentSize(uri)
         if (required != null && required > 0L) {
-            if (available < required + MIRROR_SPACE_MARGIN_BYTES) {
+            if (available < MIRROR_SPACE_MARGIN_BYTES ||
+                available - MIRROR_SPACE_MARGIN_BYTES < required
+            ) {
                 throw InsufficientSpaceException(required, available)
             }
             return
@@ -593,6 +599,22 @@ class MainActivity : FlutterActivity() {
         if (available < MIRROR_SPACE_MARGIN_BYTES) {
             throw InsufficientSpaceException(0L, available)
         }
+    }
+
+    private fun isNoSpaceFailure(failure: Throwable): Boolean {
+        var current: Throwable? = failure
+        while (current != null) {
+            if (current is ErrnoException && current.errno == OsConstants.ENOSPC) {
+                return true
+            }
+            if (current.message?.contains("ENOSPC", ignoreCase = true) == true ||
+                current.message?.contains("No space left on device", ignoreCase = true) == true
+            ) {
+                return true
+            }
+            current = current.cause
+        }
+        return false
     }
 
     private fun copyDocument(uri: Uri, target: File): Boolean {
@@ -615,7 +637,14 @@ class MainActivity : FlutterActivity() {
             } finally {
                 deleteTree(temporary)
             }
-        }.getOrDefault(false)
+        }.getOrElse { failure ->
+            if (failure is InsufficientSpaceException) throw failure
+            if (isNoSpaceFailure(failure)) {
+                val available = runCatching { StatFs(filesDir.path).availableBytes }.getOrDefault(0L)
+                throw InsufficientSpaceException(documentSize(uri) ?: 0L, available)
+            }
+            false
+        }
     }
 
     private fun isSymlink(file: File): Boolean = try {
@@ -761,10 +790,10 @@ class MainActivity : FlutterActivity() {
             val item = items.getJSONObject(index)
             ExportEntry(
                 item.getString("name"),
-                if (item.has("productId")) item.getString("productId") else null,
-                if (item.has("backupId")) item.getString("backupId") else null,
-                if (item.has("originalName")) item.getString("originalName") else null,
-                if (item.has("pendingRenameId")) item.getString("pendingRenameId") else null,
+                if (!item.isNull("productId")) item.optString("productId") else null,
+                if (!item.isNull("backupId")) item.optString("backupId") else null,
+                if (!item.isNull("originalName")) item.optString("originalName") else null,
+                if (!item.isNull("pendingRenameId")) item.optString("pendingRenameId") else null,
             )
         }
         return ExportJournal(file, treeUri, entries, data.getBoolean("committed"))
@@ -854,7 +883,7 @@ class MainActivity : FlutterActivity() {
             journal.committed = true
             journal.save()
             recoverExport(journal, parent)
-            releaseTaskCaches(cachePaths)
+            runCatching { releaseTaskCaches(cachePaths) }
             exportSuccess(names)
         } catch (failure: Throwable) {
             // Reload the durable marker. A failed marker write can leave either version.
@@ -863,7 +892,7 @@ class MainActivity : FlutterActivity() {
                 if (saved != null) {
                     recoverExport(saved, parent)
                     if (saved.committed) {
-                        releaseTaskCaches(cachePaths)
+                        runCatching { releaseTaskCaches(cachePaths) }
                         return exportSuccess(names)
                     }
                 }
@@ -1016,19 +1045,63 @@ class MainActivity : FlutterActivity() {
     private fun exportBackupName(name: String, token: String, index: Int): String =
         exportDerivedName(name, ".backup-$index-$token")
 
+    private fun truncateUtf8(text: String, maxBytes: Int): String {
+        if (maxBytes <= 0 || text.isEmpty()) return ""
+        val result = StringBuilder()
+        var used = 0
+        var offset = 0
+        while (offset < text.length) {
+            val codePoint = text.codePointAt(offset)
+            val charCount = Character.charCount(codePoint)
+            val piece = text.substring(offset, offset + charCount)
+            val pieceBytes = piece.toByteArray(Charsets.UTF_8).size
+            if (used + pieceBytes > maxBytes) break
+            result.append(piece)
+            used += pieceBytes
+            offset += charCount
+        }
+        return result.toString()
+    }
+
+    private fun capUtf8DocumentName(name: String, maxBytes: Int, fallback: String): String {
+        if (name.toByteArray(Charsets.UTF_8).size <= maxBytes) {
+            return name
+        }
+        val dot = name.lastIndexOf('.')
+        if (dot > 0 && dot < name.length - 1) {
+            val ext = name.substring(dot)
+            val extBytes = ext.toByteArray(Charsets.UTF_8).size
+            if (extBytes < maxBytes) {
+                val stem = truncateUtf8(name.substring(0, dot), maxBytes - extBytes)
+                    .trimEnd(' ', '.')
+                if (stem.isNotEmpty()) {
+                    return stem + ext
+                }
+            }
+        }
+        return truncateUtf8(name, maxBytes).trimEnd(' ', '.').ifEmpty { fallback }
+    }
+
     /// Keeps the transaction suffix inside the SAF display-name bound even when
     /// the product name is long; the committed document is renamed back to the
     /// exact product name.
-    private fun exportDerivedName(name: String, suffix: String): String =
-        safeSafDocumentName(name + suffix, ENTRY_FALLBACK_NAME)
+    private fun exportDerivedName(name: String, suffix: String): String {
+        val cleanName = safeSafDocumentName(name, ENTRY_FALLBACK_NAME)
+        val cleanSuffix = suffix
+            .filterNot { it in FAT_INVALID_CHARS || it.code < 0x20 || it.code == 0x7f }
+        val suffixBytes = cleanSuffix.toByteArray(Charsets.UTF_8).size
+        val stemBudget = (MAX_SAF_NAME_BYTES - suffixBytes).coerceAtLeast(1)
+        val stem = truncateUtf8(cleanName, stemBudget).trimEnd(' ', '.').ifEmpty { ENTRY_FALLBACK_NAME }
+        return capUtf8DocumentName(stem + cleanSuffix, MAX_SAF_NAME_BYTES, ENTRY_FALLBACK_NAME)
+    }
 
     /// SAF display-name sanitizer for the user-visible product name.
     ///
-    /// Unlike local mirror names it preserves the full product name.
+    /// Unlike local mirror names it preserves the full product name within SAF byte limits.
     private fun safeSafDocumentName(raw: String?, fallback: String): String {
         val cleaned = raw.orEmpty()
             .map { character ->
-                if (character == '/' || character == '\\' ||
+                if (character in FAT_INVALID_CHARS ||
                     character.code < 0x20 || character.code == 0x7f
                 ) {
                     '_'
@@ -1039,11 +1112,12 @@ class MainActivity : FlutterActivity() {
             .joinToString("")
             .trim()
             .trim('.')
-        return when {
+        val valid = when {
             cleaned.isEmpty() -> fallback
             cleaned == "." || cleaned == ".." -> fallback
             else -> cleaned
         }
+        return capUtf8DocumentName(valid, MAX_SAF_NAME_BYTES, fallback)
     }
 
     private fun exportFailure(code: String, file: String): Map<String, Any?> = mapOf(
@@ -1139,8 +1213,9 @@ class MainActivity : FlutterActivity() {
     private fun cleanupInternalCaches(): Map<String, Any?> = runCatching {
         var freed = 0L
         val deleted = mutableListOf<String>()
+        val filesRoot = filesDir.canonicalFile
         for (name in INTERNAL_CACHE_DIRECTORIES) {
-            val directory = File(filesDir.canonicalFile, name)
+            val directory = File(filesRoot, name)
             if (!isSymlink(directory)) {
                 if (!directory.exists()) continue
                 check(directory.canonicalFile == directory) { "Cache path escapes filesDir: $directory" }
@@ -1148,6 +1223,19 @@ class MainActivity : FlutterActivity() {
             freed += treeBytes(directory)
             deleteTree(directory)
             deleted.add(name)
+        }
+        val buildUnfinished = File(File(filesRoot, "build"), "unfinished-task").exists()
+        if (activeExportCancellation.get() == null && !buildUnfinished) {
+            val journals = File(filesRoot, EXPORT_JOURNAL_DIRECTORY)
+            if (isSymlink(journals)) {
+                deleteTree(journals)
+                deleted.add(EXPORT_JOURNAL_DIRECTORY)
+            } else if (journals.exists()) {
+                check(journals.canonicalFile == journals) { "Cache path escapes filesDir: $journals" }
+                freed += treeBytes(journals)
+                deleteTree(journals)
+                deleted.add(EXPORT_JOURNAL_DIRECTORY)
+            }
         }
         mapOf("ok" to true, "freedBytes" to freed, "deleted" to deleted)
     }.getOrElse { failure ->
@@ -1346,8 +1434,17 @@ class MainActivity : FlutterActivity() {
                 }
                 safExecutor.execute {
                     val saved = runCatching {
-                        contentResolver.openOutputStream(uri)?.use { stream ->
-                            stream.write(pending.content.toByteArray(Charsets.UTF_8))
+                        val stream = runCatching {
+                            contentResolver.openOutputStream(uri, "wt")
+                        }.getOrNull()
+                            ?: runCatching { contentResolver.openOutputStream(uri, "w") }.getOrNull()
+                            ?: contentResolver.openOutputStream(uri)
+                        stream?.use { output ->
+                            if (output is java.io.FileOutputStream) {
+                                runCatching { output.channel.truncate(0L) }
+                            }
+                            output.write(pending.content.toByteArray(Charsets.UTF_8))
+                            output.flush()
                         } != null
                     }.getOrDefault(false)
                     runOnUiThread { pending.result.success(saved) }
@@ -1605,17 +1702,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val manager = getSystemService(NotificationManager::class.java)
-        val channel = NotificationChannel(
-            NOTIFICATION_CHANNEL_ID,
-            "Build progress",
-            NotificationManager.IMPORTANCE_LOW,
-        ).apply {
-            description = "DVD-Audio Maker build progress"
-            setShowBadge(false)
-        }
-        manager.createNotificationChannel(channel)
+        BuildForegroundService.ensureNotificationChannel(this)
     }
 
     private fun updateStatusNotification(payload: NotificationPayload) {
@@ -1635,52 +1722,42 @@ class MainActivity : FlutterActivity() {
         postStatusNotification(payload)
     }
 
-    @Suppress("DEPRECATION")
     private fun postStatusNotification(payload: NotificationPayload) {
-        val manager = getSystemService(NotificationManager::class.java)
-        val percent = payload.progress?.coerceIn(0.0, 1.0)?.times(100)?.toInt()
-        val indeterminate = percent == null
-        val contentIntent = PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        // Notification channels exist from API 26; older releases use the
-        // channel-less builder so minSdk 24 devices keep working.
-        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Notification.Builder(this, NOTIFICATION_CHANNEL_ID)
-        } else {
-            Notification.Builder(this)
-        }
-        builder
-            .setSmallIcon(R.drawable.ic_stat_dvda)
-            .setContentTitle(payload.title.ifEmpty { "DVD-Audio Maker" })
-            .setContentText(payload.text)
-            .setContentIntent(contentIntent)
-            .setOngoing(payload.ongoing)
-            .setAutoCancel(!payload.ongoing)
-            .setOnlyAlertOnce(true)
-            .setCategory(Notification.CATEGORY_PROGRESS)
-            .setVisibility(Notification.VISIBILITY_PUBLIC)
-            .setProgress(100, percent ?: 0, indeterminate)
-        if (Build.VERSION.SDK_INT >= 36) {
-            runCatching {
-                val style = Notification.ProgressStyle()
-                if (indeterminate) style.setProgressIndeterminate(true) else style.setProgress(percent ?: 0)
-                builder.setStyle(style)
-                builder.setShortCriticalText(payload.text.take(7))
-                if (payload.ongoing) builder.setRequestPromotedOngoing(true)
+        if (payload.ongoing) {
+            val started = runCatching {
+                BuildForegroundService.startOrUpdate(
+                    context = this,
+                    title = payload.title,
+                    text = payload.text,
+                    progress = payload.progress,
+                )
             }
+            if (started.isFailure) {
+                val notification = BuildForegroundService.buildNotification(
+                    context = this,
+                    title = payload.title,
+                    text = payload.text,
+                    progress = payload.progress,
+                    ongoing = true,
+                )
+                runCatching {
+                    getSystemService(NotificationManager::class.java)
+                        ?.notify(BuildForegroundService.NOTIFICATION_ID, notification)
+                }
+            }
+        } else {
+            BuildForegroundService.complete(
+                context = this,
+                title = payload.title,
+                text = payload.text,
+                progress = payload.progress,
+            )
         }
-        runCatching { manager.notify(NOTIFICATION_ID, builder.build()) }
     }
 
     companion object {
         private const val CHANNEL = "dvda/platform"
         private const val PROJECT_HOME_URL = "https://github.com/Yuzuriha03/DVD-Audio-Maker"
-        private const val NOTIFICATION_CHANNEL_ID = "dvda-build-status"
-        private const val NOTIFICATION_ID = 1202
         private const val UPDATE_CHANNEL_ID = "dvda-app-update"
         private const val UPDATE_NOTIFICATION_ID = 1203
         private const val REQUEST_UPDATE_LINK = 43
@@ -1703,6 +1780,7 @@ class MainActivity : FlutterActivity() {
         private const val TREE_KEY_BYTES = 12
         private const val MAX_SAF_DEPTH = 32
         private const val MAX_SAF_ENTRIES = 4096
+        private const val MAX_SAF_NAME_BYTES = 255
         private const val ENTRY_FALLBACK_NAME = "item"
         private const val RUNTIME_DIRECTORY = "runtime"
         private const val FONT_ASSET = "fonts/DvdaNotoCJK-Regular.ttc.xz"
@@ -1711,6 +1789,7 @@ class MainActivity : FlutterActivity() {
         private const val MIRROR_SPACE_MARGIN_BYTES = 64L * 1024 * 1024
         private const val EXPORT_JOURNAL_DIRECTORY = "saf-export-journals"
         private const val MIRROR_STAGING_DIRECTORY = "saf-mirror-staging"
+        private val FAT_INVALID_CHARS = setOf('<', '>', ':', '"', '/', '\\', '|', '?', '*')
         private val INTERNAL_CACHE_DIRECTORIES = listOf(
             SAF_MIRROR_DIRECTORY,
             LEGACY_LINK_DIRECTORY,

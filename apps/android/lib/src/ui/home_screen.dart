@@ -575,7 +575,7 @@ class _HomeScreenState extends State<HomeScreen> {
     }
     await _controller.cancelAndWait();
     if (mounted) {
-      Navigator.of(context).pop();
+      await SystemNavigator.pop();
     }
   }
 

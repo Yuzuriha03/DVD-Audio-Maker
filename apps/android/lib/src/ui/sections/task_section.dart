@@ -80,17 +80,19 @@ class _TaskSectionState extends State<TaskSection> {
   }
 
   Future<void> _exportLog(BuildContext context) async {
-    final saved = await controller.exportLog();
-    if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            saved
-                ? controller.strings.logExported
-                : controller.strings.logExportFailed,
-          ),
-        ),
-      );
+    try {
+      final saved = await controller.exportLog();
+      if (context.mounted && saved) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(controller.strings.logExported)),
+        );
+      }
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(controller.strings.logExportFailed)),
+        );
+      }
     }
   }
 
@@ -304,13 +306,16 @@ class TaskStatusHero extends StatelessWidget {
           ),
           if (detail.isNotEmpty) ...<Widget>[
             const SizedBox(height: 6),
-            Text(
-              detail,
-              textAlign: TextAlign.center,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.bodyMedium?.copyWith(
-                color: foreground.withAlpha(210),
+            Semantics(
+              liveRegion: !running,
+              child: Text(
+                detail,
+                textAlign: TextAlign.center,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: foreground.withAlpha(210),
+                ),
               ),
             ),
           ],

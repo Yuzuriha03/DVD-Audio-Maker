@@ -39,7 +39,7 @@ struct ProfileRun {
 impl ProfileRun {
     fn admit(is_build: bool) -> Option<Self> {
         TASK_STATE
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |state| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |state| {
                 (state & TASK_ACTIVE == 0).then_some(state | TASK_ACTIVE)
             })
             .ok()?;
@@ -54,12 +54,12 @@ impl Drop for ProfileRun {
         } else {
             TASK_ACTIVE
         };
-        TASK_STATE.fetch_and(!clear, Ordering::Relaxed);
+        TASK_STATE.fetch_and(!clear, Ordering::AcqRel);
     }
 }
 
 fn cancellation_requested() -> bool {
-    TASK_STATE.load(Ordering::Relaxed) & CANCEL_REQUESTED != 0
+    TASK_STATE.load(Ordering::Acquire) & CANCEL_REQUESTED != 0
 }
 
 /// Verify and install the bundled font received from the Android asset reader.
@@ -432,6 +432,10 @@ fn bridge_directory(profile_json: &str) -> Result<PathBuf, String> {
         ),
         None => private_root,
     };
+    #[cfg(target_os = "android")]
+    if private_root.is_none() {
+        return Err("App-private directory has not been initialized".into());
+    }
     let directory = |path: &Path| {
         canonical_allow_missing(path)
             .map_err(|error| format!("Cannot resolve {}: {error}", path.display()))
@@ -609,7 +613,7 @@ fn execute_admitted_action(
             let message = if outcome.finished {
                 gui::status_text(&options.language, true).to_owned()
             } else {
-                String::new()
+                outcome.failure.unwrap_or_default()
             };
             Ok((outcome.succeeded, message, serde_json::Value::Null))
         }
@@ -722,7 +726,7 @@ fn run_admitted_profile(profile_json: String, action: &str, is_build: bool) -> S
 
 #[frb(sync)]
 pub fn cancel() {
-    TASK_STATE.fetch_or(CANCEL_REQUESTED, Ordering::Relaxed);
+    TASK_STATE.fetch_or(CANCEL_REQUESTED, Ordering::Release);
 }
 
 /// One formatted log view. Formatting and classification happen in the

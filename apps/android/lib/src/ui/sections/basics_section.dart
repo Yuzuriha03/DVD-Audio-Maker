@@ -396,18 +396,23 @@ class ReadinessCard extends StatelessWidget {
       (
         ReadinessTarget.sourceDir,
         strings.sourceDir,
-        settings.source.trim().isNotEmpty,
+        settings.source.trim().isNotEmpty &&
+            (settings.sourceTreeUri.isNotEmpty ||
+                settings.sourceStagingPath.isNotEmpty),
       ),
       (
         ReadinessTarget.finalDir,
         strings.finalDir,
-        settings.finalDir.trim().isNotEmpty,
+        settings.finalDir.trim().isNotEmpty &&
+            settings.finalTreeUri.isNotEmpty,
       ),
       if (external)
         (
           ReadinessTarget.externalDir,
           strings.externalDir,
-          settings.externalDir.trim().isNotEmpty,
+          settings.externalDir.trim().isNotEmpty &&
+              (settings.externalTreeUri.isNotEmpty ||
+                  settings.externalStagingPath.isNotEmpty),
         ),
     ];
     final ready = checks.every((check) => check.$3);

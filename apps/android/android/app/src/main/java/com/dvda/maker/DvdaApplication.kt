@@ -11,6 +11,11 @@ class DvdaApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        runCatching {
+            android.system.Os.setenv("DVDA_ANDROID_PRIVATE_DIR", filesDir.absolutePath, true)
+        }.onFailure { error ->
+            Log.w(TAG, "failed to set DVDA_ANDROID_PRIVATE_DIR", error)
+        }
         Log.i(TAG, "application onCreate")
     }
 

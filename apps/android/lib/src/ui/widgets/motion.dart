@@ -135,21 +135,31 @@ class _StaggeredEntranceState extends State<StaggeredEntrance>
   // element tree never changes shape (and children never lose state) when the
   // entrance completes. At rest the wrapper is an identity transform.
   Widget _item(int index, Widget child) {
-    index = math.min(index, math.max(0, _count - 1));
-    final totalMicros = _controller.duration!.inMicroseconds;
-    final start = (widget.step.inMicroseconds * index) / totalMicros;
-    final end = math.min(1.0, start + _spring.inMicroseconds / totalMicros);
+    if (_count <= 0) {
+      return child;
+    }
+    index = math.min(index, _count - 1);
+    final totalMicros = _controller.duration?.inMicroseconds ?? 0;
+    if (totalMicros <= 0) {
+      return child;
+    }
+    final double start = ((widget.step.inMicroseconds * index) / totalMicros)
+        .clamp(0.0, 0.99)
+        .toDouble();
+    final double end = (start + _spring.inMicroseconds / totalMicros)
+        .clamp(math.min(1.0, start + 0.001), 1.0)
+        .toDouble();
+    final double fadeEnd = math
+        .max(start + 0.001, math.min(1.0, start + 0.45 * (end - start)))
+        .clamp(0.0, 1.0)
+        .toDouble();
     final move = CurvedAnimation(
       parent: _controller,
       curve: Interval(start, end, curve: SpringCurve.slowSpatial),
     );
     final fade = CurvedAnimation(
       parent: _controller,
-      curve: Interval(
-        start,
-        math.min(1.0, start + 0.45 * (end - start)),
-        curve: SpringCurve.defaultEffects,
-      ),
+      curve: Interval(start, fadeEnd, curve: SpringCurve.defaultEffects),
     );
     return AnimatedBuilder(
       animation: _controller,
