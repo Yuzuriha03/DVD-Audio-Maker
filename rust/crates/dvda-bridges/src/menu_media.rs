@@ -173,7 +173,7 @@ unsafe fn audio_frame_size(codec: *mut Context) -> i32 {
 /// `fifo` must be a live audio FIFO with at least `audio_frame_size(codec)` samples queued,
 /// or the call fails with EIO. `codec` and `output` are as in `packets`. `samples` is the
 /// running sample count used as the frame timestamp. `frame` and `packet` must be valid
-/// allocated FFmpeg objects owned by the caller.
+/// allocated `FFmpeg` objects owned by the caller.
 unsafe fn encode_audio(
     fifo: *mut c_void,
     codec: *mut Context,
