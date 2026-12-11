@@ -415,8 +415,31 @@ impl<R> BatchState<R> {
         }));
         if callbacks.is_err() {
             self.stop.store(true, Ordering::Release);
-            while self.log_receive.recv().is_ok() {}
-            while self.complete_receive.recv().is_ok() {}
+            let mut log_open = true;
+            let mut complete_open = true;
+            while log_open || complete_open {
+                let mut progressed = false;
+                if complete_open {
+                    match self.complete_receive.try_recv() {
+                        Ok((index, result)) => {
+                            self.results.borrow_mut()[index] = Some(result);
+                            progressed = true;
+                        }
+                        Err(mpsc::TryRecvError::Empty) => {}
+                        Err(mpsc::TryRecvError::Disconnected) => complete_open = false,
+                    }
+                }
+                if log_open {
+                    match self.log_receive.try_recv() {
+                        Ok(_) => progressed = true,
+                        Err(mpsc::TryRecvError::Empty) => {}
+                        Err(mpsc::TryRecvError::Disconnected) => log_open = false,
+                    }
+                }
+                if !progressed && (log_open || complete_open) {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            }
             let mut first = self.first_error.lock().unwrap();
             *first = Some(Failure::new(
                 "InvalidOperation",

@@ -26,6 +26,13 @@ pub trait MetadataExt {
 }
 
 #[cfg(not(windows))]
+fn unix_duration_to_filetime_ticks(duration: std::time::Duration) -> u64 {
+    const UNIX_TO_FILETIME_TICKS: u128 = 116_444_736_000_000_000;
+    let ticks = (duration.as_nanos() / 100).saturating_add(UNIX_TO_FILETIME_TICKS);
+    u64::try_from(ticks).unwrap_or(u64::MAX)
+}
+
+#[cfg(not(windows))]
 impl MetadataExt for std::fs::Metadata {
     fn file_size(&self) -> u64 {
         self.len()
@@ -35,9 +42,7 @@ impl MetadataExt for std::fs::Metadata {
         self.modified()
             .ok()
             .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-            .map_or(0, |duration| {
-                u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX)
-            })
+            .map_or(0, unix_duration_to_filetime_ticks)
     }
 
     fn file_attributes(&self) -> u32 {
@@ -69,6 +74,38 @@ pub fn author_library_directory(executable: &std::path::Path) -> Option<std::pat
     {
         let _ = executable;
         None
+    }
+}
+
+#[cfg(all(test, not(windows)))]
+mod unix_timestamp_tests {
+    use super::{MetadataExt, unix_duration_to_filetime_ticks};
+    use crate::workspace::Workspace;
+    use std::fs::{self, FileTimes};
+    use std::path::Path;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    #[test]
+    fn non_windows_last_write_time_uses_windows_filetime_epoch_and_ticks() {
+        assert_eq!(
+            unix_duration_to_filetime_ticks(Duration::ZERO),
+            116_444_736_000_000_000
+        );
+        assert_eq!(
+            unix_duration_to_filetime_ticks(Duration::new(5, 350)),
+            116_444_736_050_000_003
+        );
+
+        let workspace = Workspace::create(Path::new("unused"), false).unwrap();
+        let path = workspace.path().join("stamp.bin");
+        let file = fs::File::create(&path).unwrap();
+        // 1970-01-01T00:00:05Z -> 116_444_736_000_000_000 + 50_000_000 ticks.
+        file.set_times(FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(5)))
+            .unwrap();
+        drop(file);
+
+        let ticks = fs::metadata(&path).unwrap().last_write_time();
+        assert_eq!(ticks, 116_444_736_050_000_000);
     }
 }
 

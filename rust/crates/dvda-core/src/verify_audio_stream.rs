@@ -348,6 +348,121 @@ fn decode(
     let _ = send.send(Event::Finished(side, result));
 }
 
+struct VerificationLoop<'a> {
+    comparison: Comparison,
+    recycled: [SyncSender<Vec<i32>>; 2],
+    receivers: [Option<mpsc::Receiver<Event>>; 2],
+    finished: [bool; 2],
+    errors: [Option<String>; 2],
+    mismatch_stopped: bool,
+    stop: Arc<AtomicBool>,
+    caller: &'a mut dyn Callbacks,
+}
+
+impl VerificationLoop<'_> {
+    fn handle_event(&mut self, event: Event) {
+        match event {
+            Event::Data(side, samples) => {
+                self.comparison.push(side, samples, &self.recycled);
+                if self.comparison.mismatch.is_some() && !self.mismatch_stopped {
+                    self.mismatch_stopped = true;
+                    self.stop.store(true, Ordering::Release);
+                }
+            }
+            Event::Message(stream, text) => self.caller.emit(stream, &text),
+            Event::Progress(completed, total) => self.caller.progress(completed, total),
+            Event::Finished(side, result) => {
+                let index = side.index();
+                self.finished[index] = true;
+                self.receivers[index].take();
+                if let Err(error) = result {
+                    self.errors[index] = Some(error);
+                }
+            }
+        }
+    }
+
+    fn mark_disconnected(&mut self, index: usize) {
+        self.finished[index] = true;
+        self.receivers[index].take();
+        if self.errors[index].is_none() {
+            self.errors[index] = Some("解码工作线程意外终止。".to_owned());
+        }
+    }
+
+    fn poll_side(&mut self, index: usize) -> bool {
+        let Some(result) = self.receivers[index].as_ref().map(mpsc::Receiver::try_recv) else {
+            return false;
+        };
+        match result {
+            Ok(event) => {
+                self.handle_event(event);
+                true
+            }
+            Err(mpsc::TryRecvError::Empty) => false,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.mark_disconnected(index);
+                true
+            }
+        }
+    }
+
+    fn wait_once(&mut self, readable: [bool; 2]) {
+        let wait_side = if readable[0]
+            && (!readable[1] || self.comparison.chunks[0].len() <= self.comparison.chunks[1].len())
+        {
+            Some(0)
+        } else if readable[1] {
+            Some(1)
+        } else {
+            None
+        };
+        if let Some(index) = wait_side
+            && let Some(result) = self.receivers[index]
+                .as_ref()
+                .map(|rx| rx.recv_timeout(Duration::from_millis(5)))
+        {
+            match result {
+                Ok(event) => self.handle_event(event),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => self.mark_disconnected(index),
+            }
+        } else {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn run(&mut self) {
+        while !self.finished.iter().all(|value| *value) {
+            if self.caller.cancelled() {
+                self.stop.store(true, Ordering::Release);
+            }
+            let stop_now = self.stop.load(Ordering::Acquire);
+            let readable = [
+                !self.finished[0]
+                    && (self.comparison.chunks[0].len() < QUEUE_EVENTS
+                        || self.finished[1]
+                        || self.mismatch_stopped
+                        || stop_now),
+                !self.finished[1]
+                    && (self.comparison.chunks[1].len() < QUEUE_EVENTS
+                        || self.finished[0]
+                        || self.mismatch_stopped
+                        || stop_now),
+            ];
+            let mut progressed = false;
+            for (index, &allow) in readable.iter().enumerate() {
+                if allow && self.poll_side(index) {
+                    progressed = true;
+                }
+            }
+            if !progressed && !self.finished.iter().all(|value| *value) {
+                self.wait_once(readable);
+            }
+        }
+    }
+}
+
 pub(crate) fn compare(job: &CompareJob<'_>, caller: &mut dyn Callbacks) -> Result<(), String> {
     let CompareJob {
         library,
@@ -360,22 +475,31 @@ pub(crate) fn compare(job: &CompareJob<'_>, caller: &mut dyn Callbacks) -> Resul
     } = *job;
     let stop = Arc::new(AtomicBool::new(false));
     let max_padding_frames = if builtin { (rate - 1) / 1000 } else { 0 };
-    let mut comparison = Comparison::new(channels, max_padding_frames);
-    let (send, receive) = mpsc::sync_channel(QUEUE_EVENTS);
+    let (source_send, source_receive) = mpsc::sync_channel(QUEUE_EVENTS);
+    let (decoded_send, decoded_receive) = mpsc::sync_channel(QUEUE_EVENTS);
+    let senders = [source_send, decoded_send];
     let (source_recycled, source_recycle) = mpsc::sync_channel(QUEUE_EVENTS);
     let (decoded_recycled, decoded_recycle) = mpsc::sync_channel(QUEUE_EVENTS);
-    let recycled = [source_recycled, decoded_recycled];
     let recycle = [source_recycle, decoded_recycle];
-    let mut errors = [None, None];
-    let mut mismatch_stopped = false;
+    let mut state = VerificationLoop {
+        comparison: Comparison::new(channels, max_padding_frames),
+        recycled: [source_recycled, decoded_recycled],
+        receivers: [Some(source_receive), Some(decoded_receive)],
+        finished: [false; 2],
+        errors: [None, None],
+        mismatch_stopped: false,
+        stop: Arc::clone(&stop),
+        caller,
+    };
+    let mut consumer_panicked = false;
     std::thread::scope(|scope| {
-        for ((side, input, actual_bits), recycle) in
+        for (((side, input, actual_bits), send), recycle) in
             [(Side::Source, source, bits), (Side::Decoded, decoded, 24)]
                 .into_iter()
+                .zip(senders)
                 .zip(recycle)
         {
             let stop = Arc::clone(&stop);
-            let send = send.clone();
             scope.spawn(move || {
                 decode(
                     &DecodeJob {
@@ -392,41 +516,25 @@ pub(crate) fn compare(job: &CompareJob<'_>, caller: &mut dyn Callbacks) -> Resul
                 );
             });
         }
-        drop(send);
-        let mut finished = [false; 2];
-        while !finished.iter().all(|value| *value) {
-            if caller.cancelled() {
-                stop.store(true, Ordering::Release);
-            }
-            match receive.recv_timeout(Duration::from_millis(20)) {
-                Ok(Event::Data(side, samples)) => {
-                    comparison.push(side, samples, &recycled);
-                    if comparison.mismatch.is_some() && !mismatch_stopped {
-                        mismatch_stopped = true;
-                        stop.store(true, Ordering::Release);
-                    }
-                }
-                Ok(Event::Message(stream, text)) => caller.emit(stream, &text),
-                Ok(Event::Progress(completed, total)) => caller.progress(completed, total),
-                Ok(Event::Finished(side, result)) => {
-                    let index = side.index();
-                    finished[index] = true;
-                    if let Err(error) = result {
-                        errors[index] = Some(error);
-                    }
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            }
+        let consumer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| state.run()));
+        if consumer.is_err() {
+            consumer_panicked = true;
+            state.stop.store(true, Ordering::Release);
         }
+        state.receivers = [None, None];
     });
-    if caller.cancelled() {
+    if consumer_panicked {
+        return Err("成品验证回调发生异常。".into());
+    }
+    if state.caller.cancelled() {
         return Err("成品验证已取消。".into());
     }
-    if !mismatch_stopped && let Some(error) = errors.into_iter().flatten().next() {
+    if !state.mismatch_stopped
+        && let Some(error) = state.errors.into_iter().flatten().next()
+    {
         return Err(error);
     }
-    comparison.finish(channels, max_padding_frames)
+    state.comparison.finish(channels, max_padding_frames)
 }
 
 #[cfg(test)]

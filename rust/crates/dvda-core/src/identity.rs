@@ -14,12 +14,12 @@ pub(crate) fn duplicate_source_fd(path: &str) -> Option<io::Result<File>> {
     use std::os::fd::FromRawFd;
 
     let fd = path.strip_prefix("/proc/self/fd/")?.parse::<i32>().ok()?;
-    // SAFETY: dup accepts any integer and returns an error for an invalid descriptor.
-    let duplicated = unsafe { libc::dup(fd) };
+    // SAFETY: fcntl(F_DUPFD_CLOEXEC) accepts any integer fd and fails cleanly for invalid ones.
+    let duplicated = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) };
     Some(if duplicated < 0 {
         Err(io::Error::last_os_error())
     } else {
-        // SAFETY: dup returned a new, owned descriptor, transferred to File once.
+        // SAFETY: fcntl returned a new, owned CLOEXEC descriptor, transferred to File once.
         Ok(unsafe { File::from_raw_fd(duplicated) })
     })
 }

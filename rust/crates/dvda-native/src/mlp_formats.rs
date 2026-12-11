@@ -366,13 +366,20 @@ pub(super) fn align(data: &[u8]) -> Result<MlpAlignment, String> {
         );
         let body_end = body_end + 4;
         output[body_end] = parity(&output[begin..body_end]) ^ 0xa9;
-        output[body_end + 1] = checksum8(&output[begin..=body_end]);
-        header = (header & 0xf000) | ((header & 0x0fff).wrapping_add(2) & 0x0fff);
+        output[body_end + 1] = checksum8(&output[begin..body_end]);
+        let next_words = (header & 0x0fff) + 2;
+        if next_words > 0x0fff {
+            return Err(invalid());
+        }
+        header = (header & 0xf000) | next_words;
         output[offset..offset + 2].copy_from_slice(&header.to_be_bytes());
+        let updated_words = u16::try_from(length / 2 + 2)
+            .ok()
+            .filter(|&words| words <= 0x0fff)
+            .ok_or_else(invalid)?;
         let nibble = parity_nibble(be16(&output[last + 2..]), length / 2 + 2, header);
         old_header = i32::from(be16(&output[last..]));
-        let updated = ((nibble ^ 15) << 12)
-            | (u16::try_from(length / 2 + 2).map_err(|_| invalid())? & 0x0fff);
+        let updated = ((nibble ^ 15) << 12) | updated_words;
         output[last..last + 2].copy_from_slice(&updated.to_be_bytes());
         new_header = i32::from(updated);
         inserted = true;

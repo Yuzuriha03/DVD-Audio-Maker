@@ -70,10 +70,33 @@ mod platform {
 
     /// Volume root (for example `/data`) that owns `path`.
     pub(super) fn volume_root(path: &Path) -> String {
-        let Ok(path) = std::path::absolute(path) else {
+        use std::os::unix::fs::MetadataExt;
+
+        let Ok(abs) = std::path::absolute(path) else {
             return "?".into();
         };
-        let mut parts = path.components();
+        let mut cursor = Some(abs.as_path());
+        let mut deepest = None;
+        while let Some(candidate) = cursor {
+            if let Ok(meta) = std::fs::metadata(candidate) {
+                deepest = Some((candidate, meta.dev()));
+                break;
+            }
+            cursor = candidate.parent();
+        }
+        if let Some((mut current, dev)) = deepest {
+            while let Some(parent) = current.parent() {
+                if let Ok(parent_meta) = std::fs::metadata(parent)
+                    && parent_meta.dev() == dev
+                {
+                    current = parent;
+                } else {
+                    break;
+                }
+            }
+            return current.to_string_lossy().into_owned();
+        }
+        let mut parts = abs.components();
         let mut root = PathBuf::new();
         if matches!(parts.next(), Some(Component::RootDir)) {
             root.push("/");
@@ -94,7 +117,12 @@ mod platform {
             return None;
         }
         let free = u64::try_from(stat.f_bavail).unwrap_or(0);
-        let unit = u64::try_from(stat.f_frsize).unwrap_or(0);
+        let block_size = if stat.f_frsize != 0 {
+            stat.f_frsize
+        } else {
+            stat.f_bsize
+        };
+        let unit = u64::try_from(block_size).unwrap_or(0);
         Some(free.saturating_mul(unit))
     }
 }

@@ -8,9 +8,10 @@ use dvda_native::{MlpInspection, NativeFormats, media::Callbacks};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    collections::HashSet,
     fs,
     panic::{AssertUnwindSafe, catch_unwind},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{self, SyncSender},
@@ -468,6 +469,7 @@ fn check_tracks(
     if let Some(error) = failure {
         return Err(error);
     }
+    ensure_unique_destinations(&updates, &pending)?;
     for (destination, entry) in updates {
         entries.record(&destination, entry);
     }
@@ -476,6 +478,37 @@ fn check_tracks(
     diagnostics.extend(issues.into_iter().map(|(_, issue)| issue));
     caller.emit(1, &format!("[MLP-CHECK] complete {hits} {}", pending.len()));
     Ok((pending, hits))
+}
+
+fn destination_key(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        PathBuf::from(path.to_string_lossy().to_uppercase())
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_path_buf()
+    }
+}
+
+fn ensure_unique_destinations(
+    cached: &[(PathBuf, Value)],
+    pending: &[Pending],
+) -> Result<(), String> {
+    let mut seen = HashSet::new();
+    for path in cached
+        .iter()
+        .map(|(destination, _)| destination)
+        .chain(pending.iter().map(|item| &item.destination))
+    {
+        if !seen.insert(destination_key(path)) {
+            return Err(format!(
+                "多个音轨映射到相同的 MLP 输出路径: {}",
+                path.display()
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn check_track(
@@ -774,9 +807,35 @@ fn relative_or_name(source: &Path, root: &Path) -> PathBuf {
             .get(..prefix.len())
             .is_some_and(|head| dvda_native::files::ordinal_ignore_case(head, &prefix))
     {
-        return PathBuf::from(&source_text[prefix.len()..]);
+        let remainder = &source_text[prefix.len()..];
+        let mut clean = PathBuf::new();
+        let mut valid = true;
+        for component in Path::new(remainder).components() {
+            match component {
+                Component::Normal(part) => clean.push(part),
+                Component::ParentDir
+                | Component::RootDir
+                | Component::Prefix(_)
+                | Component::CurDir => {
+                    valid = false;
+                    break;
+                }
+            }
+        }
+        if valid && !clean.as_os_str().is_empty() {
+            return clean;
+        }
     }
-    source.file_name().map_or_default(PathBuf::from)
+    source
+        .file_name()
+        .and_then(|name| {
+            let mut parts = Path::new(name).components();
+            match (parts.next(), parts.next()) {
+                (Some(Component::Normal(part)), None) => Some(PathBuf::from(part)),
+                _ => None,
+            }
+        })
+        .unwrap_or_else(|| PathBuf::from("track"))
 }
 
 fn same_identity(left: &Value, right: &Value) -> bool {
@@ -1324,5 +1383,34 @@ mod tests {
                 .any(|line| line.starts_with("[警告] MLP 缓存索引无法读取"))
         );
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn destination_rejects_traversal_and_double_slash_escape() {
+        let out = Path::new("mlp_out");
+        assert_eq!(
+            destination("/root/album/01.flac", "/root", out),
+            out.join("album").join("01.mlp")
+        );
+        assert_eq!(
+            destination("/root/../../outside/escape.flac", "/root", out),
+            out.join("escape.mlp")
+        );
+        assert_eq!(
+            destination("/root//etc/foo.flac", "/root", out),
+            out.join("foo.mlp")
+        );
+    }
+
+    #[test]
+    fn ensure_unique_destinations_rejects_collisions() {
+        let cached = vec![(PathBuf::from("mlp_out/01.mlp"), json!({}))];
+        let pending = vec![Pending {
+            index: 1,
+            source: "album/01.wav".into(),
+            destination: PathBuf::from("mlp_out/01.mlp"),
+            source_identity: json!({}),
+        }];
+        assert!(ensure_unique_destinations(&cached, &pending).is_err());
     }
 }

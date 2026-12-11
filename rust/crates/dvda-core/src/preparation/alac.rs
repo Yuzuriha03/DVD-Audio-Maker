@@ -208,17 +208,17 @@ pub fn find_patches(
     packets: &[Packet],
 ) -> Result<Vec<Patch>, Failure> {
     let mut patches = Vec::new();
-    let mut input = SliceBits(data);
     for (packet_index, packet) in packets.iter().enumerate() {
-        let (Ok(position), Ok(packet_size)) =
-            (u64::try_from(packet.position), u64::try_from(packet.size))
-        else {
+        let (Ok(position), Ok(packet_size)) = (
+            usize::try_from(packet.position),
+            usize::try_from(packet.size),
+        ) else {
             continue;
         };
-        let data_size = data.len() as u64;
-        if packet.size < 4 || position > data_size || packet_size > data_size - position {
+        if packet.size < 4 || position > data.len() || packet_size > data.len() - position {
             continue;
         }
+        let mut input = SliceBits(&data[position..position + packet_size]);
         if let Some(patch) = packet_patch(packet_index, packet, cookie, &mut input)? {
             patches.push(patch);
         }

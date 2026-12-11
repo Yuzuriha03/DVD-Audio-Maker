@@ -83,10 +83,7 @@ pub fn move_file(source: &Path, destination: &Path, replace: bool) -> io::Result
     let result = if replace {
         fs::rename(source, destination)
     } else {
-        match fs::hard_link(source, destination) {
-            Ok(()) => return fs::remove_file(source),
-            Err(error) => Err(error),
-        }
+        link_or_copy_new(source, destination).and_then(|()| fs::remove_file(source))
     };
     match result {
         Ok(()) => Ok(()),
@@ -127,7 +124,7 @@ fn publish_cross_device_copy(source: &Path, destination: &Path, replace: bool) -
         if replace {
             fs::rename(&stage, destination)
         } else {
-            fs::hard_link(&stage, destination)?;
+            link_or_copy_new(&stage, destination)?;
             fs::remove_file(&stage)
         }
     });
@@ -148,6 +145,27 @@ fn publish_cross_device_copy(source: &Path, destination: &Path, replace: bool) -
         let _ = fs::remove_file(&stage);
     }
     result
+}
+
+#[cfg(not(windows))]
+fn link_or_copy_new(source: &Path, destination: &Path) -> io::Result<()> {
+    match fs::hard_link(source, destination) {
+        Ok(()) => Ok(()),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::Unsupported | io::ErrorKind::PermissionDenied
+            ) =>
+        {
+            let file = create_new(destination)?;
+            if let Err(copy_err) = copy_into(source, file) {
+                let _ = fs::remove_file(destination);
+                return Err(copy_err);
+            }
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
 }
 
 fn create_new(path: &Path) -> io::Result<File> {

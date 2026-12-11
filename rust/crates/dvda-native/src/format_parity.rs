@@ -259,3 +259,72 @@ fn pcm_comparison_throughput() {
         );
     }
 }
+
+#[test]
+fn native_format_align_checkdata_eos_and_length_bounds() {
+    let mut unit = vec![0u8; 40];
+    unit[4..7].copy_from_slice(&[0xf8, 0x72, 0x6f]);
+    unit[12..14].copy_from_slice(&0xb752u16.to_be_bytes());
+    unit[18..20].copy_from_slice(&3200u16.to_be_bytes());
+    unit[20] = 1;
+    let crc = crate::mlp_formats::checksum16(&unit[4..30]);
+    unit[30..32].copy_from_slice(&crc.to_le_bytes());
+
+    let sub_header: u16 = 0x2000 | 3;
+    unit[32..34].copy_from_slice(&sub_header.to_be_bytes());
+    unit[34..38].copy_from_slice(&[0x11, 0x22, 0x33, 0x44]);
+    let parity = unit[34..38].iter().fold(0u8, |acc, byte| acc ^ byte) ^ 0xa9;
+    unit[38] = parity;
+    unit[39] = crate::mlp_formats::checksum8(&unit[34..38]);
+
+    let mut nibble = 20u32 ^ u32::from(sub_header >> 8) ^ u32::from(sub_header & 0xff);
+    nibble ^= nibble >> 8;
+    nibble ^= nibble >> 4;
+    let au_header = ((u16::try_from(nibble & 15).unwrap() ^ 15) << 12) | 20;
+    unit[0..2].copy_from_slice(&au_header.to_be_bytes());
+
+    let before = crate::mlp_formats::inspect_buffer(&unit).unwrap();
+    assert!(
+        !before.is_valid,
+        "unit without EOS should not report valid yet: {before:?}"
+    );
+    assert!(!before.has_end_of_stream);
+    assert_eq!(before.major_sync_error_count, 0);
+    assert_eq!(before.substream_error_count, 0);
+    assert_eq!(before.access_unit_parity_error_count, 0);
+
+    let aligned = crate::mlp_formats::align(&unit).unwrap();
+    assert!(aligned.inserted_end_of_stream);
+    assert_eq!(aligned.data.len(), unit.len() + 4);
+
+    let after = crate::mlp_formats::inspect_buffer(&aligned.data).unwrap();
+    assert!(
+        after.is_valid,
+        "aligned 0x2000 unit should inspect clean: {after:?}"
+    );
+    assert!(after.has_end_of_stream);
+    assert_eq!(after.substream_error_count, 0);
+    assert_eq!(after.access_unit_parity_error_count, 0);
+    assert_eq!(
+        aligned.data[42],
+        aligned.data[34..42]
+            .iter()
+            .fold(0u8, |acc, byte| acc ^ byte)
+            ^ 0xa9
+    );
+    assert_eq!(
+        aligned.data[43],
+        crate::mlp_formats::checksum8(&aligned.data[34..42])
+    );
+
+    let mut overflow = vec![0u8; 0x0fff * 2];
+    overflow[0..2].copy_from_slice(&0x0fffu16.to_be_bytes());
+    overflow[4..7].copy_from_slice(&[0xf8, 0x72, 0x6f]);
+    overflow[12..14].copy_from_slice(&0xb752u16.to_be_bytes());
+    overflow[18..20].copy_from_slice(&3200u16.to_be_bytes());
+    overflow[20] = 1;
+    let overflow_crc = crate::mlp_formats::checksum16(&overflow[4..30]);
+    overflow[30..32].copy_from_slice(&overflow_crc.to_le_bytes());
+    overflow[32..34].copy_from_slice(&(0x2000u16 | 4078).to_be_bytes());
+    assert!(crate::mlp_formats::align(&overflow).is_err());
+}

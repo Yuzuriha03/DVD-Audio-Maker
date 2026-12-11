@@ -1,4 +1,5 @@
 //! Task-owned files, isolated from input folders and previously published images.
+#[cfg(windows)]
 use crate::platform::OpenOptionsExt;
 use std::{
     fs,
@@ -12,6 +13,36 @@ pub struct Workspace {
     _lease: fs::File,
     retain_unfinished: bool,
     finished: AtomicBool,
+}
+
+#[cfg(windows)]
+fn open_lease(lease_path: &Path) -> std::io::Result<fs::File> {
+    fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .share_mode(0)
+        .custom_flags(0x0400_0000)
+        .open(lease_path)
+}
+
+#[cfg(unix)]
+fn open_lease(lease_path: &Path) -> std::io::Result<fs::File> {
+    use std::os::fd::AsRawFd;
+
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(lease_path)?;
+    // SAFETY: file owns a valid descriptor and LOCK_EX | LOCK_NB is safe on regular files.
+    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    if rc != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(file)
 }
 
 impl Workspace {
@@ -35,7 +66,7 @@ impl Workspace {
                     .into(),
             );
         }
-        let task = Self::open(path, retain)?;
+        let task = Self::open(path, retain, false)?;
         if restart == Some(true) {
             fs::remove_dir_all(&task.path).map_err(|e| e.to_string())?;
             create_directories(&task.path)?;
@@ -66,7 +97,7 @@ impl Workspace {
         if resume {
             create_directories(build)?;
             reject_reparse(build)?;
-            return Self::open(root, true);
+            return Self::open(root, true, false);
         }
         create_directories(&root)?;
         reject_reparse(&root)?;
@@ -90,16 +121,11 @@ impl Workspace {
             {
                 continue;
             }
-            if let Ok(_file) = fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .share_mode(0)
-                .custom_flags(0x0400_0000)
-                .open(path.with_extension("lease"))
-            {
+            let lease_path = path.with_extension("lease");
+            if let Ok(_file) = open_lease(&lease_path) {
                 let _ = fs::remove_dir_all(path);
+                #[cfg(unix)]
+                let _ = fs::remove_file(&lease_path);
             }
         }
         loop {
@@ -113,7 +139,7 @@ impl Workspace {
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));
             match fs::create_dir(&path) {
-                Ok(()) => return Self::open(path, false),
+                Ok(()) => return Self::open(path, false, true),
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
                 Err(error) => {
                     return Err(format!(
@@ -124,7 +150,7 @@ impl Workspace {
             }
         }
     }
-    fn open(path: PathBuf, retain_unfinished: bool) -> Result<Self, String> {
+    fn open(path: PathBuf, retain_unfinished: bool, newly_created: bool) -> Result<Self, String> {
         let lease_path = if path
             .file_name()
             .is_some_and(|name| name == "unfinished-task")
@@ -133,16 +159,9 @@ impl Workspace {
         } else {
             path.with_extension("lease")
         };
-        let lease = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .share_mode(0)
-            .custom_flags(0x0400_0000)
-            .open(lease_path)
+        let lease = open_lease(&lease_path)
             .map_err(|e| format!("Cannot lock task workspace {}: {e}", path.display()))?;
-        if retain_unfinished && path.exists() {
+        if !newly_created && fs::symlink_metadata(&path).is_ok() {
             reject_reparse(&path)?;
             // A `.finished` directory is a completed task whose deletion failed
             // (possibly after removing `.owner`); it is safe to remove, while a
@@ -156,7 +175,7 @@ impl Workspace {
                 ));
             }
         }
-        if retain_unfinished && path.join(".finished").exists() {
+        if !newly_created && path.join(".finished").exists() {
             remove_task_directory(&path, true)?;
         }
         create_directories(&path)?;
@@ -343,6 +362,8 @@ mod tests {
         fs::create_dir_all(&task).unwrap();
         fs::write(task.join("user-file"), b"preserve").unwrap();
         assert!(Workspace::create_task(&build, true, Some(true)).is_err());
+        assert!(Workspace::create_task(&build, false, Some(true)).is_err());
+        assert!(Workspace::create_task(&build, false, None).is_err());
         assert_eq!(fs::read(task.join("user-file")).unwrap(), b"preserve");
     }
 
@@ -371,9 +392,9 @@ mod tests {
         assert!(Workspace::create_task(&build, false, None).is_err());
         let task = Workspace::create_task(&build, false, Some(false)).unwrap();
         assert_eq!(fs::read(task.path().join("progress")).unwrap(), b"saved");
-        // The lease is only exclusive on Windows; elsewhere the sharing shim is a
-        // no-op, so a concurrent create_task is allowed and cannot be asserted here.
-        #[cfg(windows)]
+        // Exclusive workspace leases are enforced on Windows via share_mode(0)
+        // and on Unix via non-blocking flock(LOCK_EX | LOCK_NB).
+        #[cfg(any(windows, unix))]
         assert!(Workspace::create_task(&build, false, Some(true)).is_err());
         drop(task);
         assert!(!path.exists());
@@ -387,11 +408,9 @@ mod tests {
         assert!(!path.exists());
     }
 
-    /// Keeping live task directories out of a later cleanup relies on the Windows
-    /// lease being exclusive. Non-Windows platforms implement the lease as an
-    /// advisory no-op, so the cleanup path would remove a live task and this
-    /// scenario is only meaningful on Windows.
-    #[cfg(windows)]
+    /// Keeping live task directories out of a later cleanup relies on exclusive
+    /// workspace leases (`share_mode(0)` on Windows, `flock` on Unix).
+    #[cfg(any(windows, unix))]
     #[test]
     fn cleanup_preserves_live_tasks_and_only_retains_unfinished_resume() {
         let first = Workspace::create(Path::new("unused"), false).unwrap();

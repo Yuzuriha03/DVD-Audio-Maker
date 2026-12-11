@@ -1,11 +1,10 @@
 use serde_json::{Value, json};
 use std::{
     cell::RefCell,
-    io::{Read, Seek, SeekFrom, Write},
-};
-use std::{
+    collections::HashSet,
     fs,
-    path::{Path, PathBuf},
+    io::{Read, Seek, SeekFrom, Write},
+    path::{Component, Path, PathBuf},
 };
 
 struct IsoSource {
@@ -16,6 +15,9 @@ struct IsoSource {
 const ISO_SECTOR_SIZE: u64 = 2048;
 const ISO_SECTOR_USIZE: usize = 2048;
 const ISO_SECTOR_U16: u16 = 2048;
+const MAX_ISO_DIR_BYTES: usize = 16 * 1024 * 1024;
+const MAX_ISO_READ_BYTES: usize = 16 * 1024 * 1024;
+const MAX_ISO_DEPTH: usize = 64;
 
 fn read_sector(input: &mut (impl Read + Seek), lba: u64) -> Result<[u8; 2048], String> {
     let offset = lba
@@ -437,7 +439,7 @@ pub fn iso_file_chunks(
     if entry.is_multi_extent {
         return Err(format!("ISO entry is multi-extent: {inner_path}"));
     }
-    let offset = iso_data_offset(&info, &entry)? as u64;
+    let offset = iso_data_offset(&info, &entry)?;
     Ok(IsoFileChunks {
         source,
         offset,
@@ -511,7 +513,15 @@ fn iso_all_paths(request: &Value) -> Result<Value, String> {
     };
     let mut output = Vec::new();
     if root.is_directory {
-        iso_recurse_paths(&bytes, &info, &root, &prefix, &mut output)?;
+        iso_recurse_paths(
+            &bytes,
+            &info,
+            &root,
+            &prefix,
+            &mut output,
+            &mut HashSet::new(),
+            0,
+        )?;
     } else {
         output.push(prefix);
     }
@@ -540,7 +550,11 @@ fn iso_read_file(request: &Value) -> Result<Value, String> {
         return Err(format!("{inner_path} is a multi-extent file"));
     }
     let offset = iso_data_offset(&info, &entry)?;
-    Ok(json!({"DataHex": hex_encode(&bytes.read_at(offset as u64, entry.size as usize)?)}))
+    let size = usize::try_from(entry.size).map_err(|_| "ISO file exceeds addressable size")?;
+    if size > MAX_ISO_READ_BYTES {
+        return Err(format!("ISO file exceeds read limit: {size} bytes"));
+    }
+    Ok(json!({"DataHex": hex_encode(&bytes.read_at(offset, size)?)}))
 }
 
 fn iso_extract(request: &Value) -> Result<Value, String> {
@@ -564,7 +578,7 @@ fn iso_extract(request: &Value) -> Result<Value, String> {
     };
     if entry.is_directory {
         fs::create_dir_all(destination).map_err(|error| format!("{destination}: {error}"))?;
-        iso_extract_directory(&bytes, &info, &entry, destination)?;
+        iso_extract_directory(&bytes, &info, &entry, destination, &mut HashSet::new(), 0)?;
     } else {
         let parent = Path::new(destination).parent();
         if let Some(parent) = parent
@@ -582,17 +596,34 @@ fn iso_extract_directory(
     info: &IsoInfo,
     directory: &IsoEntry,
     destination: &str,
+    visited: &mut HashSet<(u32, u32)>,
+    depth: usize,
 ) -> Result<(), String> {
+    if depth >= MAX_ISO_DEPTH {
+        return Err("ISO directory nesting exceeds maximum depth".into());
+    }
+    let extent = (directory.logical_block_address, directory.size);
+    if !visited.insert(extent) {
+        return Err("ISO directory cycle detected".into());
+    }
     for child in iso_parse_directory(bytes, info, directory)? {
         let output = Path::new(destination).join(&child.name);
         if child.is_directory {
             fs::create_dir_all(&output)
                 .map_err(|error| format!("{}: {error}", output.display()))?;
-            iso_extract_directory(bytes, info, &child, &output.to_string_lossy())?;
+            iso_extract_directory(
+                bytes,
+                info,
+                &child,
+                &output.to_string_lossy(),
+                visited,
+                depth + 1,
+            )?;
         } else {
             iso_extract_file(bytes, info, &child, &output)?;
         }
     }
+    visited.remove(&extent);
     Ok(())
 }
 
@@ -606,7 +637,7 @@ fn iso_extract_file(
         return Err(format!("{} is a multi-extent file", entry.name));
     }
     let offset = iso_data_offset(info, entry)?;
-    bytes.extract(offset as u64, entry.size, destination)
+    bytes.extract(offset, entry.size, destination)
 }
 
 fn iso_request(request: &Value) -> Result<(&str, &str), String> {
@@ -667,14 +698,25 @@ fn parse_iso_info(path: &str, bytes: &IsoSource) -> Result<IsoInfo, String> {
     ))
 }
 
+fn valid_iso_entry_name(name: &str) -> bool {
+    if name.is_empty() || matches!(name, "." | "..") || name.contains(['/', '\\', ':', '\0']) {
+        return false;
+    }
+    let mut components = Path::new(name).components();
+    matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none()
+}
+
 fn iso_parse_directory(
     bytes: &IsoSource,
     info: &IsoInfo,
     entry: &IsoEntry,
 ) -> Result<Vec<IsoEntry>, String> {
     let offset = iso_data_offset(info, entry)?;
-    let size = entry.size as usize;
-    let blob = bytes.read_at(offset as u64, size)?;
+    let size = usize::try_from(entry.size).map_err(|_| "ISO directory exceeds addressable size")?;
+    if size > MAX_ISO_DIR_BYTES {
+        return Err(format!("ISO directory exceeds size limit: {size} bytes"));
+    }
+    let blob = bytes.read_at(offset, size)?;
     let mut result = Vec::new();
     let mut cursor = 0usize;
     while cursor < blob.len() {
@@ -716,6 +758,9 @@ fn iso_parse_directory(
         let name = strip_iso_version(std::str::from_utf8(raw_name).unwrap_or_default());
         if name.is_empty() {
             continue;
+        }
+        if !valid_iso_entry_name(&name) {
+            return Err(format!("Unsafe ISO entry name: {name}"));
         }
         let flags = record[25];
         result.push(IsoEntry {
@@ -761,14 +806,24 @@ fn iso_recurse_paths(
     parent: &IsoEntry,
     base: &str,
     output: &mut Vec<String>,
+    visited: &mut HashSet<(u32, u32)>,
+    depth: usize,
 ) -> Result<(), String> {
+    if depth >= MAX_ISO_DEPTH {
+        return Err("ISO directory nesting exceeds maximum depth".into());
+    }
+    let extent = (parent.logical_block_address, parent.size);
+    if !visited.insert(extent) {
+        return Err("ISO directory cycle detected".into());
+    }
     for child in iso_parse_directory(bytes, info, parent)? {
         let path = format!("{base}/{}", child.name);
         output.push(path.clone());
         if child.is_directory {
-            iso_recurse_paths(bytes, info, &child, &path, output)?;
+            iso_recurse_paths(bytes, info, &child, &path, output, visited, depth + 1)?;
         }
     }
+    visited.remove(&extent);
     Ok(())
 }
 
@@ -779,13 +834,12 @@ fn iso_split_path(value: &str) -> Vec<&str> {
         .collect()
 }
 
-fn iso_data_offset(info: &IsoInfo, entry: &IsoEntry) -> Result<usize, String> {
+fn iso_data_offset(info: &IsoInfo, entry: &IsoEntry) -> Result<u64, String> {
     let lba = u64::from(entry.logical_block_address)
         .checked_add(u64::from(entry.extended_attribute_blocks))
         .ok_or("ISO logical block address overflow")?;
     lba.checked_mul(u64::try_from(info.sector_size).expect("parsed ISO sector size is positive"))
-        .and_then(|value| usize::try_from(value).ok())
-        .ok_or("ISO data offset overflow".into())
+        .ok_or_else(|| "ISO data offset overflow".into())
 }
 
 fn strip_iso_version(value: &str) -> String {
