@@ -352,7 +352,6 @@ name = "dvda-image"
 version = "0.1.0"
 dependencies = [
  "image",
- "libc",
  "rustybuzz",
  "swash",
  "unicode-segmentation",

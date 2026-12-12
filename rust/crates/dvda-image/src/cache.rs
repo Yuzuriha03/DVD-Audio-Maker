@@ -21,37 +21,15 @@ struct FileIdentity {
     tail: u64,
 }
 
-#[cfg(target_os = "android")]
-fn duplicate_source_fd(path: &Path) -> Option<std::io::Result<File>> {
-    use std::os::fd::FromRawFd;
+/// Opens an image path for reading. Callers can inject a platform-specific
+/// opener (such as duplicating an Android SAF descriptor) without requiring
+/// `unsafe` code inside `dvda-image`.
+pub type FileOpener = fn(&Path) -> std::io::Result<File>;
 
-    let fd = path
-        .to_str()?
-        .strip_prefix("/proc/self/fd/")?
-        .parse::<i32>()
-        .ok()?;
-    // SAFETY: fcntl(F_DUPFD_CLOEXEC) accepts any integer fd and fails cleanly for invalid ones.
-    let duplicated = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) };
-    Some(if duplicated < 0 {
-        Err(std::io::Error::last_os_error())
-    } else {
-        // SAFETY: fcntl returned a new, owned CLOEXEC descriptor, transferred to File once.
-        Ok(unsafe { File::from_raw_fd(duplicated) })
-    })
-}
-
-fn open_image_file(path: &Path) -> std::io::Result<(File, bool)> {
+fn decode_image_file(path: &Path, opener: FileOpener) -> std::io::Result<Raster> {
+    let file = opener(path)?;
     #[cfg(target_os = "android")]
-    if let Some(file) = duplicate_source_fd(path) {
-        return Ok((file?, true));
-    }
-    Ok((File::open(path)?, false))
-}
-
-fn decode_image_file(path: &Path) -> std::io::Result<Raster> {
-    let (file, is_shared_fd) = open_image_file(path)?;
-    #[cfg(target_os = "android")]
-    if is_shared_fd {
+    if path.starts_with("/proc/self/fd") {
         use std::os::unix::fs::FileExt;
 
         let size = usize::try_from(file.metadata()?.len()).map_err(|_| {
@@ -67,12 +45,11 @@ fn decode_image_file(path: &Path) -> std::io::Result<Raster> {
         file.read_exact_at(&mut bytes, 0)?;
         return crate::codec::decode(std::io::Cursor::new(bytes));
     }
-    let _ = is_shared_fd;
     crate::codec::decode(BufReader::new(file))
 }
 
-fn file_identity(path: &Path) -> std::io::Result<FileIdentity> {
-    let (mut file, is_shared_fd) = open_image_file(path)?;
+fn file_identity(path: &Path, opener: FileOpener) -> std::io::Result<FileIdentity> {
+    let mut file = opener(path)?;
     let metadata = file.metadata()?;
     let modified = metadata
         .modified()?
@@ -84,7 +61,7 @@ fn file_identity(path: &Path) -> std::io::Result<FileIdentity> {
     let mut tail = vec![0; head.len()];
     let tail_offset = metadata.len().saturating_sub(tail.len() as u64);
     #[cfg(target_os = "android")]
-    if is_shared_fd {
+    if path.starts_with("/proc/self/fd") {
         use std::os::unix::fs::FileExt;
 
         file.read_exact_at(&mut head, 0)?;
@@ -96,7 +73,6 @@ fn file_identity(path: &Path) -> std::io::Result<FileIdentity> {
     }
     #[cfg(not(target_os = "android"))]
     {
-        let _ = is_shared_fd;
         file.read_exact(&mut head)?;
         file.seek(SeekFrom::Start(tail_offset))?;
         file.read_exact(&mut tail)?;
@@ -210,6 +186,7 @@ impl State {
 
 pub struct ImageCache {
     state: Mutex<State>,
+    opener: FileOpener,
 }
 
 impl std::fmt::Debug for ImageCache {
@@ -225,13 +202,20 @@ impl std::fmt::Debug for ImageCache {
 
 impl Default for ImageCache {
     fn default() -> Self {
-        Self {
-            state: Mutex::new(State::default()),
-        }
+        Self::with_opener(File::open)
     }
 }
 
 impl ImageCache {
+    /// Creates an image cache that opens source paths through `opener`.
+    #[must_use]
+    pub fn with_opener(opener: FileOpener) -> Self {
+        Self {
+            state: Mutex::new(State::default()),
+            opener,
+        }
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -251,7 +235,7 @@ impl ImageCache {
     /// # Errors
     /// Propagates file identity, image decoding, allocation, and I/O failures.
     pub fn decode(&self, path: &Path) -> std::io::Result<Arc<Raster>> {
-        self.decode_with_identity(path, file_identity(path)?)
+        self.decode_with_identity(path, file_identity(path, self.opener)?)
     }
 
     fn decode_with_identity(
@@ -266,7 +250,7 @@ impl ImageCache {
         if let Some(image) = self.lookup(&key, identity) {
             return Ok(image);
         }
-        let image = Arc::new(decode_image_file(path)?);
+        let image = Arc::new(decode_image_file(path, self.opener)?);
         Ok(self.insert(key, identity, image))
     }
 
@@ -295,7 +279,7 @@ impl ImageCache {
         steps: &[(Dimensions, ResizeMode)],
         extent: Option<Dimensions>,
     ) -> std::io::Result<Arc<Raster>> {
-        let identity = file_identity(path)?;
+        let identity = file_identity(path, self.opener)?;
         let key = Key {
             path: path.to_path_buf(),
             operation: Operation::Resize {

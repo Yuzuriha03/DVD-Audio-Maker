@@ -7,7 +7,9 @@ pub fn execute(arguments: &[String], caller: &mut dyn Callbacks) -> Outcome {
     execute_with_image_cache(
         arguments,
         caller,
-        std::sync::Arc::new(dvda_image::cache::ImageCache::default()),
+        std::sync::Arc::new(dvda_image::cache::ImageCache::with_opener(
+            crate::identity::open_image_file,
+        )),
     )
 }
 

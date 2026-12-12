@@ -526,7 +526,9 @@ impl AppOptions {
             dry_run,
             keep_temporary: self.boolean("KeepTemporary"),
             keep_intermediate: self.boolean("KeepIntermediate"),
-            image_cache: Arc::new(dvda_image::cache::ImageCache::default()),
+            image_cache: Arc::new(dvda_image::cache::ImageCache::with_opener(
+                crate::identity::open_image_file,
+            )),
         })
     }
     /// # Errors

@@ -24,6 +24,16 @@ pub(crate) fn duplicate_source_fd(path: &str) -> Option<io::Result<File>> {
     })
 }
 
+/// Opens a file for image decoding, duplicating Android SAF `/proc/self/fd/*`
+/// descriptors instead of re-opening the procfs link.
+pub(crate) fn open_image_file(path: &std::path::Path) -> io::Result<File> {
+    #[cfg(target_os = "android")]
+    if let Some(file) = path.to_str().and_then(duplicate_source_fd) {
+        return file;
+    }
+    File::open(path)
+}
+
 /// Opens a file for reading while allowing only concurrent readers.
 ///
 /// # Errors

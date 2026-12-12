@@ -318,9 +318,11 @@ fn describe_fd_failure(call: &Call, stage: &str, fd: i32, code: i32) {
     let pread_rc = unsafe { libc::pread(fd, head.as_mut_ptr().cast(), head.len(), 0) };
     let head_info = match usize::try_from(pread_rc) {
         Ok(count) => {
+            use std::fmt::Write as _;
+
             let mut hex = String::with_capacity(count * 2);
             for byte in &head[..count] {
-                let _ = std::fmt::Write::write_fmt(&mut hex, format_args!("{byte:02x}"));
+                let _ = write!(hex, "{byte:02x}");
             }
             format!("pread={count} head={hex}")
         }
