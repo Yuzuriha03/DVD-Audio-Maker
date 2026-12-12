@@ -1,6 +1,6 @@
 # Update log
 
-## v1.3.3 (2026-12-11)
+## v1.3.3 (2026-12-12)
 
 ### 中文
 
@@ -9,15 +9,15 @@
 - 主窗口改用 Mica Alt 系统背景质感，修复窗口最大化时标题栏按钮悬停区域的颜色溢出，并确保主题切换后 Slint 全局配色、系统对比度模式与版本徽章对比度始终保持一致。
 - 重排桌面应用图标使光盘圆心严格处于画布正中心，保留中心通孔与前景音频徽章层次，并同步更新多分辨率 ICO 与高清 PNG 资源。
 - 消除对话框回调重入崩溃风险，支持确认对话框顺序排队、`Escape` 键关闭、原生文件选择器互斥保护及窗口句柄归属；为程序清单补充 Windows 10/11 兼容性声明与 `longPathAware` 长路径支持，多语言本地化日志导出提示，并修复更新检查 EOF 判定与打包脚本缺陷。
-- 加速启动与界面运行时响应：优化内嵌组件校验与展开逻辑，节流桌面端系统视觉状态轮询，并将日志面板改为增量追加刷新。
+- 加速启动与界面运行时响应：优化内嵌组件校验与展开逻辑，节流桌面端系统视觉状态轮询，并将日志面板改为增量追加刷新；修复 `NumberBox` 数值输入框宽度溢出，恢复日志区手动拖动 10 秒暂停自动滚底（拖回底部即时恢复），统一屏蔽详细日志与底部活动栏中的原始 JSON 载荷，并移除 2,500 行内存日志截断上限以保留整场任务完整记录。
 - 启用桌面端原生 SIMD 与汇编加速：x64 Rust 默认构建基线开启 `SSE4.1 / SSE4.2 / POPCNT` 指令集；Windows x64 与 Windows ARM64 内置 FFmpeg 9.1 静态库分别开启 NASM x86asm（移除 `--enable-small` 体积裁剪）与基于 `clang-cl` 的 AArch64 / NEON 汇编优化。
 
 **Android 版**
 
-- 应用图标改用 Google 风格扁平圆角方形构图并将光盘圆心严格置于几何正中心，同步更新自适应桌面前景/背景矢量、Android 13+ 单色主题轮廓、状态栏通知小图标、品牌图标与「关于」页实时动态重绘。
+- 应用图标改用 Google 风格圆角方形构图并将光盘圆心严格置于几何正中心，参考 Windows 端光学质感为光盘面增加 120° 立体光影、三叶光学反光、数据轨道细环与透明夹持中心环，同步更新自适应桌面前景/背景矢量、Android 13+ 单色主题轮廓、状态栏通知小图标、品牌图标与「关于」页实时动态重绘（完整兼容 Material You 动态取色）。
 - 新增专用 `dataSync` 前台服务，在长时间编码制作期间可靠维护后台运行与进度通知（含快速完成态同步与后台限制回退），关闭明文 HTTP 流量，并为终态与异常详情补充 TalkBack `liveRegion` 无障碍播报。
 - 加固 SAF 目录导出/相对路径校验、跨边界文件复制回退、私有目录初始化保护、跨线程状态同步、返回手势行为与横竖屏头部溢出适配。
-- 升级至 Flutter 3.50.3 与 Dart SDK `^3.13.0`（同步升级 `material_ui 1.13.0` 与 `shared_preferences ^2.5.6`），为 `dvda-android` 发布构建启用 `opt-level = 3` 与 Fat LTO 优化，并优化日志面板增量渲染、波形进度条重绘、控制器刷新开销与 SAF 文档 I/O。
+- 升级至 Flutter 3.50.3 与 Dart SDK `^3.13.0`（同步升级 `material_ui 1.13.0` 与 `shared_preferences ^2.5.6`），为 `dvda-android` 发布构建启用 `opt-level = 3` 与 Fat LTO 优化，优化日志面板增量渲染、波形进度条重绘、控制器刷新开销与 SAF 文档 I/O，并同步共用跨平台 JSON/噪声过滤规则且移除 300 行内存日志缓冲上限以保留完整任务日志。
 
 **底层性能、媒体、合规与构建**
 
@@ -37,15 +37,15 @@
 - Switched the main desktop window backdrop to Mica Alt, eliminated maximized caption-button hover bleed, ensured Slint color-scheme globals always follow resolved theme transitions, and improved version badge contrast.
 - Centered the optical disc in the Fluent desktop icon (`svg`, `png`, and 10-frame `ico`) while keeping the transparent spindle cutout and crisp audio waveform badge alignment.
 - Eliminated `RefCell` dialog re-entrancy crashes with queued confirmations, `Escape` dismissal, native picker mutual exclusion, and proper window ownership; added `longPathAware` and Windows 10/11 compatibility declarations to `app.manifest`, localized log export status text, fixed update-check EOF handling, and repaired `tools/win-build` packaging bugs.
-- Improved startup and runtime UI responsiveness with faster embedded resource validation/staging, throttled OS visual polling, and incremental desktop log updates.
+- Improved startup and runtime UI responsiveness with faster embedded resource validation/staging, throttled OS visual polling, and incremental desktop log updates; fixed `NumberBox` width overflow, restored the 10-second manual log-scroll hold (resuming immediately when scrolled back to the bottom), prevented raw JSON payload leaks in both detailed logs and the activity bar, and removed the 2,500-line in-memory log cap so full task sessions remain visible.
 - Enabled native SIMD and assembly acceleration: activated `SSE4.1 / SSE4.2 / POPCNT` as the Windows x64 Rust baseline, enabled Windows x64 FFmpeg 9.1 NASM assembly (dropping `--enable-small`), and enabled Windows ARM64 FFmpeg 9.1 AArch64/NEON assembly via `clang-cl`.
 
 **Android**
 
-- Redesigned the rounded-square launcher and in-app emblem with the optical disc centered cleanly at the viewport midpoint across adaptive foreground vectors, Android 13+ monochrome icons, notification glyphs, `app_icon.png`, and `ExpressiveAppLogo`.
+- Redesigned the rounded-square launcher and in-app emblem with the optical disc centered cleanly at the viewport midpoint and enhanced with Windows-matched 120° ambient lighting, 3-lobe specular reflections, a subtle data track ring, and a translucent clamping hub across adaptive foreground vectors, Android 13+ monochrome icons, notification glyphs, `app_icon.png`, and `ExpressiveAppLogo` (with full Material You dynamic color compatibility).
 - Added a dedicated `dataSync` foreground service (`BuildForegroundService`) for reliable long-running build notifications and completion handoff, disabled cleartext network traffic (`usesCleartextTraffic="false"`), and added TalkBack `liveRegion` announcements for terminal build details.
 - Hardened SAF relative-path validation, private-directory initialization, atomic task state synchronization, back navigation handling, and responsive page headers.
-- Upgraded to Flutter 3.50.3 and Dart SDK `^3.13.0` (`material_ui 1.13.0`, `shared_preferences ^2.5.6`), enabled `opt-level = 3` and Fat LTO for `dvda-android` release builds, and optimized incremental log rendering, wavy progress indicator repaints, controller refresh overhead, and SAF document I/O.
+- Upgraded to Flutter 3.50.3 and Dart SDK `^3.13.0` (`material_ui 1.13.0`, `shared_preferences ^2.5.6`), enabled `opt-level = 3` and Fat LTO for `dvda-android` release builds, optimized incremental log rendering, wavy progress indicator repaints, controller refresh overhead, and SAF document I/O, and aligned with shared JSON/noise log filtering while removing the 300-line in-memory log ring cap.
 
 **Performance, Core, Media, Compliance & CI**
 
@@ -65,15 +65,15 @@
 - メインウィンドウの背景に Mica Alt を適用し、最大化時のキャプションボタン周辺の色滲みを解消しました。テーマ切り替え時に Slint の配色グローバルとバージョンバッジのコントラストが常に同期するよう改善しました。
 - デスクトップアプリアイコンの光ディスク中心をキャンバス中央に配置し直し、センターホールとオーディオ波形バッジの視認性を維持したまま SVG / PNG / 10 サイズ対応 ICO を再生成しました。
 - ダイアログの `RefCell` 再入クラッシュを解消し、確認ダイアログの順次キュー処理、`Escape` キーでの閉じる動作、ネイティブファイル選択の排他制御および親ウィンドウ紐付けを実装しました。あわせてマニフェストへの長パス（`longPathAware`）と Windows 10/11 互換性宣言の追加、ログ出力メッセージの多言語化、更新確認の EOF 判定順序およびビルドスクリプトの不具合を修正しました。
-- 起動とランタイムの応答性を高速化し、内蔵コンポーネントの検証・展開処理の最適化、OS 視覚設定ポーリングの間引き制御、およびデスクトップログの差分追記更新を実装しました。
+- 起動とランタイムの応答性を高速化し、内蔵コンポーネントの検証・展開処理の最適化、OS 視覚設定ポーリングの間引き制御、およびデスクトップログの差分追記更新を実装しました。あわせて `NumberBox` の幅オーバーフロー修正、手動スクロール時の 10 秒間自動追従停止（最下部への復帰で即時再開）、詳細ログとアクティビティバーでの生 JSON 露出防止、および 2,500 行のメモリ内ログ上限撤廃によりタスク全体のログを欠損なく保持できるようにしました。
 - ネイティブ SIMD とアセンブリ最適化を有効化しました。Windows x64 の Rust ビルド基準に `SSE4.1 / SSE4.2 / POPCNT` を有効化し、内蔵 FFmpeg 9.1 静的ライブラリでは Windows x64 向け NASM アセンブリ（`--enable-small` を撤廃）および Windows ARM64 向け `clang-cl` AArch64 / NEON アセンブリを有効化しています。
 
 **Android 版**
 
-- 角丸スクエアアイコン全体の光学ディスク中心をキャンバス中央に揃えて再設計し、108dp アダプティブアイコン、`monochrome` シルエット、通知アイコン、`app_icon.png`、およびアプリ内 `ExpressiveAppLogo` を同期更新しました。
+- 角丸スクエアアイコン全体の光学ディスク中心をキャンバス中央に揃えて再設計し、Windows 版と調和する 120° 立体ライティング、3 葉の光学反射、データトラック細環、半透明クランプハブを加えて、108dp アダプティブアイコン、`monochrome` シルエット、通知アイコン、`app_icon.png`、およびアプリ内 `ExpressiveAppLogo` を同期更新しました（Material You ダイナミックカラー完全対応）。
 - 長時間ビルドを安定動作させる `dataSync` フォアグラウンドサービス（`BuildForegroundService`）を導入して高速完了時の通知競合を解消し、平文 HTTP 通信（`usesCleartextTraffic="false"`）を無効化するとともに、終了状態詳細の TalkBack `liveRegion` 読み上げを追加しました。
 - SAF パス検証、プライベートディレクトリの初期化保護、スレッド間状態同期、戻るナビゲーションおよび画面ヘッダーのレイアウト適応を強化しました。
-- Flutter 3.50.3 および Dart SDK `^3.13.0`（`material_ui 1.13.0`・`shared_preferences ^2.5.6`）へ更新し、`dvda-android` リリースビルドで `opt-level = 3` と Fat LTO を有効化するとともに、ログパネルの増分描画、波形プログレスバーの再描画、コントローラー更新処理、および SAF ドキュメント I/O を最適化しました。
+- Flutter 3.50.3 および Dart SDK `^3.13.0`（`material_ui 1.13.0`・`shared_preferences ^2.5.6`）へ更新し、`dvda-android` リリースビルドで `opt-level = 3` と Fat LTO を有効化するとともに、ログパネルの増分描画、波形プログレスバーの再描画、コントローラー更新処理、および SAF ドキュメント I/O を最適化しました。さらに共通の JSON／ノイズフィルタリングへ統一し、300 行のメモリ内ログ上限を撤廃しています。
 
 **パフォーマンス・コア基盤・ライセンス・CI**
 
