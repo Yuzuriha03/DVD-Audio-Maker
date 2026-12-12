@@ -23,18 +23,27 @@ The workspace keeps `clippy::pedantic = "warn"` in `rust/Cargo.toml`; strict acc
 
 ### Review only the module being changed
 
+> **Cloud-first Cargo execution**: All `cargo` build, `clippy`, and `test`
+> checks run on **GitHub Actions (`CI Build & Check`)** by default. Do not run
+> local `cargo` builds or tests unless explicitly requested (lightweight
+> `rustfmt --check` is fine locally); the local commands below are fallback
+> references for explicit offline reproduction or audits.
+
 When changing a module, review only the affected functions and nearby exemptions rather than starting another repository-wide cleanup:
 
-1. Run strict Clippy for the affected crate.
+1. Run strict Clippy for the affected platform via GitHub Actions (run locally only when explicitly requested for offline debugging).
 2. Prefer real equivalent fixes for private candidates without ABI/protocol constraints and with test coverage: borrow private helpers, move local declarations, and use checked conversions with proven bounds.
 3. Preserve public Rust APIs, C/Win32 ABI, JSON and operational protocols, valid input/output behavior, cancellation and error priority, rollback, and commit order.
 4. Change protocol low-bit extraction, wrapping, unaligned reads, public owned arguments, or numerical algorithms only when safety is proven. Otherwise keep a minimal exception.
 5. Review malformed-input behavior, protocol scope, and resource-policy changes as separate behavioral fixes, never as lint cleanup.
 6. Run the relevant behavioral tests and review the expanded diagnostics. The number of local attributes may increase as scopes shrink; a smaller count is not the sole objective.
 
-### Reproducible commands
+### Reproducible commands (GitHub Actions by default; local offline fallback)
 
-From the repository root, after initializing the existing MSVC environment:
+By default, push changes and let **GitHub Actions (`CI Build & Check`)** run
+formatting, strict Clippy, and tests. Only when explicitly performing offline
+reproduction, run the following from the repository root after initializing the
+existing MSVC environment:
 
 ```powershell
 cargo  fmt --manifest-path rust/Cargo.toml --all -- --check

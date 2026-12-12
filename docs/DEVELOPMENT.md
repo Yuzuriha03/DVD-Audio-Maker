@@ -4,7 +4,9 @@
 
 ## 源码入口
 
-在仓库根目录运行：
+> **默认云端执行约定**：所有 `cargo` 编译、`check`、`clippy`、`test` 与打包均默认交由 **GitHub Actions**（`CI Build & Check` / `Release`）执行。日常开发与自动化助手**不在本机运行 `cargo` 编译或测试**（除非明确要求本地离线调试）；本地仅做源码编辑、可选轻量 `rustfmt --check` 以及推送后由 CI 完成校验与产物构建。
+
+以下命令仅作显式本地离线调试时在仓库根目录使用：
 
 ```bat
 gui-debug.cmd
@@ -66,9 +68,9 @@ Windows GUI 使用 Slint 1.19、WGPU/D3D 和系统原生文件对话框，不再
 
 手动运行 `Build Prebuilt Native Deps` 可重新构建 Windows x64、Windows ARM64 和 Android ARM64 的裁剪版静态 FFmpeg + soxr 归档并上传到隐藏的 `prebuilt-deps` 草稿 Release。菜单素材和字体也存放在该草稿中。刷新任何 `prebuilt-deps` 资产时，同步更新 `ci-build.yml` 和 `release.yml` 中对应的固定 `*_SHA256` 常量。 [build-deps.yml](../.github/workflows/build-deps.yml)
 
-#### 日常 CI 检查
+#### 日常 CI 检查（默认所有 `cargo` 执行入口）
 
-`CI Build & Check` 在推送 `main` 和提 PR 时按变更路径运行受影响的平台。Windows 专属代码（如 `dvda-desktop`、`dvda-cli`、`dvda-toolchain`、`tools/win-build`）触发 Windows x64 和 ARM64 并行检查，Android 专属代码（如 `apps/android`、`dvda-android`、`tools/android`）触发 Android ARM64 检查，共享 crate（如 `dvda-core`）触发三平台检查。自动触发跳过纯文档改动。手动触发支持选择 `all`、`windows`、`win-x64`、`win-arm64` 或 `android`。工作流使用 `Swatinem/rust-cache` 缓存依赖。
+所有 `cargo` 编译、`clippy`、`test` 和发布校验均默认在 GitHub Actions 中执行，不在本机触发。`CI Build & Check` 在推送 `main` 和提 PR 时按变更路径运行受影响的平台。Windows 专属代码（如 `dvda-desktop`、`dvda-cli`、`dvda-toolchain`、`tools/win-build`）触发 Windows x64 和 ARM64 并行检查，Android 专属代码（如 `apps/android`、`dvda-android`、`tools/android`）触发 Android ARM64 检查，共享 crate（如 `dvda-core`）触发三平台检查。自动触发跳过纯文档改动。手动触发支持选择 `all`、`windows`、`win-x64`、`win-arm64` 或 `android`（可附加 `build_release=true` 生成实机验收单文件 EXE）。工作流使用 `Swatinem/rust-cache` 缓存依赖。
 
 ### 本地离线打包（备用）
 
@@ -102,7 +104,9 @@ Windows 发布资产为 `DVD-Audio-Maker-<版本>-win-x64.exe` 与 `-win-arm64.e
 
 ## 验收
 
-以下 `cargo` 构建/测试命令需要已初始化的 MSVC 环境：请先 `call tools\win-build\rust-dev-env.cmd`，或改用 `tools\win-build\cargo-msvc.ps1`（会同时设置默认 `DVDA_FFMPEG_PREFIX`）；直接在新 shell 中运行会因缺少 `link.exe` 或 FFmpeg 前缀失败。
+日常 `fmt`、`clippy`、单元测试和单 EXE 构建验收默认由 **GitHub Actions（`CI Build & Check`）** 承担，不在本机执行 `cargo` 编译或测试。仅在显式需要本地离线复现或运行手动基准时使用以下本机命令：
+
+以下本机 `cargo` 构建/测试命令需要已初始化的 MSVC 环境：请先 `call tools\win-build\rust-dev-env.cmd`，或改用 `tools\win-build\cargo-msvc.ps1`（会同时设置默认 `DVDA_FFMPEG_PREFIX`）；直接在新 shell 中运行会因缺少 `link.exe` 或 FFmpeg 前缀失败。
 
 `build/msvc-native` 中的清单记录第三方库的构建来源和哈希，应与库文件一起保留。当前静态 Rust author 需要重建 FFmpeg，不再要求 ImageMagick 或菜单 vendor。`build-rust-author.py` 使用 `--ffmpeg-runtime`、`--menu-assets` 和 `--font`；`--magick-work` / `--image-dependencies` 已退役并显式报错。清单只收录实际字体和菜单素材，不再生成或装配 ImageMagick XML 配置。静态打包验证不再要求旧图像目录。完整发布及视觉差分验收仍在进行。
 

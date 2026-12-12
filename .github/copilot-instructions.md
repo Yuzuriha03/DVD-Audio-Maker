@@ -7,3 +7,9 @@
 - With identical PCM, encoding parameters, and explicit metadata, retain byte-for-byte and raw SHA256 comparison. On 2026-10-14 the user additionally authorized excluding machine/time auxiliary identification metadata when comparing default outputs: use the documented `mlp-coded-v1-no-auxiliary-stamp` SHA256 scheme, which excludes the first directory stamp bit and its dependent parity bit only after validating original header parity. Report this as coded-stream equality, not raw-file equality; the entire auxiliary identification stream is excluded. Decoded PCM equality is not an acceptance substitute.
 - Do not patch encoded output or call the C encoder in the Rust production implementation to manufacture parity. Read-only, in-memory normalization is permitted only for the comparison scheme above. C reference adapters and explicit original metadata replay are permitted only for testing; production generates its own identity/time metadata by default.
 - Report remaining differences honestly. Do not declare migration complete or release the Rust encoder until the strict acceptance above passes. Do not commit, push, replace tags, or publish without renewed user authorization.
+
+# Build, Clippy, and Test Execution Policy
+
+- All `cargo` build, check, `clippy`, test, and packaging commands run on **GitHub Actions** (`CI Build & Check` / `Release`) by default.
+- Do **not** run local `cargo build`, `cargo check`, `cargo clippy`, `cargo test`, `tools/win-build/cargo-msvc.ps1`, or `tools/win-build/test-rust-workflow.ps1` unless the user explicitly asks for a local run.
+- Locally, restrict work to editing source files, inspecting Git history/state, and optional lightweight `rustfmt --check`; commit and push (with user authorization) to let GitHub Actions run full compilation, Clippy, unit tests, and artifact builds.

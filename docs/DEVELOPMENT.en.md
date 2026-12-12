@@ -9,7 +9,15 @@ std thread pools provide parallelism; rayon is not used.
 
 ## Source entry points
 
-From the repository root:
+> **Cloud-first Cargo policy**: All `cargo` build, `check`, `clippy`, `test`, and
+> packaging tasks run on **GitHub Actions** (`CI Build & Check` / `Release`) by
+> default. Routine development and automated assistants **must not run local
+> `cargo` builds or tests** unless explicitly requested for offline debugging;
+> keep local steps to editing, optional lightweight `rustfmt --check`, and
+> pushing to let CI validate and produce artifacts.
+
+Use the following commands from the repository root only when explicitly
+performing local offline debugging:
 
 ```bat
 gui-debug.cmd
@@ -138,15 +146,18 @@ pinned `*_SHA256` constants in both `ci-build.yml` and `release.yml`.
   `DVD-Audio-Maker-vX.Y.Z-win-x64.exe`, `DVD-Audio-Maker-vX.Y.Z-win-arm64.exe`,
   and `DVD-Audio-Maker-vX.Y.Z-android-arm64.apk`.
 
-#### Routine CI checks
+#### Routine CI checks (Default Execution Path for All `cargo` Commands)
 
-`CI Build & Check` runs the affected platforms on pushes to `main` and pull
-requests. Windows-only changes (`dvda-desktop`, `dvda-cli`, `dvda-toolchain`,
-`tools/win-build`) run Windows x64 and ARM64 in parallel. Android-only changes
-(`apps/android`, `dvda-android`, `tools/android`) run Android ARM64. Shared crate
-changes (`dvda-core`, `dvda-mlp`, `dvda-author`, etc.) run all three. Automatic
-runs skip docs-only changes. Manual dispatch offers `all`, `windows`, `win-x64`,
-`win-arm64`, or `android`. The workflow caches dependencies with `Swatinem/rust-cache`.
+All `cargo` builds, `clippy`, `test`, and release checks run on GitHub Actions
+by default rather than locally. `CI Build & Check` runs the affected platforms
+on pushes to `main` and pull requests. Windows-only changes (`dvda-desktop`,
+`dvda-cli`, `dvda-toolchain`, `tools/win-build`) run Windows x64 and ARM64 in
+parallel. Android-only changes (`apps/android`, `dvda-android`, `tools/android`)
+run Android ARM64. Shared crate changes (`dvda-core`, `dvda-mlp`, `dvda-author`,
+etc.) run all three. Automatic runs skip docs-only changes. Manual dispatch
+offers `all`, `windows`, `win-x64`, `win-arm64`, or `android` (with optional
+`build_release=true` to produce single-EXE verification artifacts). The workflow
+caches dependencies with `Swatinem/rust-cache`.
 
 ### Local Offline Packaging (Fallback)
 
@@ -209,8 +220,13 @@ directory. Full release and visual differential acceptance remain in progress.
 
 ## Acceptance
 
-The `cargo` build/test commands below require an initialized MSVC environment:
-run `call tools\win-build\rust-dev-env.cmd` first, or use
+Routine `fmt`, `clippy`, unit tests, and single-EXE build verification run on
+**GitHub Actions (`CI Build & Check`)** by default rather than locally. Use the
+local commands below only when explicitly requested for offline reproduction or
+manual benchmarks.
+
+The local `cargo` build/test commands below require an initialized MSVC
+environment: run `call tools\win-build\rust-dev-env.cmd` first, or use
 `tools\win-build\cargo-msvc.ps1` (which also sets the default
 `DVDA_FFMPEG_PREFIX`). Running them in a fresh shell fails because `link.exe` or
 the FFmpeg prefix is missing.
