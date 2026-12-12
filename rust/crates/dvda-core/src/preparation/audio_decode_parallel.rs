@@ -10,6 +10,30 @@ use std::{
     time::{Duration, Instant},
 };
 
+const ANDROID_SAF_METADATA_WORKERS: usize = 2;
+const ANDROID_SAF_DECODE_WORKERS: usize = 4;
+
+fn worker_limit_for_platform(jobs: &[audio::Job], phase: &str, android: bool) -> usize {
+    let base = crate::options::worker_count(jobs.len());
+    if android
+        && jobs
+            .iter()
+            .any(|job| job.input.starts_with("/proc/self/fd/"))
+    {
+        let cap = if phase == "source_metadata" {
+            ANDROID_SAF_METADATA_WORKERS
+        } else {
+            ANDROID_SAF_DECODE_WORKERS
+        };
+        return base.min(cap);
+    }
+    base
+}
+
+fn worker_limit(jobs: &[audio::Job], phase: &str) -> usize {
+    worker_limit_for_platform(jobs, phase, cfg!(target_os = "android"))
+}
+
 /// Inspect files with private per-worker callbacks. The caller's callbacks are
 /// polled and invoked only on the caller thread, including during long decodes.
 pub(crate) fn inspect_jobs<R: Send>(
@@ -24,7 +48,7 @@ pub(crate) fn inspect_jobs<R: Send>(
     crate::metrics::measure(
         phase,
         vec![],
-        crate::options::worker_count(jobs.len()),
+        worker_limit(jobs, phase),
         callbacks,
         |work, callbacks| {
             inspect_jobs_measured(
@@ -114,7 +138,7 @@ fn inspect_jobs_measured<R: Send>(
     }
     let stop = AtomicBool::new(false);
     let next = AtomicUsize::new(0);
-    let workers = crate::options::worker_count(jobs.len());
+    let workers = worker_limit(jobs, phase);
     std::thread::scope(|scope| {
         let (send, receive) = mpsc::sync_channel(workers * 2);
         for _ in 0..workers {
@@ -450,6 +474,37 @@ mod tests {
         assert_eq!(
             events.0,
             ["out_time_us=1", "out_time_us=2", "out_time_us=3"]
+        );
+    }
+
+    #[test]
+    fn android_saf_descriptor_jobs_bound_worker_concurrency() {
+        let regular = fixture_jobs();
+        let saf: Vec<_> = (0..8)
+            .map(|index| audio::Job {
+                library: std::path::PathBuf::default(),
+                input: format!("/proc/self/fd/{}", 200 + index),
+                operation: audio::Operation::Metadata,
+                resample_to: None,
+                decode_output: None,
+            })
+            .collect();
+        let expected_base = crate::options::worker_count(8);
+        assert_eq!(
+            worker_limit_for_platform(&regular, "source_metadata", true),
+            expected_base
+        );
+        assert_eq!(
+            worker_limit_for_platform(&saf, "source_metadata", false),
+            expected_base
+        );
+        assert_eq!(
+            worker_limit_for_platform(&saf, "source_metadata", true),
+            expected_base.min(ANDROID_SAF_METADATA_WORKERS)
+        );
+        assert_eq!(
+            worker_limit_for_platform(&saf, "source_decode", true),
+            expected_base.min(ANDROID_SAF_DECODE_WORKERS)
         );
     }
 

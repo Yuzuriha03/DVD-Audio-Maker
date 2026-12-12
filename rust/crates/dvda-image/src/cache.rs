@@ -21,22 +21,86 @@ struct FileIdentity {
     tail: u64,
 }
 
+#[cfg(target_os = "android")]
+fn duplicate_source_fd(path: &Path) -> Option<std::io::Result<File>> {
+    use std::os::fd::FromRawFd;
+
+    let fd = path
+        .to_str()?
+        .strip_prefix("/proc/self/fd/")?
+        .parse::<i32>()
+        .ok()?;
+    // SAFETY: fcntl(F_DUPFD_CLOEXEC) accepts any integer fd and fails cleanly for invalid ones.
+    let duplicated = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) };
+    Some(if duplicated < 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        // SAFETY: fcntl returned a new, owned CLOEXEC descriptor, transferred to File once.
+        Ok(unsafe { File::from_raw_fd(duplicated) })
+    })
+}
+
+fn open_image_file(path: &Path) -> std::io::Result<(File, bool)> {
+    #[cfg(target_os = "android")]
+    if let Some(file) = duplicate_source_fd(path) {
+        return Ok((file?, true));
+    }
+    Ok((File::open(path)?, false))
+}
+
+fn decode_image_file(path: &Path) -> std::io::Result<Raster> {
+    let (file, is_shared_fd) = open_image_file(path)?;
+    #[cfg(target_os = "android")]
+    if is_shared_fd {
+        use std::os::unix::fs::FileExt;
+
+        let size = usize::try_from(file.metadata()?.len()).map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "Image file size overflow")
+        })?;
+        if size > MAX_WORKING_BYTES {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "Image file exceeds working memory limit",
+            ));
+        }
+        let mut bytes = vec![0; size];
+        file.read_exact_at(&mut bytes, 0)?;
+        return crate::codec::decode(std::io::Cursor::new(bytes));
+    }
+    let _ = is_shared_fd;
+    crate::codec::decode(BufReader::new(file))
+}
+
 fn file_identity(path: &Path) -> std::io::Result<FileIdentity> {
-    let metadata = std::fs::metadata(path)?;
+    let (mut file, is_shared_fd) = open_image_file(path)?;
+    let metadata = file.metadata()?;
     let modified = metadata
         .modified()?
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    let mut file = File::open(path)?;
     let head_bytes = usize::try_from(metadata.len()).unwrap_or(usize::MAX);
     let mut head = vec![0; 4096usize.min(head_bytes)];
-    file.read_exact(&mut head)?;
     let mut tail = vec![0; head.len()];
-    file.seek(SeekFrom::Start(
-        metadata.len().saturating_sub(tail.len() as u64),
-    ))?;
-    file.read_exact(&mut tail)?;
+    let tail_offset = metadata.len().saturating_sub(tail.len() as u64);
+    #[cfg(target_os = "android")]
+    if is_shared_fd {
+        use std::os::unix::fs::FileExt;
+
+        file.read_exact_at(&mut head, 0)?;
+        file.read_exact_at(&mut tail, tail_offset)?;
+    } else {
+        file.read_exact(&mut head)?;
+        file.seek(SeekFrom::Start(tail_offset))?;
+        file.read_exact(&mut tail)?;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = is_shared_fd;
+        file.read_exact(&mut head)?;
+        file.seek(SeekFrom::Start(tail_offset))?;
+        file.read_exact(&mut tail)?;
+    }
     let hash = |bytes: &[u8]| {
         let mut hash = DefaultHasher::new();
         bytes.hash(&mut hash);
@@ -202,7 +266,7 @@ impl ImageCache {
         if let Some(image) = self.lookup(&key, identity) {
             return Ok(image);
         }
-        let image = Arc::new(crate::codec::decode(BufReader::new(File::open(path)?))?);
+        let image = Arc::new(decode_image_file(path)?);
         Ok(self.insert(key, identity, image))
     }
 

@@ -64,6 +64,18 @@ impl Work {
 }
 
 pub(crate) fn file_bytes(path: impl AsRef<Path>) -> Option<u64> {
+    #[cfg(target_os = "android")]
+    if let Some(file) = path
+        .as_ref()
+        .to_str()
+        .and_then(crate::identity::duplicate_source_fd)
+    {
+        return file
+            .ok()
+            .and_then(|file| file.metadata().ok())
+            .filter(std::fs::Metadata::is_file)
+            .map(|m| m.len());
+    }
     fs::metadata(path)
         .ok()
         .filter(std::fs::Metadata::is_file)

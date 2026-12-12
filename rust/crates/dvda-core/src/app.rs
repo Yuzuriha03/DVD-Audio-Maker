@@ -178,6 +178,40 @@ impl AppOptions {
                 .as_object()
                 .cloned()
                 .ok_or("Invalid task profile")?;
+            let saved_source = original.text("SourceDirectoryDisplay");
+            let current_source = self.text("SourceDirectoryDisplay");
+            if !saved_source.is_empty()
+                && !current_source.is_empty()
+                && saved_source != current_source
+            {
+                return Err(format!(
+                    "Saved unfinished task belongs to a different source folder ({saved_source}); restart or discard progress to build {current_source}."
+                ));
+            }
+            // Refresh session-scoped SAF file descriptor mappings from the
+            // active invocation so continuing the same folder never reuses
+            // descriptors closed when the earlier run exited.
+            if let Some(current_docs) = self.values.get("SourceDocuments")
+                && current_docs.as_str().is_some_and(|docs| !docs.is_empty())
+            {
+                original
+                    .values
+                    .insert("SourceDocuments".into(), current_docs.clone());
+                if let Some(current_dir) = self.values.get("SourceDirectory")
+                    && current_dir.as_str().is_some_and(|dir| !dir.is_empty())
+                {
+                    original
+                        .values
+                        .insert("SourceDirectory".into(), current_dir.clone());
+                }
+            }
+            if let Some(current_docs) = self.stored_profile_values.get("DVDA_SOURCE_DOCUMENTS")
+                && current_docs.as_str().is_some_and(|docs| !docs.is_empty())
+            {
+                original
+                    .stored_profile_values
+                    .insert("DVDA_SOURCE_DOCUMENTS".into(), current_docs.clone());
+            }
             original
         } else {
             self.save_task_parameters(&saved)?;
@@ -1162,5 +1196,68 @@ mod tests {
         options.values.insert("MlpBits".into(), json!(-1));
         assert_eq!(options.integer32("MlpBits"), -1);
         assert_eq!(options.optional_integer32("Missing"), None);
+    }
+
+    #[test]
+    fn recover_task_refreshes_saf_documents_and_rejects_mismatched_source_folder() {
+        let token = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let build = env::temp_dir().join(format!("dvda-recover-saf-{token}"));
+        std::fs::create_dir_all(&build).unwrap();
+
+        let make_options = |display: &str, docs: &str| {
+            let mut values = Map::new();
+            values.insert("BuildDirectory".into(), json!(build));
+            values.insert("SourceDirectory".into(), json!(display));
+            values.insert("SourceDirectoryDisplay".into(), json!(display));
+            values.insert("SourceDocuments".into(), json!(docs));
+            let mut profile = Map::new();
+            profile.insert("DVDA_SRC_DISPLAY_DIR".into(), json!(display));
+            profile.insert("DVDA_SOURCE_DOCUMENTS".into(), json!(docs));
+            AppOptions {
+                language: "en".into(),
+                values,
+                stored_profile_values: profile,
+                config_path: None,
+                executable_directory: PathBuf::new(),
+                workspace: None,
+            }
+        };
+
+        let first = make_options(
+            "/storage/emulated/0/Music/AlbumA",
+            r#"{"/storage/emulated/0/Music/AlbumA/01.flac":"/proc/self/fd/101"}"#,
+        );
+        let task = first.task_options().unwrap();
+        drop(task);
+
+        let same_folder_live = make_options(
+            "/storage/emulated/0/Music/AlbumA",
+            r#"{"/storage/emulated/0/Music/AlbumA/01.flac":"/proc/self/fd/205"}"#,
+        );
+        let resumed = same_folder_live.recover_task(false).unwrap();
+        assert_eq!(
+            resumed.text("SourceDocuments"),
+            r#"{"/storage/emulated/0/Music/AlbumA/01.flac":"/proc/self/fd/205"}"#
+        );
+        assert_eq!(
+            resumed.stored_profile_values["DVDA_SOURCE_DOCUMENTS"],
+            json!(r#"{"/storage/emulated/0/Music/AlbumA/01.flac":"/proc/self/fd/205"}"#)
+        );
+        drop(resumed);
+
+        let other_folder = make_options(
+            "/storage/emulated/0/Music/AlbumB",
+            r#"{"/storage/emulated/0/Music/AlbumB/01.flac":"/proc/self/fd/309"}"#,
+        );
+        let error = other_folder
+            .recover_task(false)
+            .expect_err("continuing a different source folder must fail");
+        assert!(error.contains("AlbumA"), "{error}");
+        assert!(error.contains("AlbumB"), "{error}");
+
+        let _ = std::fs::remove_dir_all(&build);
     }
 }

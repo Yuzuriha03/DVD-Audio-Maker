@@ -11,6 +11,14 @@ pub struct Interrupt {
     pub callback: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
     pub opaque: *mut c_void,
 }
+#[cfg(all(target_arch = "aarch64", not(windows)))]
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VaList {
+    _opaque: [u64; 4],
+}
+#[cfg(not(all(target_arch = "aarch64", not(windows))))]
+pub type VaList = *mut c_char;
 include!(concat!(env!("OUT_DIR"), "/ffmpeg-layout.rs"));
 include!(concat!(env!("OUT_DIR"), "/ffmpeg-linkage.rs"));
 pub const EOF: i32 = -541_478_725;
@@ -114,13 +122,13 @@ unsafe extern "C" {
     pub fn av_strerror(err: i32, buf: *mut c_char, size: usize) -> i32;
     pub fn av_rescale(a: i64, b: i64, c: i64) -> i64;
     pub fn av_log_set_callback(
-        callback: Option<unsafe extern "C" fn(*mut c_void, i32, *const c_char, *mut c_char)>,
+        callback: Option<unsafe extern "C" fn(*mut c_void, i32, *const c_char, VaList)>,
     );
     pub(crate) fn av_log_default_callback(
         context: *mut c_void,
         level: i32,
         format: *const c_char,
-        arguments: *mut c_char,
+        arguments: VaList,
     );
     pub fn av_log_set_level(level: i32);
     pub fn av_log_get_level() -> i32;
@@ -128,7 +136,7 @@ unsafe extern "C" {
         context: *mut c_void,
         level: i32,
         format: *const c_char,
-        arguments: *mut c_char,
+        arguments: VaList,
         output: *mut c_char,
         capacity: i32,
         print_prefix: *mut i32,

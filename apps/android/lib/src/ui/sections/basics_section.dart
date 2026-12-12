@@ -138,18 +138,7 @@ class _BasicsSectionState extends State<BasicsSection> {
 
   void _pickSource(BuildContext context) {
     final settings = controller.settings;
-    _pickDirectory(
-      context,
-      settings.source,
-      (selection) => controller.update(() {
-        settings.source = selection.displayPath;
-        settings.sourceTreeUri = selection.treeUri;
-        // The mirror is built when a task starts, so the picker never blocks
-        // on copying a large folder.
-        settings.sourceStagingPath = '';
-        settings.sourceMirrorDirty = true;
-      }),
-    );
+    _pickDirectory(context, settings.source, controller.selectSourceDirectory);
   }
 
   void _pickFinal(BuildContext context) {

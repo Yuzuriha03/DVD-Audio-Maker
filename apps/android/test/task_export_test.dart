@@ -967,4 +967,39 @@ void main() {
       expect(platform.savedText, raw);
     },
   );
+
+  test(
+    'selecting a different source folder clears the stale resume shortcut',
+    () async {
+      final platform = _FakePlatform();
+      final bridge = _Bridge();
+      final controller = await _controller(platform, bridge);
+      addTearDown(controller.dispose);
+      controller.settings.source = '/sdcard/Music/AlbumA';
+      controller.settings.sourceTreeUri = 'content://tree/albumA';
+      controller.setUnfinishedProgress(true);
+
+      controller.selectSourceDirectory(
+        const DirectorySelection(
+          displayPath: '/sdcard/Music/AlbumA',
+          treeUri: 'content://tree/albumA',
+          nativePath: '',
+        ),
+      );
+      expect(controller.hasUnfinishedProgress, isTrue);
+
+      controller.selectSourceDirectory(
+        const DirectorySelection(
+          displayPath: '/sdcard/Music/AlbumB',
+          treeUri: 'content://tree/albumB',
+          nativePath: '',
+        ),
+      );
+      expect(controller.hasUnfinishedProgress, isFalse);
+      expect(controller.settings.source, '/sdcard/Music/AlbumB');
+      expect(controller.settings.sourceTreeUri, 'content://tree/albumB');
+      expect(controller.settings.sourceStagingPath, isEmpty);
+      expect(controller.settings.sourceMirrorDirty, isTrue);
+    },
+  );
 }

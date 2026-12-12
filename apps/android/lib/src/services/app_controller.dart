@@ -515,6 +515,29 @@ class AppController extends ChangeNotifier {
     _notify();
   }
 
+  /// Updates the selected source folder and clears a stale "Resume" FAB state
+  /// when switching to a different folder so the primary button does not force
+  /// resuming an unfinished build from the earlier folder.
+  void selectSourceDirectory(DirectorySelection selection) {
+    if (isRunning) {
+      return;
+    }
+    final changed =
+        settings.source != selection.displayPath ||
+        settings.sourceTreeUri != selection.treeUri;
+    settings.source = selection.displayPath;
+    settings.sourceTreeUri = selection.treeUri;
+    // The mirror is built when a task starts, so the picker never blocks
+    // on copying a large folder.
+    settings.sourceStagingPath = '';
+    settings.sourceMirrorDirty = true;
+    if (changed && _hasUnfinishedProgress) {
+      _hasUnfinishedProgress = false;
+    }
+    _schedulePersist();
+    _notify();
+  }
+
   void setLanguage(String code) {
     if (isRunning ||
         !settings.languages.contains(code) ||

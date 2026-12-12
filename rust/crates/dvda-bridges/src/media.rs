@@ -4,7 +4,7 @@ use crate::{
         AV_CODEC_ID_PCM_F32LE, AV_CODEC_ID_PCM_F64LE, AV_CODEC_ID_PCM_S8, AV_CODEC_ID_PCM_S16LE,
         AV_CODEC_ID_PCM_S24LE, AV_CODEC_ID_PCM_S32LE, AV_CODEC_ID_PCM_U8,
         AV_DISPOSITION_ATTACHED_PIC, EINVAL, EIO, ENOMEM, EOF, EXIT, Format, INVALID, Interrupt,
-        Rational, av_channel_layout_default, av_channel_layout_from_mask, av_dict_free,
+        Rational, VaList, av_channel_layout_default, av_channel_layout_from_mask, av_dict_free,
         av_dict_iterate, av_dict_set, av_find_input_format, av_get_bits_per_sample,
         av_get_media_type_string, av_log_default_callback, av_log_format_line2,
         av_log_set_callback, av_packet_alloc, av_packet_free, av_packet_unref, av_read_frame,
@@ -53,7 +53,7 @@ unsafe extern "C" fn logger(
     context: *mut c_void,
     level: i32,
     format: *const c_char,
-    arguments: *mut c_char,
+    arguments: VaList,
 ) {
     let call = match ACTIVE.try_with(Cell::get).ok().flatten() {
         Some(LogTarget::Media(call)) if level <= AV_LOG_ERROR => call,
@@ -292,6 +292,51 @@ fn input_url(path: &str) -> String {
     path.to_owned()
 }
 
+#[cfg(target_os = "android")]
+fn describe_fd_failure(call: &Call, stage: &str, fd: i32, code: i32) {
+    let mut stat = std::mem::MaybeUninit::<libc::stat>::zeroed();
+    let stat_rc = unsafe { libc::fstat(fd, stat.as_mut_ptr()) };
+    let stat_info = if stat_rc == 0 {
+        let stat = unsafe { stat.assume_init() };
+        format!("size={} mode={:#o}", stat.st_size, stat.st_mode)
+    } else {
+        format!(
+            "fstat_err={}",
+            std::io::Error::last_os_error().raw_os_error().unwrap_or(-1)
+        )
+    };
+    let pos = unsafe { libc::lseek(fd, 0, libc::SEEK_CUR) };
+    let pos_info = if pos >= 0 {
+        pos.to_string()
+    } else {
+        format!(
+            "err({})",
+            std::io::Error::last_os_error().raw_os_error().unwrap_or(-1)
+        )
+    };
+    let mut head = [0u8; 16];
+    let pread_rc = unsafe { libc::pread(fd, head.as_mut_ptr().cast(), head.len(), 0) };
+    let head_info = match usize::try_from(pread_rc) {
+        Ok(count) => {
+            let mut hex = String::with_capacity(count * 2);
+            for byte in &head[..count] {
+                let _ = std::fmt::Write::write_fmt(&mut hex, format_args!("{byte:02x}"));
+            }
+            format!("pread={count} head={hex}")
+        }
+        Err(_) => format!(
+            "pread_err={}",
+            std::io::Error::last_os_error().raw_os_error().unwrap_or(-1)
+        ),
+    };
+    call.message(
+        2,
+        &format!(
+            "[saf-fd] stage={stage} fd={fd} code={code} {stat_info} pos={pos_info} {head_info}"
+        ),
+    );
+}
+
 /// # Safety
 /// `request.input` must not be NULL and must be a valid NUL-terminated string for the call.
 /// `request` must be readable for the call. `call` is registered as the interrupt callback's
@@ -320,13 +365,25 @@ unsafe fn run(
             .filter(|value| value.parse::<i32>().is_ok())
             .map(str::to_owned);
         #[cfg(target_os = "android")]
-        if let Some(number) = descriptor_number.as_deref() {
+        let descriptor_fd = if let Some(number) = descriptor_number.as_deref() {
             let fd = number.parse::<i32>().map_err(|_| EINVAL)?;
             if libc::lseek(fd, 0, libc::SEEK_SET) < 0 {
-                return Err(EIO);
+                let errno = std::io::Error::last_os_error()
+                    .raw_os_error()
+                    .filter(|value| *value > 0)
+                    .map_or(EIO, |value| -value);
+                describe_fd_failure(call, "lseek", fd, errno);
+                return Err(errno);
             }
-        }
-        let wave_reader = if let Ok(mut source) = std::fs::File::open(&path) {
+            Some(fd)
+        } else {
+            None
+        };
+        #[cfg(target_os = "android")]
+        let probe_wave_file = descriptor_fd.is_none();
+        #[cfg(not(target_os = "android"))]
+        let probe_wave_file = true;
+        let wave_reader = if probe_wave_file && let Ok(mut source) = std::fs::File::open(&path) {
             use std::io::{Read, Seek, SeekFrom};
             let mut signature = [0; 12];
             if source.read_exact(&mut signature).is_ok()
@@ -476,9 +533,22 @@ unsafe fn run(
                 &raw mut input_options,
             );
             av_dict_free(&raw mut input_options);
+            #[cfg(target_os = "android")]
+            if opened < 0
+                && let Some(fd) = descriptor_fd
+            {
+                describe_fd_failure(call, "avformat_open_input", fd, opened);
+            }
             done(opened)?;
             let format = input.0;
-            done(avformat_find_stream_info(format, ptr::null_mut()))?;
+            let info = avformat_find_stream_info(format, ptr::null_mut());
+            #[cfg(target_os = "android")]
+            if info < 0
+                && let Some(fd) = descriptor_fd
+            {
+                describe_fd_failure(call, "avformat_find_stream_info", fd, info);
+            }
+            done(info)?;
             match request.operation {
                 1 => {
                     probe(call, format);

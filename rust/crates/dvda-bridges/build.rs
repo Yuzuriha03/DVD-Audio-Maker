@@ -483,7 +483,7 @@ fn verify_android_abi(include: &std::path::Path, probe: &[u8]) {
     let text = String::from_utf8_lossy(probe).into_owned();
     let mut host_sizes = std::collections::BTreeMap::new();
     let mut asserts = String::from(
-        "#include <stddef.h>\n#include <libavcodec/avcodec.h>\n#include <libavformat/avformat.h>\n",
+        "#include <stdarg.h>\n#include <stddef.h>\n#include <libavcodec/avcodec.h>\n#include <libavformat/avformat.h>\n_Static_assert(sizeof(va_list) == 32 && _Alignof(va_list) == 8, \"va_list\");\n",
     );
     for (alias, ctype) in TYPE_ALIASES {
         writeln!(asserts, "typedef {ctype} {alias};").unwrap();

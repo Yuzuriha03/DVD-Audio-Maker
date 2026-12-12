@@ -45,7 +45,16 @@ pub fn open_read(path: &str) -> io::Result<File> {
 /// Returns an error if metadata lookup, opening, seeking, or reading fails,
 /// the path is not a regular file, or its timestamp exceeds the supported range.
 pub fn compute(path: &str) -> io::Result<Value> {
-    let metadata = std::fs::metadata(path)?;
+    #[cfg(target_os = "android")]
+    let (mut file, is_shared_fd) = if let Some(file) = duplicate_source_fd(path) {
+        (file?, true)
+    } else {
+        (open_read(path)?, false)
+    };
+    #[cfg(not(target_os = "android"))]
+    let (mut file, is_shared_fd) = (open_read(path)?, false);
+
+    let metadata = file.metadata()?;
     if !metadata.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -58,12 +67,27 @@ pub fn compute(path: &str) -> io::Result<Value> {
         .checked_add(FILETIME_EPOCH_TICKS)
         .filter(|value| i64::try_from(*value).is_ok())
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "File timestamp overflow"))?;
-    let mut file = open_read(path)?;
     let mut head = vec![0; SAMPLE_BYTES.min(usize::try_from(size).unwrap_or(usize::MAX))];
     let mut tail = vec![0; head.len()];
-    file.read_exact(&mut head)?;
-    file.seek(SeekFrom::Start(size.saturating_sub(tail.len() as u64)))?;
-    file.read_exact(&mut tail)?;
+    let tail_offset = size.saturating_sub(tail.len() as u64);
+    #[cfg(target_os = "android")]
+    if is_shared_fd {
+        use std::os::unix::fs::FileExt;
+
+        file.read_exact_at(&mut head, 0)?;
+        file.read_exact_at(&mut tail, tail_offset)?;
+    } else {
+        file.read_exact(&mut head)?;
+        file.seek(SeekFrom::Start(tail_offset))?;
+        file.read_exact(&mut tail)?;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = is_shared_fd;
+        file.read_exact(&mut head)?;
+        file.seek(SeekFrom::Start(tail_offset))?;
+        file.read_exact(&mut tail)?;
+    }
     Ok(
         json!({"Path": path, "Size": size, "LastWriteUtcTicks": ticks,
         "HeadHash": &crate::hash::hex_digest(&head)[..32],
