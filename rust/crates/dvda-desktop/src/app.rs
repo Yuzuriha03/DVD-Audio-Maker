@@ -50,6 +50,89 @@ type SharedState = Rc<RefCell<AppState>>;
 
 /// Values of the Slint `status-kind` property.
 const STATUS_RUNNING: i32 = 1;
+const LOG_SCROLL_HOLD_DURATION: Duration = Duration::from_secs(10);
+const LOG_SCROLL_CHANGE_EPSILON: f32 = 1.0;
+const LOG_SCROLL_BOTTOM_TOLERANCE: f32 = 4.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum LogScrollAction {
+    FollowBottom,
+    HoldAt(f32),
+    KeepCurrent,
+}
+
+/// Tracks user-driven scrolling in the log viewport so live updates pause
+/// tail-following for 10 seconds while reviewing earlier lines, and resume
+/// immediately if the user scrolls back to the bottom.
+struct LogScrollTracker {
+    last_offset: f32,
+    hold_offset: Option<f32>,
+    hold_until: Option<Instant>,
+}
+
+impl LogScrollTracker {
+    const fn new() -> Self {
+        Self {
+            last_offset: 0.0,
+            hold_offset: None,
+            hold_until: None,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.last_offset = 0.0;
+        self.hold_offset = None;
+        self.hold_until = None;
+    }
+
+    fn clear_hold(&mut self) {
+        self.hold_offset = None;
+        self.hold_until = None;
+    }
+
+    fn is_at_bottom(offset: f32, max_scroll: f32) -> bool {
+        max_scroll <= LOG_SCROLL_BOTTOM_TOLERANCE
+            || (max_scroll - offset) <= LOG_SCROLL_BOTTOM_TOLERANCE
+    }
+
+    fn observe(&mut self, current_offset: f32, max_scroll: f32, now: Instant) {
+        let max_scroll = max_scroll.max(0.0);
+        let current = current_offset.clamp(0.0, max_scroll);
+        if self.hold_until.is_some_and(|deadline| now >= deadline) {
+            self.clear_hold();
+        }
+        if (current - self.last_offset).abs() > LOG_SCROLL_CHANGE_EPSILON {
+            self.last_offset = current;
+            if Self::is_at_bottom(current, max_scroll) {
+                self.clear_hold();
+            } else {
+                self.hold_offset = Some(current);
+                self.hold_until = Some(now + LOG_SCROLL_HOLD_DURATION);
+            }
+        }
+    }
+
+    fn action_for_update(&mut self, live_log: bool, now: Instant) -> LogScrollAction {
+        if let Some(deadline) = self.hold_until {
+            if now < deadline {
+                if let Some(offset) = self.hold_offset {
+                    return LogScrollAction::HoldAt(offset);
+                }
+            } else {
+                self.clear_hold();
+            }
+        }
+        if live_log {
+            LogScrollAction::FollowBottom
+        } else {
+            LogScrollAction::KeepCurrent
+        }
+    }
+
+    fn record_programmatic_offset(&mut self, offset: f32) {
+        self.last_offset = offset.max(0.0);
+    }
+}
 
 const fn status_kind(status: TaskStatus) -> i32 {
     match status {
@@ -141,6 +224,10 @@ struct AppState {
     lang: Lang,
     base: Option<AppOptions>,
     logs: LogStore,
+    log_scroll: LogScrollTracker,
+    last_log_revision: Option<u64>,
+    pending_log_scroll_sync: Option<LogScrollAction>,
+    log_scroll_sync_timer: Timer,
     sender: WorkerEventSender,
     receiver: Receiver<WorkerEvent>,
     busy: bool,
@@ -173,6 +260,10 @@ impl AppState {
             lang,
             base,
             logs: LogStore::new(),
+            log_scroll: LogScrollTracker::new(),
+            last_log_revision: None,
+            pending_log_scroll_sync: None,
+            log_scroll_sync_timer: Timer::default(),
             sender: WorkerEventSender::new(sender),
             receiver,
             busy: false,
@@ -261,7 +352,11 @@ pub(crate) fn run(profile: Option<PathBuf>, language: Option<&str>) -> Result<()
         }
     });
     slint::run_event_loop().map_err(|error| error.to_string())?;
-    state.borrow().poll_timer.stop();
+    {
+        let state_ref = state.borrow();
+        state_ref.poll_timer.stop();
+        state_ref.log_scroll_sync_timer.stop();
+    }
     autosave(&state, &window);
     Ok(())
 }
@@ -392,7 +487,8 @@ fn bind_callbacks(window: &AppWindow, state: &SharedState) {
     window.on_open_output(bind(state, window, open_output));
     window.on_export_log(bind(state, window, export_log));
     window.on_copy_log(bind(state, window, copy_log));
-    window.on_refresh_logs(bind(state, window, refresh_logs));
+    window.on_refresh_logs(bind(state, window, refresh_logs_from_toolbar));
+    window.on_log_scrolled(bind(state, window, handle_log_scrolled));
     window.on_language_changed({
         let state = Rc::clone(state);
         let window = window.as_weak();
@@ -974,6 +1070,10 @@ fn launch_task(state: &SharedState, window: &AppWindow, options: AppOptions) {
         state_ref.pending_finish = None;
         state_ref.close_when_done = false;
         state_ref.logs.clear();
+        state_ref.log_scroll.reset();
+        state_ref.last_log_revision = None;
+        state_ref.pending_log_scroll_sync = None;
+        state_ref.log_scroll_sync_timer.stop();
         if let Err(error) = state_ref.logs.ensure_file() {
             state_ref.logs.push_status(&error, true);
         }
@@ -1068,6 +1168,7 @@ fn finish_task(state: &SharedState, window: &AppWindow, finished: TaskFinished) 
 }
 
 fn poll(state: &SharedState, window: &AppWindow) {
+    observe_log_scroll(state, window);
     let (busy, has_updates, has_pending_finish) = {
         let state_ref = state.borrow();
         (
@@ -1159,19 +1260,123 @@ fn poll_os_visual_environment(state: &SharedState, window: &AppWindow) {
     }
 }
 
+fn handle_log_scrolled(state: &SharedState, window: &AppWindow) {
+    {
+        let mut state_ref = state.borrow_mut();
+        state_ref.pending_log_scroll_sync = None;
+        state_ref.log_scroll_sync_timer.stop();
+    }
+    observe_log_scroll(state, window);
+}
+
+fn observe_log_scroll(state: &SharedState, window: &AppWindow) {
+    if window.get_active_page() != 3
+        || window.get_log_text().is_empty()
+        || state.borrow().pending_log_scroll_sync.is_some()
+    {
+        return;
+    }
+    let current = window.invoke_log_scroll_offset();
+    let max_scroll = window.invoke_log_max_scroll();
+    state
+        .borrow_mut()
+        .log_scroll
+        .observe(current, max_scroll, Instant::now());
+}
+
+fn apply_log_scroll_action(state: &SharedState, window: &AppWindow, action: LogScrollAction) {
+    match action {
+        LogScrollAction::FollowBottom => {
+            window.invoke_scroll_log_to_bottom();
+        }
+        LogScrollAction::HoldAt(offset) => {
+            window.invoke_set_log_scroll_offset(offset);
+        }
+        LogScrollAction::KeepCurrent => {
+            let current = window.invoke_log_scroll_offset();
+            window.invoke_set_log_scroll_offset(current);
+        }
+    }
+    let updated_offset = window.invoke_log_scroll_offset();
+    state
+        .borrow_mut()
+        .log_scroll
+        .record_programmatic_offset(updated_offset);
+}
+
+/// Re-asserts the intended scroll offset on the next event-loop turn after
+/// Slint's delayed `TextInput` `ChangeTracker` runs, so a focused read-only
+/// caret cannot snap the `ScrollView` back to the top when new logs arrive.
+fn schedule_log_scroll_resync(state: &SharedState, window: &AppWindow, action: LogScrollAction) {
+    let state_weak = Rc::clone(state);
+    let window_weak = window.as_weak();
+    let mut state_ref = state.borrow_mut();
+    state_ref.pending_log_scroll_sync = Some(action);
+    state_ref
+        .log_scroll_sync_timer
+        .start(TimerMode::SingleShot, Duration::ZERO, move || {
+            let Some(window) = window_weak.upgrade() else {
+                return;
+            };
+            let pending = state_weak.borrow_mut().pending_log_scroll_sync.take();
+            if let Some(action) = pending {
+                apply_log_scroll_action(&state_weak, &window, action);
+            }
+        });
+}
+
 fn refresh_logs(state: &SharedState, window: &AppWindow) {
+    refresh_logs_inner(state, window, false);
+}
+
+fn refresh_logs_from_toolbar(state: &SharedState, window: &AppWindow) {
+    {
+        let mut state_ref = state.borrow_mut();
+        state_ref.log_scroll.clear_hold();
+        state_ref.pending_log_scroll_sync = None;
+        state_ref.log_scroll_sync_timer.stop();
+    }
+    refresh_logs_inner(state, window, true);
+}
+
+fn refresh_logs_inner(state: &SharedState, window: &AppWindow, force_scroll: bool) {
     let detail = window.get_log_mode() == 1;
     let problems_only = window.get_log_mode() == 0 && window.get_issues_only();
-    let (text, problems, activity, elapsed) = {
+    let (new_text, problems, activity, elapsed) = {
         let mut state_ref = state.borrow_mut();
         let lang = state_ref.lang;
         let problems = state_ref.logs.problem_count;
         let activity = state_ref.logs.activity_text(lang);
         let elapsed = state_ref.elapsed_seconds;
-        let text = SharedString::from(state_ref.logs.render(lang, detail, problems_only));
-        (text, problems, activity, elapsed)
+        let last_revision = state_ref.last_log_revision;
+        let (rendered, revision) = state_ref
+            .logs
+            .render_with_revision(lang, detail, problems_only);
+        let new_text = if last_revision == Some(revision) {
+            None
+        } else {
+            let text = SharedString::from(rendered);
+            state_ref.last_log_revision = Some(revision);
+            Some(text)
+        };
+        (new_text, problems, activity, elapsed)
     };
-    window.set_log_text(text);
+    let text_changed = if let Some(text) = new_text {
+        window.set_log_text(text);
+        true
+    } else {
+        false
+    };
+    if text_changed || force_scroll {
+        let action = state
+            .borrow_mut()
+            .log_scroll
+            .action_for_update(window.get_live_log(), Instant::now());
+        apply_log_scroll_action(state, window, action);
+        if text_changed {
+            schedule_log_scroll_resync(state, window, action);
+        }
+    }
     window.set_problem_count(i32::try_from(problems).unwrap_or(i32::MAX));
     if window.get_busy() && !window.get_cancelling() && !activity.is_empty() {
         window.set_activity_text(activity.into());
@@ -1773,6 +1978,83 @@ mod tests {
         assert_eq!(status_kind(TaskStatus::Failed), 3);
         assert_eq!(status_kind(TaskStatus::Cancelled), 4);
         assert_eq!(STATUS_RUNNING, 1);
+    }
+
+    #[test]
+    fn log_scroll_holds_ten_seconds_and_resumes_after_expiry() {
+        let start = Instant::now();
+        let mut tracker = LogScrollTracker::new();
+        tracker.record_programmatic_offset(600.0);
+        assert_eq!(
+            tracker.action_for_update(true, start),
+            LogScrollAction::FollowBottom
+        );
+
+        // User scrolls up to review earlier output.
+        tracker.observe(220.0, 600.0, start);
+        match tracker.action_for_update(true, start + Duration::from_secs(5)) {
+            LogScrollAction::HoldAt(offset) => assert!((offset - 220.0).abs() < 0.01),
+            other => panic!("expected HoldAt(220.0), got {other:?}"),
+        }
+
+        // New log arrivals without user scrolling must not extend the hold window.
+        tracker.record_programmatic_offset(220.0);
+        tracker.observe(220.0, 680.0, start + Duration::from_secs(6));
+        match tracker.action_for_update(true, start + Duration::from_secs(9)) {
+            LogScrollAction::HoldAt(offset) => assert!((offset - 220.0).abs() < 0.01),
+            other => panic!("expected HoldAt(220.0), got {other:?}"),
+        }
+
+        // Once the 10-second hold expires, tail-following resumes on the next update.
+        assert_eq!(
+            tracker.action_for_update(true, start + LOG_SCROLL_HOLD_DURATION),
+            LogScrollAction::FollowBottom
+        );
+    }
+
+    #[test]
+    fn log_scroll_clears_hold_early_when_dragged_back_to_bottom() {
+        let start = Instant::now();
+        let mut tracker = LogScrollTracker::new();
+        tracker.record_programmatic_offset(800.0);
+
+        tracker.observe(300.0, 800.0, start);
+        assert!(matches!(
+            tracker.action_for_update(true, start + Duration::from_secs(1)),
+            LogScrollAction::HoldAt(_)
+        ));
+
+        // Continued dragging updates the held position and refreshes the 10s window.
+        tracker.observe(180.0, 800.0, start + Duration::from_secs(3));
+        match tracker.action_for_update(true, start + Duration::from_secs(11)) {
+            LogScrollAction::HoldAt(offset) => assert!((offset - 180.0).abs() < 0.01),
+            other => panic!("expected refreshed HoldAt(180.0), got {other:?}"),
+        }
+
+        // Dragging back to the bottom (within tolerance) resumes live follow immediately.
+        tracker.observe(797.5, 800.0, start + Duration::from_secs(12));
+        assert_eq!(
+            tracker.action_for_update(true, start + Duration::from_secs(12)),
+            LogScrollAction::FollowBottom
+        );
+    }
+
+    #[test]
+    fn log_scroll_respects_live_log_off_and_ignores_bottom_clamps() {
+        let start = Instant::now();
+        let mut tracker = LogScrollTracker::new();
+        tracker.record_programmatic_offset(500.0);
+
+        // Window resize shrinks max_scroll while staying at the bottom: no false hold.
+        tracker.observe(420.0, 420.0, start);
+        assert_eq!(
+            tracker.action_for_update(true, start),
+            LogScrollAction::FollowBottom
+        );
+        assert_eq!(
+            tracker.action_for_update(false, start),
+            LogScrollAction::KeepCurrent
+        );
     }
 
     #[test]

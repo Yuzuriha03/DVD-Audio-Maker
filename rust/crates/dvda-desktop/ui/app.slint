@@ -7,7 +7,6 @@ import {
     ScrollView,
     Spinner,
     Switch,
-    TextEdit,
 } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import {
@@ -20,6 +19,7 @@ import {
     Icon,
     IconButton,
     InfoBar,
+    LogViewer,
     NavItem,
     NumberBox,
     PathCard,
@@ -166,6 +166,7 @@ export component AppWindow inherits Window {
     callback export-log();
     callback copy-log();
     callback refresh-logs();
+    callback log-scrolled();
     callback open-licenses();
     callback language-changed(int);
     callback theme-mode-changed(int);
@@ -273,6 +274,22 @@ export component AppWindow inherits Window {
         Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light;
     }
 
+    public function log-scroll-offset() -> length {
+        max(0px, -log-output.content-y)
+    }
+
+    public function log-max-scroll() -> length {
+        max(0px, log-output.content-height - log-output.visible-height)
+    }
+
+    public function set-log-scroll-offset(offset: length) {
+        log-output.content-y = -max(0px, min(root.log-max-scroll(), offset));
+    }
+
+    public function scroll-log-to-bottom() {
+        log-output.content-y = -root.log-max-scroll();
+    }
+
     changed auto-compact => {
         root.pane-override = false;
     }
@@ -292,11 +309,6 @@ export component AppWindow inherits Window {
             if bits-index > 1 {
                 bits-index = 1;
             }
-        }
-    }
-    changed log-text => {
-        if live-log {
-            log-output.content-y = -log-output.content-height;
         }
     }
 
@@ -577,7 +589,7 @@ export component AppWindow inherits Window {
                                     description: root.field-help("DVDA_GROUP_TRACK_LIMIT", root.language);
                                     enabled: root.form-enabled;
                                     NumberBox {
-                                        input-width: 78px;
+                                        input-width: 88px;
                                         text <=> root.group-limit;
                                         valid: root.valid-number(root.group-limit, 0);
                                         range-hint: "1 – 99";
@@ -759,7 +771,7 @@ export component AppWindow inherits Window {
                                         description: root.field-help("DVDA_MENU_TRACKS_PER_PAGE", root.language);
                                         enabled: root.form-enabled;
                                         NumberBox {
-                                            input-width: 78px;
+                                            input-width: 88px;
                                             text <=> root.tracks-per-page;
                                             valid: root.valid-number(root.tracks-per-page, 1);
                                             range-hint: "1 – 32";
@@ -994,19 +1006,18 @@ export component AppWindow inherits Window {
                                     RowDivider { }
                                     Rectangle {
                                         vertical-stretch: 1;
-                                        log-output := TextEdit {
+                                        log-output := LogViewer {
                                             x: 8px;
                                             y: 8px;
                                             width: parent.width - 16px;
                                             height: parent.height - 16px;
                                             visible: root.log-text != "";
                                             enabled: !root.dialog-open;
-                                            read-only: true;
-                                            text <=> root.log-text;
-                                            wrap: no-wrap;
+                                            text: root.log-text;
                                             font-family: root.mono-font-family;
                                             font-size: 12px;
-                                            accessible-label: root.lookup("log_section", root.language);
+                                            label: root.lookup("log_section", root.language);
+                                            scrolled => { root.log-scrolled(); }
                                         }
                                         if root.log-text == "" : VerticalLayout {
                                             alignment: center;

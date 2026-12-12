@@ -40,6 +40,7 @@ pub(crate) struct LogStore {
     pub problem_count: usize,
     pub activity: String,
     generation: u64,
+    render_revision: u64,
     render_cache: Option<RenderedCache>,
 }
 
@@ -57,6 +58,7 @@ impl LogStore {
             problem_count: 0,
             activity: String::new(),
             generation: 0,
+            render_revision: 0,
             render_cache: None,
         }
     }
@@ -81,6 +83,7 @@ impl LogStore {
         self.problem_count = 0;
         self.activity.clear();
         self.generation = self.generation.wrapping_add(1);
+        self.render_revision = self.render_revision.wrapping_add(1);
         self.render_cache = None;
     }
 
@@ -132,16 +135,30 @@ impl LogStore {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn render(&mut self, lang: Lang, detail: bool, problems_only: bool) -> &str {
+        self.render_with_revision(lang, detail, problems_only).0
+    }
+
+    pub(crate) fn render_with_revision(
+        &mut self,
+        lang: Lang,
+        detail: bool,
+        problems_only: bool,
+    ) -> (&str, u64) {
         let total = self.lines.len();
         let generation = self.generation;
-        let cache = self.render_cache.get_or_insert_with(|| RenderedCache {
-            lang,
-            detail,
-            problems_only,
-            generation: generation.wrapping_sub(1),
-            rendered_count: 0,
-            output: String::new(),
+        let mut changed = false;
+        let cache = self.render_cache.get_or_insert_with(|| {
+            changed = true;
+            RenderedCache {
+                lang,
+                detail,
+                problems_only,
+                generation: generation.wrapping_sub(1),
+                rendered_count: 0,
+                output: String::new(),
+            }
         });
         if cache.lang != lang
             || cache.detail != detail
@@ -149,18 +166,29 @@ impl LogStore {
             || cache.generation != generation
             || cache.rendered_count > total
         {
+            let prev_empty = cache.output.is_empty();
             cache.lang = lang;
             cache.detail = detail;
             cache.problems_only = problems_only;
             cache.generation = generation;
             cache.rendered_count = 0;
             cache.output.clear();
+            if !prev_empty {
+                changed = true;
+            }
         }
+        let before_len = cache.output.len();
         for line in self.lines.iter().skip(cache.rendered_count) {
             append_rendered_line(&mut cache.output, lang, detail, problems_only, line);
         }
         cache.rendered_count = total;
-        &cache.output
+        if cache.output.len() != before_len {
+            changed = true;
+        }
+        if changed {
+            self.render_revision = self.render_revision.wrapping_add(1);
+        }
+        (&cache.output, self.render_revision)
     }
 
     pub(crate) fn activity_text(&self, lang: Lang) -> String {
@@ -406,5 +434,28 @@ mod tests {
         assert!(logs.render(Lang::En, true, false).contains("frame=1"));
         assert!(!logs.render(Lang::En, false, false).contains("frame=1"));
         assert!(logs.render(Lang::En, false, false).contains("Ready"));
+    }
+
+    #[test]
+    fn render_revision_is_stable_when_hidden_detail_lines_arrive() {
+        let mut logs = LogStore::new();
+        logs.push_status(tr(Lang::Zh, "ready"), false);
+        let (first_text, first_rev) = logs.render_with_revision(Lang::En, false, false);
+        assert!(first_text.contains("Ready"));
+
+        // Non-summary FFmpeg chatter must not bump the summary view revision.
+        logs.push("frame=12 speed=2.0x");
+        let (_, second_rev) = logs.render_with_revision(Lang::En, false, false);
+        assert_eq!(second_rev, first_rev);
+
+        // Switching to detail view or adding a summary line must bump revision.
+        let (detail_text, detail_rev) = logs.render_with_revision(Lang::En, true, false);
+        assert!(detail_text.contains("frame=12"));
+        assert_ne!(detail_rev, first_rev);
+
+        logs.clear();
+        let (cleared_text, cleared_rev) = logs.render_with_revision(Lang::En, true, false);
+        assert!(cleared_text.is_empty());
+        assert_ne!(cleared_rev, detail_rev);
     }
 }

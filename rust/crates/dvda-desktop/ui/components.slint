@@ -1,6 +1,6 @@
 // Reusable WinUI 3 / Fluent 2 building blocks for the desktop UI.
 
-import { Button, LineEdit, Spinner } from "std-widgets.slint";
+import { Button, LineEdit, Palette, ScrollView, Spinner } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 
 export enum Severity { info, success, warning, error }
@@ -464,6 +464,7 @@ export component Expander inherits Rectangle {
             content := VerticalLayout {
                 y: root.expanded ? 0px : -8px;
                 animate y { duration: Theme.motion-slow; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
+                width: parent.width;
                 height: self.preferred-height;
                 padding-top: 2px;
                 padding-bottom: 6px;
@@ -783,20 +784,23 @@ export component NumberBox inherits HorizontalLayout {
     }
 
     Rectangle {
-        width: root.input-width + (root.show-spinners ? 62px : 0px);
-        height: 34px;
+        width: root.input-width + (root.show-spinners ? 62px : 0px) + 4px;
+        height: 36px;
         border-radius: Theme.radius-control;
         border-width: !root.valid ? 2px : 0px;
         border-color: Theme.critical;
+        clip: true;
 
         HorizontalLayout {
-            x: 1px;
-            y: 1px;
-            width: parent.width - 2px;
-            height: parent.height - 2px;
+            x: 2px;
+            y: 2px;
+            width: parent.width - 4px;
+            height: parent.height - 4px;
             spacing: 4px;
 
             LineEdit {
+                width: root.input-width;
+                min-width: 0px;
                 horizontal-stretch: 1;
                 text <=> root.text;
                 input-type: number;
@@ -807,8 +811,7 @@ export component NumberBox inherits HorizontalLayout {
 
             if root.show-spinners : Rectangle {
                 width: 27px;
-                height: 30px;
-                y: 1px;
+                height: 32px;
                 border-radius: Theme.radius-control;
                 border-width: 1px;
                 border-color: Theme.control-elevation-stroke;
@@ -833,8 +836,7 @@ export component NumberBox inherits HorizontalLayout {
 
             if root.show-spinners : Rectangle {
                 width: 27px;
-                height: 30px;
-                y: 1px;
+                height: 32px;
                 border-radius: Theme.radius-control;
                 border-width: 1px;
                 border-color: Theme.control-elevation-stroke;
@@ -1362,5 +1364,93 @@ export component StatusGlyph inherits Rectangle {
         source: root.kind == 2 ? @image-url("icons/success.svg") : root.kind == 3 ? @image-url("icons/error.svg") : root.kind == 4 ? @image-url("icons/cancelled.svg") : @image-url("icons/output.svg");
         colorize: root.kind == 2 ? Theme.success : root.kind == 3 ? Theme.critical : root.kind == 4 ? Theme.caution : Theme.accent;
         animate colorize { duration: Theme.motion-normal; easing: ease-out; }
+    }
+}
+
+// Read-only scrollable log viewer without TextEdit's cursor-position-changed
+// auto-scroll, so programmatic log appends never snap the viewport back to the
+// caret while the user is reading or dragging the scrollbar.
+export component LogViewer inherits Rectangle {
+    in property <string> text;
+    in property <string> font-family;
+    in property <length> font-size: 12px;
+    in property <bool> enabled: true;
+    in property <string> label;
+
+    out property <bool> has-focus: text-input.has-focus;
+    out property <length> visible-width <=> scroll-view.visible-width;
+    out property <length> visible-height <=> scroll-view.visible-height;
+    in-out property <length> content-x <=> scroll-view.content-x;
+    in-out property <length> content-y <=> scroll-view.content-y;
+    in-out property <length> content-width <=> scroll-view.content-width;
+    in-out property <length> content-height <=> scroll-view.content-height;
+
+    callback scrolled();
+
+    accessible-role: AccessibleRole.text-input;
+    accessible-enabled: root.enabled;
+    accessible-value: root.text;
+    accessible-read-only: true;
+    accessible-label: root.label;
+
+    forward-focus: text-input;
+    horizontal-stretch: 1;
+    vertical-stretch: 1;
+    border-radius: Theme.radius-control;
+    border-width: 1px;
+    border-color: Theme.control-stroke;
+    background: !root.enabled
+        ? Theme.card-secondary
+        : (root.has-focus ? Theme.card-solid : Theme.control);
+
+    ContextMenuArea {
+        enabled: root.enabled;
+        Menu {
+            MenuItem {
+                title: @tr("Copy");
+                enabled: text-input.has-selection;
+                activated => { text-input.copy(); }
+            }
+            MenuItem {
+                title: @tr("Select All");
+                enabled: !root.text.is-empty;
+                activated => { text-input.select-all(); }
+            }
+        }
+
+        scroll-view := ScrollView {
+            x: 12px;
+            y: 12px;
+            width: parent.width - 24px;
+            height: parent.height - 24px;
+            enabled: root.enabled;
+            content-width: max(self.visible-width, text-input.preferred-width);
+            content-height: max(self.visible-height, text-input.preferred-height);
+            scrolled => { root.scrolled(); }
+
+            text-input := TextInput {
+                single-line: false;
+                wrap: no-wrap;
+                read-only: true;
+                enabled: root.enabled;
+                text: root.text;
+                font-family: root.font-family;
+                font-size: root.font-size;
+                color: root.enabled ? Theme.text : Theme.text-disabled;
+                selection-background-color: Theme.high-contrast ? Theme.hc-highlight : Palette.selection-background;
+                selection-foreground-color: Theme.high-contrast ? Theme.hc-highlight-text : Palette.selection-foreground;
+                page-height: scroll-view.visible-height;
+                accessible-role: none;
+            }
+        }
+    }
+
+    Rectangle {
+        x: parent.border-radius;
+        y: parent.height - self.height;
+        width: parent.width - 2 * parent.border-radius;
+        height: 2px;
+        border-radius: 1px;
+        background: root.has-focus ? Theme.accent : transparent;
     }
 }
