@@ -455,7 +455,7 @@ mod tests {
 
         logs.clear();
         let (cleared_text, cleared_rev) = logs.render_with_revision(Lang::En, true, false);
-        assert!(cleared_text.is_empty());
+        assert_eq!(cleared_text, "");
         assert_ne!(cleared_rev, detail_rev);
     }
 }
