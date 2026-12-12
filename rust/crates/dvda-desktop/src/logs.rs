@@ -1,5 +1,4 @@
 use std::{
-    collections::VecDeque,
     env,
     fmt::Write as _,
     fs,
@@ -13,9 +12,6 @@ use crate::{
     native,
 };
 use dvda_core::localization;
-
-const MAX_LINES: usize = 2500;
-const TRIMMED_LINES: usize = 2000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LogLine {
@@ -35,7 +31,7 @@ struct RenderedCache {
 }
 
 pub(crate) struct LogStore {
-    lines: VecDeque<LogLine>,
+    lines: Vec<LogLine>,
     file: Option<(BufWriter<fs::File>, PathBuf)>,
     pub problem_count: usize,
     pub activity: String,
@@ -53,7 +49,7 @@ impl Drop for LogStore {
 impl LogStore {
     pub(crate) fn new() -> Self {
         Self {
-            lines: VecDeque::new(),
+            lines: Vec::new(),
             file: None,
             problem_count: 0,
             activity: String::new(),
@@ -99,7 +95,8 @@ impl LogStore {
         let (hour, minute, second) = native::local_time();
         let timestamp = format!("{hour:02}:{minute:02}:{second:02}");
         for raw in text.split(['\r', '\n']).filter(|line| !line.is_empty()) {
-            let problem = problem || dvda_core::log_view::problem(raw);
+            let diagnostic_noise = !force_summary && dvda_core::log_view::is_diagnostic_noise(raw);
+            let problem = problem || (!diagnostic_noise && dvda_core::log_view::problem(raw));
             if let Some((file, _)) = &mut self.file
                 && writeln!(file, "[{timestamp}] {raw}")
                     .and_then(|()| if problem { file.flush() } else { Ok(()) })
@@ -107,31 +104,24 @@ impl LogStore {
             {
                 self.file = None;
             }
-            self.problem_count += usize::from(
-                problem
-                    && !raw
-                        .trim()
-                        .starts_with("WARN: Button y coordinates are odd for button "),
-            );
-            self.lines.push_back(LogLine {
+            self.problem_count += usize::from(problem);
+            if (force_summary
+                || dvda_core::log_view::activity_only(raw)
+                || dvda_core::log_view::is_activity_relevant(raw)
+                || problem)
+                && !dvda_core::log_view::is_hidden_activity(raw)
+            {
+                raw.clone_into(&mut self.activity);
+            }
+            if !force_summary && !problem && dvda_core::log_view::should_skip_log_buffer(raw) {
+                continue;
+            }
+            self.lines.push(LogLine {
                 raw: raw.to_owned(),
                 problem,
                 timestamp: timestamp.clone(),
                 force_summary,
             });
-            if force_summary
-                || dvda_core::log_view::activity_only(raw)
-                || dvda_core::log_view::is_activity_relevant(raw)
-                || problem
-            {
-                raw.clone_into(&mut self.activity);
-            }
-        }
-        if self.lines.len() > MAX_LINES {
-            while self.lines.len() > TRIMMED_LINES {
-                let _ = self.lines.pop_front();
-            }
-            self.generation = self.generation.wrapping_add(1);
         }
     }
 
@@ -213,7 +203,7 @@ impl LogStore {
     }
 
     #[cfg(test)]
-    pub(crate) fn lines(&self) -> &VecDeque<LogLine> {
+    pub(crate) fn lines(&self) -> &[LogLine] {
         &self.lines
     }
 }
@@ -279,6 +269,14 @@ pub(crate) fn localized_detail(lang: Lang, text: &str) -> String {
         })
     {
         return message;
+    }
+    if let Some(message) =
+        dvda_core::log_view::space_message(dvda_core::log_view::Lang::from_code(lang.code()), text)
+    {
+        return message;
+    }
+    if dvda_core::log_view::is_unrendered_structured_payload(text) {
+        return String::new();
     }
     for prefix in ["[FAIL] ", "[WARN] ", "[WAR] "] {
         if let Some(message) = text.strip_prefix(prefix) {
@@ -410,13 +408,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn log_buffer_is_bounded_and_keeps_problem_counts() {
+    fn log_buffer_retains_full_session_and_keeps_problem_counts() {
         let mut logs = LogStore::new();
-        for _ in 0..MAX_LINES + 10 {
-            logs.push("frame=1 speed=1");
+        for index in 0..3_000 {
+            logs.push(&format!("frame={index} speed=1"));
         }
-        assert!(logs.lines().len() <= MAX_LINES);
-        assert!(logs.lines().len() >= TRIMMED_LINES);
+        assert_eq!(logs.lines().len(), 3_000);
+        assert_eq!(logs.lines()[0].raw, "frame=0 speed=1");
+        assert_eq!(logs.lines()[2_999].raw, "frame=2999 speed=1");
         assert_eq!(logs.problem_count, 0);
         logs.push_status("[ERR] decoder failed", false);
         assert_eq!(logs.problem_count, 1);
@@ -424,6 +423,48 @@ mod tests {
             logs.render(Lang::En, false, true)
                 .contains("decoder failed")
         );
+    }
+
+    #[test]
+    fn detail_view_and_activity_never_leak_raw_json_or_buffer_progress_spam() {
+        let mut logs = LogStore::new();
+        logs.push("[MLP] 开始编码");
+        logs.push(r#"{"Kind":"PcmProgress","Name":"song.flac","Value":42}"#);
+        logs.push(r#"{"Kind":"Finalized","Track":0,"Name":"song.flac","Value":null}"#);
+        logs.push(r#"[author] {"Kind":"Finalized","Track":0}"#);
+        logs.push(r#"{"Kind":"Detail","Name":"song.flac","Value":"{\"Kind\":\"Finalized\"}"}"#);
+        logs.push(r#"[TASK] {"Action":"disc_plan""#);
+        logs.push("out_time_us=5000000");
+        logs.push("WARN: Button y coordinates are odd for button 1");
+        logs.push("[space] C:\\: MLP 编码输出, required 1073741824 B, available 2147483648 B");
+
+        assert_eq!(
+            logs.activity_text(Lang::Zh),
+            "正在准备音频：song.flac（42%）"
+        );
+        assert_eq!(logs.problem_count, 0);
+        assert_eq!(
+            localized_detail(Lang::Zh, r#"{"Kind":"Finalized","Track":0}"#),
+            ""
+        );
+
+        let detail = logs.render(Lang::Zh, true, false).to_owned();
+        assert!(detail.contains("[MLP] 开始编码"), "{detail}");
+        assert!(detail.contains("空间检查 · C:\\"), "{detail}");
+        for leaked in [
+            "Finalized",
+            "PcmProgress",
+            "out_time_us",
+            "odd for button",
+            "\"Action\"",
+            "{",
+        ] {
+            assert!(!detail.contains(leaked), "leaked {leaked} in: {detail}");
+        }
+
+        let summary = logs.render(Lang::Zh, false, false).to_owned();
+        assert!(summary.contains("空间检查 · C:\\"), "{summary}");
+        assert!(!summary.contains('{'), "{summary}");
     }
 
     #[test]

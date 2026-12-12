@@ -3,7 +3,6 @@
 //! No orchestration or log rules live here: Flutter passes a desktop-compatible
 //! profile JSON and the binding calls the shared `dvda_core::gui` task sequence
 //! and `dvda_core::log_view` formatting, forwarding progress and cancellation.
-use std::collections::VecDeque;
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
@@ -15,7 +14,7 @@ use dvda_core::gui;
 use dvda_native::media::Callbacks;
 use flutter_rust_bridge::frb;
 
-static LOG: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
+static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// Monotonic counter starting at 1 so `last_revision == 0` always fetches the initial log.
 static LOG_REVISION: AtomicU64 = AtomicU64::new(1);
 // Admission and cancellation share one atomic so starting a task cannot erase a
@@ -126,7 +125,7 @@ fn clear_log() {
     }
 }
 
-fn join_log(log: &VecDeque<String>) -> String {
+fn join_log(log: &[String]) -> String {
     if log.is_empty() {
         return String::new();
     }
@@ -144,16 +143,14 @@ fn join_log(log: &VecDeque<String>) -> String {
 fn push_log(text: &str) {
     // Raw lines only: classification, hiding and localization are shared in
     // `dvda_core::log_view` and applied by the GUI through `format_log`.
-    // The shared noise rules keep decoder chatter out of the 300-line ring
-    // without ever dropping real problem lines.
-    if dvda_core::log_view::is_diagnostic_noise(text) {
+    // Skip diagnostic noise, high-frequency activity-only progress lines, and
+    // unrendered structured payloads so the full task log stays visible from
+    // start to finish without dropping early entries.
+    if dvda_core::log_view::should_skip_log_buffer(text) {
         return;
     }
     if let Ok(mut log) = LOG.lock() {
-        while log.len() >= 300 {
-            log.pop_front();
-        }
-        log.push_back(text.to_owned());
+        log.push(text.to_owned());
         LOG_REVISION.fetch_add(1, Ordering::Release);
     }
 }
@@ -215,9 +212,11 @@ impl Callbacks for Forward {
         if trimmed.is_empty() {
             return;
         }
-        // Only structured events drive the progress line; raw tool output must
-        // not overwrite the readable status.
-        if trimmed.starts_with("[TASK]") || trimmed.starts_with('{') {
+        // Only renderable structured events drive the progress line; raw tool
+        // output and internal control payloads must not overwrite the status.
+        if (trimmed.starts_with("[TASK]") || trimmed.starts_with('{'))
+            && !dvda_core::log_view::is_hidden_activity(trimmed)
+        {
             set_text(trimmed);
         }
         // Structured events also belong to the detailed log; the GUI renders
@@ -1081,6 +1080,32 @@ mod tests {
             formatted.text
         );
         assert!(!formatted.text.contains("\"Action\""), "{}", formatted.text);
+    }
+
+    #[test]
+    fn bridge_log_retains_full_history_and_skips_progress_and_finalized_json() {
+        let _guard = API_TEST_LOCK.lock().unwrap();
+        clear_log();
+        set_text("");
+        let mut forward = Forward::stage(0, PROGRESS_TOTAL);
+        for index in 0..400 {
+            forward.emit(1, &format!("[build] step {index}"));
+        }
+        let progress = r#"{"Kind":"PcmProgress","Name":"song.flac","Value":60}"#;
+        let finalized = r#"{"Kind":"Finalized","Track":0,"Name":"song.flac","Value":null}"#;
+        forward.emit(5, progress);
+        forward.emit(5, finalized);
+
+        let snapshot = progress_snapshot(0);
+        assert!(snapshot.log.contains("[build] step 0"), "{}", snapshot.log);
+        assert!(
+            snapshot.log.contains("[build] step 399"),
+            "{}",
+            snapshot.log
+        );
+        assert!(!snapshot.log.contains("PcmProgress"), "{}", snapshot.log);
+        assert!(!snapshot.log.contains("Finalized"), "{}", snapshot.log);
+        assert_eq!(snapshot.text, progress);
     }
 
     #[test]

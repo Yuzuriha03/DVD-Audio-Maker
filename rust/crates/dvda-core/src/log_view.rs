@@ -239,6 +239,37 @@ pub fn is_hidden_noise(text: &str) -> bool {
         .any(|prefix| text.starts_with(prefix))
 }
 
+/// True when `text` is a raw JSON payload, `[TASK]` wire line, or prefixed
+/// JSON object/array that has no localized rendering and must never be shown
+/// verbatim.
+#[must_use]
+pub fn is_unrendered_structured_payload(text: &str) -> bool {
+    let text = text.trim();
+    if text.starts_with('{') || text.starts_with(task_log::PREFIX) {
+        return true;
+    }
+    let opener = if text.ends_with('}') {
+        '{'
+    } else if text.ends_with(']') {
+        '['
+    } else {
+        return false;
+    };
+    text.match_indices(opener).any(|(index, _)| {
+        serde_json::from_str::<Value>(&text[index..]).is_ok_and(|value| match value {
+            Value::Object(_) => true,
+            Value::Array(items) => {
+                index == 0 || items.iter().any(|item| item.is_object() || item.is_array())
+            }
+            _ => false,
+        })
+    })
+}
+
+fn is_renderable_structured_event(text: &str) -> bool {
+    task_log::parse(text).is_some() || batch_message("en", text).is_some()
+}
+
 /// True for lines that must never enter a GUI/diagnostic log ring.
 ///
 /// Shared by every shell so noise filtering is not duplicated; real problem
@@ -247,6 +278,21 @@ pub fn is_hidden_noise(text: &str) -> bool {
 pub fn is_diagnostic_noise(text: &str) -> bool {
     let text = text.trim();
     is_metric(text) || is_hidden_noise(text)
+}
+
+/// True for lines that should not enter the in-memory GUI log history.
+///
+/// Filters decoder/author chatter, high-frequency activity-only progress
+/// updates (`[PCM]` / `PcmProgress`), and unrendered structured payloads
+/// (`Finalized`, unknown/truncated JSON) while keeping real problem lines
+/// and meaningful stage events.
+#[must_use]
+pub fn should_skip_log_buffer(text: &str) -> bool {
+    let text = text.trim();
+    text.is_empty()
+        || is_diagnostic_noise(text)
+        || activity_only(text)
+        || (is_unrendered_structured_payload(text) && !is_renderable_structured_event(text))
 }
 
 /// True for lines the desktop summary pane drops before its rich messages run
@@ -270,13 +316,14 @@ pub fn is_hidden_summary_detail(text: &str) -> bool {
             .any(|prefix| text.starts_with(prefix))
 }
 
-/// True for lines that must not replace the desktop activity line.
+/// True for lines that must not replace the desktop or mobile activity line.
 #[must_use]
 pub fn is_hidden_activity(text: &str) -> bool {
     let text = text.trim();
-    is_metric(text)
+    text.is_empty()
+        || is_metric(text)
         || is_hidden_noise(text)
-        || serde_json::from_str::<Value>(text).is_ok_and(|value| value["Kind"] == "Finalized")
+        || (is_unrendered_structured_payload(text) && !is_renderable_structured_event(text))
 }
 
 /// True for lines that belong to the readable task log.
@@ -764,7 +811,11 @@ fn batch_template(lang: Lang, kind: &str) -> Option<&'static str> {
 }
 
 fn localize_detail_default(language: &str, detail: &str) -> String {
-    localization::translate(language, detail)
+    let trimmed = detail.trim();
+    if trimmed.is_empty() || is_unrendered_structured_payload(trimmed) {
+        return String::new();
+    }
+    localization::translate(language, trimmed)
 }
 
 /// Renders a batch (`{"Kind":...}`) media event for the readable log.
@@ -792,10 +843,12 @@ pub fn batch_message_with(
     let detail = value.get("Value").unwrap_or(&Value::Null);
     let kind = value.get("Kind")?.as_str()?;
     if kind == "Detail" {
-        return Some(format!(
-            "{name}: {}",
-            localize_detail(language, detail.as_str().unwrap_or_default())
-        ));
+        let localized = localize_detail(language, detail.as_str().unwrap_or_default());
+        let trimmed = localized.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        return Some(format!("{name}: {trimmed}"));
     }
     let lang = Lang::from_code(language);
     let template = batch_template(lang, kind)?;
@@ -852,13 +905,7 @@ pub fn render_line(language: &str, raw: &str) -> String {
     }
     // A structured event that cannot be parsed (for example a truncated wire
     // line) must never be shown verbatim: hide it instead of leaking raw JSON.
-    if text.starts_with('{') || text.starts_with(task_log::PREFIX) {
-        return String::new();
-    }
-    if let Some(index) = text.find(['{', '['])
-        && serde_json::from_str::<Value>(&text[index..])
-            .is_ok_and(|value| value.is_object() || value.is_array())
-    {
+    if is_unrendered_structured_payload(text) {
         return String::new();
     }
     if is_hidden_noise(text) || is_hidden_summary_header(text) || is_hidden_summary_detail(text) {
@@ -987,11 +1034,69 @@ mod tests {
             render_line("zh-CN", "track: {\"Kind\":\"Finalized\",\"Track\":1}"),
             ""
         );
+        assert_eq!(
+            render_line("zh-CN", "[author] {\"Kind\":\"Finalized\",\"Track\":1}"),
+            ""
+        );
+        assert_eq!(
+            render_line(
+                "zh-CN",
+                r#"{"Kind":"Detail","Name":"track","Value":"{\"Kind\":\"Finalized\"}"}"#
+            ),
+            ""
+        );
         assert_eq!(render_line("en", "verify: [{\"event\":\"done\"}]"), "");
         assert_eq!(
             render_line("en", "[verify] complete 1 discs 1 tracks ok"),
             "[verify] complete 1 discs 1 tracks ok"
         );
+        assert_eq!(
+            render_line("zh-CN", "[错误] 音频校验失败 [123]"),
+            "[错误] 音频校验失败 [123]"
+        );
+    }
+
+    #[test]
+    fn buffer_and_activity_filters_hide_json_and_high_frequency_progress() {
+        let finalized = r#"{"Kind":"Finalized","Track":0,"Name":"song.flac","Value":null}"#;
+        let progress = r#"{"Kind":"PcmProgress","Name":"song.flac","Value":50}"#;
+        let encoded = r#"{"Kind":"Encoded","Name":"song.flac","Value":{"Rate":48000,"Bits":24,"Channels":2,"Bytes":123}}"#;
+        let pcm_err = r#"{"Kind":"PcmError","Name":"song.flac","Value":"bad frame"}"#;
+        let truncated_task = r#"[TASK] {"Action":"disc_plan""#;
+        let valid_task = task("disc_plan", "", "");
+
+        for skipped in [
+            "",
+            "out_time_us=123",
+            "[METRIC] speed=1",
+            "WARN: Button y coordinates are odd for button 1",
+            "[PCM] 50%",
+            progress,
+            finalized,
+            r#"{"Bytes":123}"#,
+            r#"[author] {"Kind":"Finalized","Track":0}"#,
+            truncated_task,
+        ] {
+            assert!(should_skip_log_buffer(skipped), "{skipped}");
+        }
+        for kept in [
+            encoded,
+            pcm_err,
+            valid_task.as_str(),
+            "[space] C:\\: MLP 编码输出, required 1 B, available 2 B",
+            "[error] decode failed",
+            "frame=1 speed=1",
+        ] {
+            assert!(!should_skip_log_buffer(kept), "{kept}");
+        }
+
+        assert!(!is_hidden_activity(progress));
+        assert!(!is_hidden_activity(&valid_task));
+        assert!(is_hidden_activity(finalized));
+        assert!(is_hidden_activity(truncated_task));
+        assert!(is_hidden_activity(
+            r#"[author] {"Kind":"Finalized","Track":0}"#
+        ));
     }
 
     #[test]
