@@ -816,8 +816,9 @@ class _ExpressiveFabState extends State<ExpressiveFab> {
                     : null,
                 onHighlightChanged: (value) =>
                     setState(() => _splitPressed = enabled && value),
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(minWidth: 48, minHeight: 64),
+                child: SizedBox(
+                  width: 48,
+                  height: 64,
                   child: Center(
                     child: SpringValue(
                       value: _menuOpen ? 0.5 : 0.0,

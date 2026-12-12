@@ -478,6 +478,48 @@ void main() {
         expect(selected, 1);
       },
     );
+
+    testWidgets(
+      'Split ExpressiveFab stays 64px tall at bottom-end on narrow screens',
+      (tester) async {
+        tester.view.devicePixelRatio = 1.0;
+        tester.view.physicalSize = const Size(360, 800);
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.dark(),
+            home: Scaffold(
+              body: const SizedBox.expand(),
+              floatingActionButton: ExpressiveFab(
+                icon: const Icon(Icons.play_arrow_rounded),
+                label: '继续制作',
+                onPressed: () {},
+                splitMenuItems: <ExpressiveSplitMenuItem>[
+                  ExpressiveSplitMenuItem(
+                    icon: Icons.replay_rounded,
+                    label: '重新制作',
+                    onSelected: () {},
+                  ),
+                ],
+              ),
+              bottomNavigationBar: const SizedBox(height: 80),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final fabRect = tester.getRect(find.byType(ExpressiveFab));
+        final menuRect = tester.getRect(find.byType(MenuAnchor));
+        expect(fabRect.height, closeTo(64.0, 1.0));
+        expect(menuRect.height, closeTo(64.0, 1.0));
+        expect(menuRect.width, closeTo(48.0, 1.0));
+        expect(fabRect.top, greaterThan(500.0));
+      },
+    );
   });
 
   group('ConnectedButtonGroup log filter & LogViewerPage floating toolbar', () {

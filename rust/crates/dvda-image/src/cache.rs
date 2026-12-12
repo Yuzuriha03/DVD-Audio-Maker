@@ -200,9 +200,13 @@ impl std::fmt::Debug for ImageCache {
     }
 }
 
+fn open_regular_file(path: &Path) -> std::io::Result<File> {
+    File::open(path)
+}
+
 impl Default for ImageCache {
     fn default() -> Self {
-        Self::with_opener(File::open)
+        Self::with_opener(open_regular_file)
     }
 }
 
