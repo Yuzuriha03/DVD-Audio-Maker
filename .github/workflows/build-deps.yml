@@ -365,11 +365,13 @@ jobs:
           for lib in avformat avcodec avutil swresample swscale soxr; do
             test -f "$INSTALL_PREFIX/lib/lib${lib}.a"
           done
-          if ! "$TOOLCHAIN/llvm-nm" --defined-only "$INSTALL_PREFIX/lib/libavformat.a" | grep -Eq '(^|[[:space:]])ff_fd_protocol$'; then
+          NM_OUT="$("$TOOLCHAIN/llvm-nm" --defined-only "$INSTALL_PREFIX/lib/libavformat.a")"
+          if ! grep -Eq '(^|[[:space:]])ff_fd_protocol$' <<< "$NM_OUT"; then
             echo "libavformat.a is missing ff_fd_protocol (required for Android SAF fd: access)" >&2
             exit 1
           fi
-          echo "Verified ff_fd_protocol symbol in libavformat.a"
+          echo "Verified protocol symbols in libavformat.a:"
+          grep -E '(^|[[:space:]])ff_(fd|file|pipe)_protocol$' <<< "$NM_OUT"
 
           mkdir -p "$GITHUB_WORKSPACE/dist-deps"
           tar -czf "$GITHUB_WORKSPACE/dist-deps/ffmpeg-android-arm64-static.tar.gz" -C "$INSTALL_PREFIX" .
