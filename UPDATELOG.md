@@ -1,6 +1,6 @@
 # Update log
 
-## v1.3.3 (2026-12-12)
+## v1.3.3 (2026-12-13)
 
 ### 中文
 
@@ -16,13 +16,13 @@
 
 - 应用图标改用 Google 风格圆角方形构图并将光盘圆心严格置于几何正中心，参考 Windows 端光学质感为光盘面增加 120° 立体光影、三叶光学反光、数据轨道细环与透明夹持中心环，同步更新自适应桌面前景/背景矢量、Android 13+ 单色主题轮廓、状态栏通知小图标、品牌图标与「关于」页实时动态重绘（完整兼容 Material You 动态取色）。
 - 新增专用 `dataSync` 前台服务，在长时间编码制作期间可靠维护后台运行与进度通知（含快速完成态同步与后台限制回退），关闭明文 HTTP 流量，并为终态与异常详情补充 TalkBack `liveRegion` 无障碍播报。
-- 加固 SAF 目录导出/相对路径校验、跨边界文件复制回退、私有目录初始化保护、跨线程状态同步、返回手势行为与横竖屏头部溢出适配。
+- 加固 SAF 目录导出/相对路径校验、跨边界文件复制回退、私有目录初始化保护、跨线程状态同步、返回手势行为与横竖屏头部溢出适配；为 Android 内置 FFmpeg 9.1 启用 `fd` 协议并改用 `fcntl(F_DUPFD_CLOEXEC)` + `fstat` + `pread` 统一处理 SAF 描述符音频探测、缓存指纹与菜单封面解码（保持 `dvda-image` 全程无 `unsafe`），收敛 SAF 描述符并发读取上限并修复 AArch64 日志回调 `va_list` ABI、窄屏 Split FAB 纵向拉伸变形及跨音源目录切换时残留「继续制作」与旧任务状态的问题。
 - 升级至 Flutter 3.50.3 与 Dart SDK `^3.13.0`（同步升级 `material_ui 1.13.0` 与 `shared_preferences ^2.5.6`），为 `dvda-android` 发布构建启用 `opt-level = 3` 与 Fat LTO 优化，优化日志面板增量渲染、波形进度条重绘、控制器刷新开销与 SAF 文档 I/O，并同步共用跨平台 JSON/噪声过滤规则且移除 300 行内存日志缓冲上限以保留完整任务日志。
 
 **底层性能、媒体、合规与构建**
 
 - 全链路零本地常驻缓存性能优化：消除 ISO、MLP、校验、日志与断点恢复路径上的无缓冲 I/O 风暴、冗余临时文件 `sync_all` 刷盘及重复哈希计算；优化 Rust MLP 预测/搜索/残差/熵编码热循环、PCM 解码与 FFmpeg 缓冲区复用；重构光栅合成、快速 PNG 掩码、进程内文本/字形布局缓存、Y4M 流式输出、无多余分配的 AOB/SPU 封包路径、查表式 CRC 计算、多页共享内存菜单字体及并行封面预处理。
-- 加固 ISO 解析与工作区租约锁定（支持非 Windows 环境 `flock`、Android `F_DUPFD_CLOEXEC` 及一致的磁盘空间挂载点估算）、MLP 输出路径防遍历与重名拦截、校验多生产端反压队列，以及 FFmpeg/menu/SPU/VM 边界检查。
+- 加固 ISO 解析与工作区租约锁定（支持非 Windows 环境 `flock`、Android `F_DUPFD_CLOEXEC` 及一致的磁盘空间挂载点估算）、按音源目录隔离未完成任务进度并在续跑时刷新 SAF 描述符映射、静默预检阶段可自动修复的 ALAC 缺尾标误报、MLP 输出路径防遍历与重名拦截、校验多生产端反压队列，以及 FFmpeg/menu/SPU/VM 边界检查。
 - 三平台内置静态 FFmpeg 统一升级至 **9.1**（Windows x64、Windows ARM64 与 Android ARM64 全线启用对应架构汇编优化），同步升级 Rust 依赖（含 `rfd 0.18.0`、`unicode-segmentation 1.14` 等传递依赖），并全面校对 `FFMPEG-LICENSE.txt`（FFmpeg 9.1 GPL-3.0-or-later 与 `libsoxr 0.1.3` LGPL-2.1-or-later）、`NOTICE-Image.txt`、`NOTICE-Menu.txt`（附带 Noto CJK SIL OFL 1.1 与 `lzma-rust2` Apache-2.0 全文）及双端第三方声明文本。
 - 收紧 GitHub Actions 工作流权限与独立签名隔离，固定全部引用 Action 至不可变 Commit SHA 并升级至最新版本（`checkout v7.0.1`、`setup-python v7.1.0`、`setup-java v6.3.0`、`upload-artifact v7`、`download-artifact v8`），同时修复 `publish-release` 在复用绿色 CI Android APK 时被跳过的问题。
 
@@ -44,13 +44,13 @@
 
 - Redesigned the rounded-square launcher and in-app emblem with the optical disc centered cleanly at the viewport midpoint and enhanced with Windows-matched 120° ambient lighting, 3-lobe specular reflections, a subtle data track ring, and a translucent clamping hub across adaptive foreground vectors, Android 13+ monochrome icons, notification glyphs, `app_icon.png`, and `ExpressiveAppLogo` (with full Material You dynamic color compatibility).
 - Added a dedicated `dataSync` foreground service (`BuildForegroundService`) for reliable long-running build notifications and completion handoff, disabled cleartext network traffic (`usesCleartextTraffic="false"`), and added TalkBack `liveRegion` announcements for terminal build details.
-- Hardened SAF relative-path validation, private-directory initialization, atomic task state synchronization, back navigation handling, and responsive page headers.
+- Hardened SAF relative-path validation, private-directory initialization, atomic task state synchronization, back navigation handling, and responsive page headers; enabled the FFmpeg 9.1 `fd` protocol on Android ARM64, switched SAF descriptor audio probing, cache fingerprinting, and cover decoding to `fcntl(F_DUPFD_CLOEXEC)` + `fstat` + `pread` (keeping `dvda-image` `#![forbid(unsafe_code)]`), bounded Android SAF descriptor worker concurrency, and fixed AArch64 `va_list` log callback ABI, narrow-screen Split FAB vertical stretching, and stale cancelled/resume state when switching source folders.
 - Upgraded to Flutter 3.50.3 and Dart SDK `^3.13.0` (`material_ui 1.13.0`, `shared_preferences ^2.5.6`), enabled `opt-level = 3` and Fat LTO for `dvda-android` release builds, optimized incremental log rendering, wavy progress indicator repaints, controller refresh overhead, and SAF document I/O, and aligned with shared JSON/noise log filtering while removing the 300-line in-memory log ring cap.
 
 **Performance, Core, Media, Compliance & CI**
 
 - End-to-end performance overhaul with zero persistent local caches: eliminated unbuffered I/O storms, redundant temporary-file `sync_all` calls, and duplicate hashing across ISO, MLP, verification, logging, and resume paths; optimized Rust MLP prediction/search/residual/entropy/encoding hot loops, PCM decoding, and FFmpeg buffer reuse; optimized raster compositing, fast PNG masks, in-memory text/glyph layout caching, streaming Y4M output, allocation-free AOB/SPU packet paths, table-driven CRCs, shared in-memory menu fonts across pages, and parallel cover preparation.
-- Hardened ISO directory traversal/cycle limits, cross-platform workspace leases (`flock` on Unix), `F_DUPFD_CLOEXEC` descriptor duplication on Android, `st_dev` volume-root grouping, non-hardlink copy fallback, MLP output uniqueness checks, bounded verification backpressure, and FFmpeg/menu SPU & VM bounds checks.
+- Hardened ISO directory traversal/cycle limits, cross-platform workspace leases (`flock` on Unix), `F_DUPFD_CLOEXEC` descriptor duplication on Android, source-folder-scoped unfinished progress with live SAF descriptor refresh on resume, pre-repair suppression of speculative decode stderr for repairable ALAC tracks, `st_dev` volume-root grouping, non-hardlink copy fallback, MLP output uniqueness checks, bounded verification backpressure, and FFmpeg/menu SPU & VM bounds checks.
 - Upgraded bundled static FFmpeg to **9.1** across all three platforms (with architecture-specific assembly enabled on Windows x64, Windows ARM64, and Android ARM64), updated Rust dependencies (`rfd 0.18.0`, `unicode-segmentation 1.14`, transitive crates), and aligned `FFMPEG-LICENSE.txt` (GPL-3.0-or-later FFmpeg 9.1 + LGPL-2.1-or-later `libsoxr 0.1.3`), `NOTICE-Image.txt`, `NOTICE-Menu.txt` (including SIL OFL 1.1 and Apache-2.0 for `lzma-rust2`), and third-party attribution files across Windows and Android.
 - Scoped GitHub Actions workflow permissions, isolated APK signing artifacts, pinned updated workflow actions to immutable commit SHAs (`checkout v7.0.1`, `setup-python v7.1.0`, `setup-java v6.3.0`, `upload-artifact v7`, `download-artifact v8`), and fixed `publish-release` skipping when reusing a green CI Android APK.
 
@@ -72,13 +72,13 @@
 
 - 角丸スクエアアイコン全体の光学ディスク中心をキャンバス中央に揃えて再設計し、Windows 版と調和する 120° 立体ライティング、3 葉の光学反射、データトラック細環、半透明クランプハブを加えて、108dp アダプティブアイコン、`monochrome` シルエット、通知アイコン、`app_icon.png`、およびアプリ内 `ExpressiveAppLogo` を同期更新しました（Material You ダイナミックカラー完全対応）。
 - 長時間ビルドを安定動作させる `dataSync` フォアグラウンドサービス（`BuildForegroundService`）を導入して高速完了時の通知競合を解消し、平文 HTTP 通信（`usesCleartextTraffic="false"`）を無効化するとともに、終了状態詳細の TalkBack `liveRegion` 読み上げを追加しました。
-- SAF パス検証、プライベートディレクトリの初期化保護、スレッド間状態同期、戻るナビゲーションおよび画面ヘッダーのレイアウト適応を強化しました。
+- SAF パス検証、プライベートディレクトリの初期化保護、スレッド間状態同期、戻るナビゲーションおよび画面ヘッダーのレイアウト適応を強化しました。あわせて Android ARM64 内蔵 FFmpeg 9.1 で `fd` プロトコルを有効化し、SAF 記述子の音声解析・キャッシュ指紋・カバー画像デコードを `fcntl(F_DUPFD_CLOEXEC)` + `fstat` + `pread` ベースへ統一（`dvda-image` の `unsafe` 禁止を維持）、SAF 記述子並列数の上限制御、AArch64 ログコールバックの `va_list` ABI 修正、狭幅画面での Split FAB 縦伸び不具合、および音源フォルダ切替時に以前の未完了・キャンセル状態が残留する問題を修正しました。
 - Flutter 3.50.3 および Dart SDK `^3.13.0`（`material_ui 1.13.0`・`shared_preferences ^2.5.6`）へ更新し、`dvda-android` リリースビルドで `opt-level = 3` と Fat LTO を有効化するとともに、ログパネルの増分描画、波形プログレスバーの再描画、コントローラー更新処理、および SAF ドキュメント I/O を最適化しました。さらに共通の JSON／ノイズフィルタリングへ統一し、300 行のメモリ内ログ上限を撤廃しています。
 
 **パフォーマンス・コア基盤・ライセンス・CI**
 
 - ローカル永続キャッシュを一切残さずに処理全体を高速化しました。ISO / MLP / 検証 / ログ / レジューム処理における無緩衝 I/O・過剰な `sync_all` 呼び出し・重複ハッシュ計算を削減し、Rust MLP の予測・探索・残差・エントロピー・エンコード処理、PCM デコードおよび FFmpeg バッファ再利用を最適化しました。さらにラスター合成、高速 PNG マスク生成、メモリ内テキスト/グリフレイアウトキャッシュ、Y4M ストリーミング出力、低アロケーションの AOB/SPU パケット処理、テーブル駆動 CRC、複数メニューページ間でのフォントメモリ共有、およびカバー画像の並列前処理を実装しています。
-- ISO 構造検証、クロスプラットフォームのワークスペース排他ロック（Unix `flock` 対応）、Android での `F_DUPFD_CLOEXEC` 複製、ボリューム単位の空き容量集約、MLP 出力重複検証、検証バックプレッシャー制御、および FFmpeg / メニュー SPU・VM の境界チェックを強化しました。
+- ISO 構造検証、クロスプラットフォームのワークスペース排他ロック（Unix `flock` 対応）、Android での `F_DUPFD_CLOEXEC` 複製、音源フォルダ単位の未完了進捗分離と再開時の最新 SAF 記述子引き継ぎ、自動修復可能な ALAC 曲の事前検査エラー出力抑制、ボリューム単位の空き容量集約、MLP 出力重複検証、検証バックプレッシャー制御、および FFmpeg / メニュー SPU・VM の境界チェックを強化しました。
 - 3 プラットフォームの内蔵静的 FFmpeg を **9.1** へ刷新して各アーキテクチャ向けアセンブリ最適化を有効化し、Rust 依存クレート（`rfd 0.18.0`、`unicode-segmentation 1.14` ほか）を更新するとともに、`FFMPEG-LICENSE.txt`（FFmpeg 9.1 GPL-3.0-or-later と `libsoxr 0.1.3` LGPL-2.1-or-later）、`NOTICE-Image.txt`、`NOTICE-Menu.txt`（Noto CJK SIL OFL 1.1 および `lzma-rust2` Apache-2.0 全文を含む）と各種サードパーティ表記を現行構成に一致させました。
 - GitHub Actions の最小権限設定と署名分離を徹底して利用 Action（`checkout v7.0.1`、`setup-python v7.1.0`、`setup-java v6.3.0`、`upload-artifact v7`、`download-artifact v8`）を新しいコミット SHA で固定し、合格済み CI の Android APK 再利用時に `publish-release` がスキップされる不具合を修正しました。
 
