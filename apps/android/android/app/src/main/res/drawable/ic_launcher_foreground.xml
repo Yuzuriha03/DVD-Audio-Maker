@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
@@ -8,6 +9,112 @@
         android:fillColor="@color/ic_logo_disc"
         android:fillType="evenOdd"
         android:pathData="M 58.87,78.01 A 24.50,24.50 0 1,1 78.01,58.87 A 8.20,8.20 0 0,0 72.80,57.00 L 65.20,57.00 A 8.20,8.20 0 0,0 57.00,65.20 L 57.00,72.80 A 8.20,8.20 0 0,0 58.87,78.01 Z M 60.00,54.00 A 6.00,6.00 0 1,0 48.00,54.00 A 6.00,6.00 0 1,0 60.00,54.00 Z" />
+    <!-- 120-degree ambient lighting sheen matching the Windows optical disc -->
+    <path
+        android:fillType="evenOdd"
+        android:pathData="M 58.87,78.01 A 24.50,24.50 0 1,1 78.01,58.87 A 8.20,8.20 0 0,0 72.80,57.00 L 65.20,57.00 A 8.20,8.20 0 0,0 57.00,65.20 L 57.00,72.80 A 8.20,8.20 0 0,0 58.87,78.01 Z M 60.00,54.00 A 6.00,6.00 0 1,0 48.00,54.00 A 6.00,6.00 0 1,0 60.00,54.00 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="68.06"
+                android:endY="76.23"
+                android:startX="39.94"
+                android:startY="31.77"
+                android:type="linear">
+                <item
+                    android:color="@color/ic_logo_ambient_light"
+                    android:offset="0.0" />
+                <item
+                    android:color="#00FFFFFF"
+                    android:offset="0.42" />
+                <item
+                    android:color="@color/ic_logo_ambient_shadow"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Soft 3-lobe optical reflections matching assets/dvd-audio-maker.svg -->
+    <path
+        android:pathData="M 48.20,52.45 L 30.34,47.65 A 24.50,24.50 0 0,1 48.90,30.04 L 52.75,48.13 A 6.00,6.00 0 0,0 48.20,52.45 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="55.59"
+                android:endY="55.59"
+                android:startX="34.26"
+                android:startY="36.53"
+                android:type="linear">
+                <item
+                    android:color="@color/ic_logo_sheen_tl_start"
+                    android:offset="0.0" />
+                <item
+                    android:color="@color/ic_logo_sheen_tl_mid"
+                    android:offset="0.55" />
+                <item
+                    android:color="#0088CEFF"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path
+        android:pathData="M 56.05,48.36 L 62.38,30.98 A 24.50,24.50 0 0,1 77.66,47.65 L 59.80,52.45 A 6.00,6.00 0 0,0 56.05,48.36 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="54.00"
+                android:endY="54.00"
+                android:startX="72.83"
+                android:startY="38.35"
+                android:type="linear">
+                <item
+                    android:color="@color/ic_logo_sheen_tr_start"
+                    android:offset="0.0" />
+                <item
+                    android:color="@color/ic_logo_sheen_tr_mid"
+                    android:offset="0.55" />
+                <item
+                    android:color="#00FFFFFF"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path
+        android:pathData="M 52.45,59.80 L 47.65,77.66 A 24.50,24.50 0 0,1 30.70,61.57 L 48.29,55.85 A 6.00,6.00 0 0,0 52.45,59.80 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="54.00"
+                android:endY="54.00"
+                android:startX="37.21"
+                android:startY="71.69"
+                android:type="linear">
+                <item
+                    android:color="@color/ic_logo_sheen_bl_start"
+                    android:offset="0.0" />
+                <item
+                    android:color="@color/ic_logo_sheen_bl_mid"
+                    android:offset="0.55" />
+                <item
+                    android:color="#00FFFFFF"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Subtle data track ring (pure filled arc, notched by moat) -->
+    <path
+        android:fillColor="@color/ic_logo_track_ring"
+        android:pathData="M 57.00,71.17 A 17.43,17.43 0 1,1 71.17,57.00 L 70.78,57.00 A 17.05,17.05 0 1,0 57.00,70.78 Z" />
+    <!-- Translucent acrylic clamping hub ring around spindle hole -->
+    <path
+        android:fillType="evenOdd"
+        android:pathData="M 57.25,63.19 A 9.75,9.75 0 1,1 63.19,57.25 A 8.20,8.20 0 0,0 57.25,63.19 Z M 60.00,54.00 A 6.00,6.00 0 1,0 48.00,54.00 A 6.00,6.00 0 1,0 60.00,54.00 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endColor="@color/ic_logo_hub_end"
+                android:endX="60.81"
+                android:endY="62.39"
+                android:startColor="@color/ic_logo_hub_start"
+                android:startX="47.19"
+                android:startY="45.61"
+                android:type="linear" />
+        </aapt:attr>
+    </path>
     <path
         android:fillColor="@color/ic_logo_badge"
         android:pathData="M 65.20,59.00 L 72.80,59.00 A 6.20,6.20 0 0,1 79.00,65.20 L 79.00,72.80 A 6.20,6.20 0 0,1 72.80,79.00 L 65.20,79.00 A 6.20,6.20 0 0,1 59.00,72.80 L 59.00,65.20 A 6.20,6.20 0 0,1 65.20,59.00 Z" />

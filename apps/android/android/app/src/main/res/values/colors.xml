@@ -2,6 +2,17 @@
 <resources>
     <color name="ic_logo_bg">#EAF5FC</color>
     <color name="ic_logo_disc">#006685</color>
+    <color name="ic_logo_ambient_light">#2EFFFFFF</color>
+    <color name="ic_logo_ambient_shadow">#26001E38</color>
+    <color name="ic_logo_sheen_tl_start">#8AFFFFFF</color>
+    <color name="ic_logo_sheen_tl_mid">#2EC9ECFF</color>
+    <color name="ic_logo_sheen_tr_start">#5760E8D8</color>
+    <color name="ic_logo_sheen_tr_mid">#245CC8FF</color>
+    <color name="ic_logo_sheen_bl_start">#4D7FD8FF</color>
+    <color name="ic_logo_sheen_bl_mid">#1A4FA7EE</color>
+    <color name="ic_logo_track_ring">#38FFFFFF</color>
+    <color name="ic_logo_hub_start">#85E4F4FF</color>
+    <color name="ic_logo_hub_end">#388FC9F8</color>
     <color name="ic_logo_badge">#475E8A</color>
     <color name="ic_logo_bars">#FFFFFF</color>
     <color name="ic_splash_bg">#F4FAFF</color>

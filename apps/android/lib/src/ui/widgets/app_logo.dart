@@ -1,3 +1,6 @@
+import 'dart:math' as math;
+import 'dart:ui' as ui;
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -6,11 +9,12 @@ import 'motion.dart';
 /// Dynamic Google-style rounded-square brand mark for DVD-Audio Maker.
 ///
 /// Mirrors the Android 108dp adaptive launcher icon geometry (flat tonal
-/// rounded-square tile + smooth circular optical disc with clean spindle cutout
-/// + negative-space moat + rounded-square 4-bar equalizer badge) while binding
-/// every tone live to [ThemeData.colorScheme] so the emblem updates
-/// instantaneously with 5-seed Material You wallpaper changes, light/dark mode,
-/// and the Dynamic Color toggle.
+/// rounded-square tile + smooth circular optical disc with subtle angled
+/// specular reflections and clean spindle cutout + negative-space moat +
+/// rounded-square 4-bar equalizer badge) while binding every tone live to
+/// [ThemeData.colorScheme] so the emblem updates instantaneously with 5-seed
+/// Material You wallpaper changes, light/dark mode, and the Dynamic Color
+/// toggle.
 class ExpressiveAppLogo extends StatefulWidget {
   const ExpressiveAppLogo({
     super.key,
@@ -42,6 +46,17 @@ class _ExpressiveAppLogoState extends State<ExpressiveAppLogo> {
     final palette = ExpressiveLogoPalette(
       background: dark ? scheme.onPrimary : scheme.surfaceContainerLow,
       disc: scheme.primary,
+      ambientLight: dark ? const Color(0x33FFFFFF) : const Color(0x2EFFFFFF),
+      ambientShadow: dark ? const Color(0x33001E38) : const Color(0x26001E38),
+      sheenTlStart: dark ? const Color(0x99FFFFFF) : const Color(0x8AFFFFFF),
+      sheenTlMid: dark ? const Color(0x38C9ECFF) : const Color(0x2EC9ECFF),
+      sheenTrStart: dark ? const Color(0x6660E8D8) : const Color(0x5760E8D8),
+      sheenTrMid: dark ? const Color(0x2E5CC8FF) : const Color(0x245CC8FF),
+      sheenBlStart: dark ? const Color(0x5C7FD8FF) : const Color(0x4D7FD8FF),
+      sheenBlMid: dark ? const Color(0x244FA7EE) : const Color(0x1A4FA7EE),
+      trackRing: dark ? const Color(0x42FFFFFF) : const Color(0x38FFFFFF),
+      hubStart: dark ? const Color(0x7AE4F4FF) : const Color(0x85E4F4FF),
+      hubEnd: dark ? const Color(0x338FC9F8) : const Color(0x388FC9F8),
       badge: scheme.tertiary,
       bars: scheme.onTertiary,
       border: scheme.outlineVariant.withAlpha(dark ? 110 : 80),
@@ -82,6 +97,17 @@ class ExpressiveLogoPalette {
   const ExpressiveLogoPalette({
     required this.background,
     required this.disc,
+    required this.ambientLight,
+    required this.ambientShadow,
+    required this.sheenTlStart,
+    required this.sheenTlMid,
+    required this.sheenTrStart,
+    required this.sheenTrMid,
+    required this.sheenBlStart,
+    required this.sheenBlMid,
+    required this.trackRing,
+    required this.hubStart,
+    required this.hubEnd,
     required this.badge,
     required this.bars,
     required this.border,
@@ -89,6 +115,17 @@ class ExpressiveLogoPalette {
 
   final Color background;
   final Color disc;
+  final Color ambientLight;
+  final Color ambientShadow;
+  final Color sheenTlStart;
+  final Color sheenTlMid;
+  final Color sheenTrStart;
+  final Color sheenTrMid;
+  final Color sheenBlStart;
+  final Color sheenBlMid;
+  final Color trackRing;
+  final Color hubStart;
+  final Color hubEnd;
   final Color badge;
   final Color bars;
   final Color border;
@@ -99,12 +136,40 @@ class ExpressiveLogoPalette {
       other is ExpressiveLogoPalette &&
           other.background == background &&
           other.disc == disc &&
+          other.ambientLight == ambientLight &&
+          other.ambientShadow == ambientShadow &&
+          other.sheenTlStart == sheenTlStart &&
+          other.sheenTlMid == sheenTlMid &&
+          other.sheenTrStart == sheenTrStart &&
+          other.sheenTrMid == sheenTrMid &&
+          other.sheenBlStart == sheenBlStart &&
+          other.sheenBlMid == sheenBlMid &&
+          other.trackRing == trackRing &&
+          other.hubStart == hubStart &&
+          other.hubEnd == hubEnd &&
           other.badge == badge &&
           other.bars == bars &&
           other.border == border;
 
   @override
-  int get hashCode => Object.hash(background, disc, badge, bars, border);
+  int get hashCode => Object.hash(
+    background,
+    disc,
+    ambientLight,
+    ambientShadow,
+    sheenTlStart,
+    sheenTlMid,
+    sheenTrStart,
+    sheenTrMid,
+    sheenBlStart,
+    sheenBlMid,
+    trackRing,
+    hubStart,
+    hubEnd,
+    badge,
+    bars,
+    border,
+  );
 }
 
 class ExpressiveAppLogoPainter extends CustomPainter {
@@ -119,6 +184,9 @@ class ExpressiveAppLogoPainter extends CustomPainter {
   static const double _discCy = 54.0;
   static const double _discR = 24.5;
   static const double _spindleR = 6.0;
+  static const double _hubR = 9.75;
+  static const double _trackOutR = 17.43;
+  static const double _trackInR = 17.05;
 
   static const List<List<double>> _barRects = <List<double>>[
     <double>[62.50, 65.80, 64.70, 72.20],
@@ -173,6 +241,104 @@ class ExpressiveAppLogoPainter extends CustomPainter {
       moatPath,
     );
     canvas.drawPath(discPath, Paint()..color = palette.disc);
+
+    // 2b. Windows-matched optical reflections, track ring, and clamping hub
+    // clipped strictly to the disc silhouette (no strokes, crisp moat gap).
+    canvas.save();
+    canvas.clipPath(discPath);
+    canvas.drawPath(
+      discPath,
+      Paint()
+        ..shader = ui.Gradient.linear(
+          map(39.94, 31.77),
+          map(68.06, 76.23),
+          <Color>[
+            palette.ambientLight,
+            const Color(0x00FFFFFF),
+            palette.ambientShadow,
+          ],
+          const <double>[0.0, 0.42, 1.0],
+        ),
+    );
+    final outerRect = Rect.fromCircle(
+      center: discCenter,
+      radius: _discR * scale,
+    );
+    void paintWedge(
+      double startDeg,
+      double endDeg,
+      Offset gradStart,
+      Offset gradEnd,
+      Color c0,
+      Color cMid,
+      Color cEnd,
+    ) {
+      final startRad = startDeg * math.pi / 180.0;
+      final sweepRad = (endDeg - startDeg) * math.pi / 180.0;
+      final wedge = Path()
+        ..moveTo(discCenter.dx, discCenter.dy)
+        ..arcTo(outerRect, startRad, sweepRad, false)
+        ..close();
+      canvas.drawPath(
+        wedge,
+        Paint()
+          ..shader = ui.Gradient.linear(
+            gradStart,
+            gradEnd,
+            <Color>[c0, cMid, cEnd],
+            const <double>[0.0, 0.55, 1.0],
+          ),
+      );
+    }
+
+    paintWedge(
+      195.01,
+      257.99,
+      map(34.26, 36.53),
+      map(55.59, 55.59),
+      palette.sheenTlStart,
+      palette.sheenTlMid,
+      const Color(0x0088CEFF),
+    );
+    paintWedge(
+      289.99,
+      344.99,
+      map(72.83, 38.35),
+      map(54.00, 54.00),
+      palette.sheenTrStart,
+      palette.sheenTrMid,
+      const Color(0x00FFFFFF),
+    );
+    paintWedge(
+      105.01,
+      162.00,
+      map(37.21, 71.69),
+      map(54.00, 54.00),
+      palette.sheenBlStart,
+      palette.sheenBlMid,
+      const Color(0x00FFFFFF),
+    );
+
+    final trackPath = Path()
+      ..fillType = PathFillType.evenOdd
+      ..addOval(Rect.fromCircle(center: discCenter, radius: _trackOutR * scale))
+      ..addOval(Rect.fromCircle(center: discCenter, radius: _trackInR * scale));
+    canvas.drawPath(trackPath, Paint()..color = palette.trackRing);
+
+    final hubPath = Path()
+      ..fillType = PathFillType.evenOdd
+      ..addOval(Rect.fromCircle(center: discCenter, radius: _hubR * scale))
+      ..addOval(Rect.fromCircle(center: discCenter, radius: _spindleR * scale));
+    canvas.drawPath(
+      hubPath,
+      Paint()
+        ..shader = ui.Gradient.linear(
+          map(47.19, 45.61),
+          map(60.81, 62.39),
+          <Color>[palette.hubStart, palette.hubEnd],
+        ),
+    );
+    canvas.restore();
 
     // 3. Rounded-square audio equalizer badge
     final badgeRRect = RRect.fromRectAndRadius(

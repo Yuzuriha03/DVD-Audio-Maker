@@ -1068,6 +1068,10 @@ void main() {
           darkPainter.palette.badge,
           AppTheme.dark().colorScheme.tertiary,
         );
+        expect(
+          darkPainter.palette.sheenTlStart.a,
+          greaterThan(lightPainter.palette.sheenTlStart.a),
+        );
 
         const greenPalette = SystemDynamicPalette(
           primary: Color(0xFF2E7D32),
@@ -1125,6 +1129,13 @@ void main() {
           '${resDir.path}/drawable/ic_launcher_foreground.xml',
         ).readAsStringSync();
         expect(fgXml, contains('@color/ic_logo_disc'));
+        expect(fgXml, contains('@color/ic_logo_ambient_light'));
+        expect(fgXml, contains('@color/ic_logo_sheen_tl_start'));
+        expect(fgXml, contains('@color/ic_logo_sheen_tr_start'));
+        expect(fgXml, contains('@color/ic_logo_sheen_bl_start'));
+        expect(fgXml, contains('@color/ic_logo_track_ring'));
+        expect(fgXml, contains('@color/ic_logo_hub_start'));
+        expect(fgXml, contains('android:type="linear"'));
         expect(fgXml, contains('@color/ic_logo_badge'));
         expect(fgXml, contains('@color/ic_logo_bars'));
         expect(fgXml, isNot(contains('stroke')));

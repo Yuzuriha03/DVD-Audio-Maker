@@ -27,6 +27,9 @@ SUPERSAMPLE = 2048
 DISC_CX, DISC_CY = 54.0, 54.0
 DISC_R = 24.5
 SPINDLE_R = 6.0
+HUB_R = 9.75
+TRACK_OUT_R = 17.43
+TRACK_IN_R = 17.05
 MOAT = (57.0, 57.0, 81.0, 81.0, 8.2)
 BADGE = (59.0, 59.0, 79.0, 79.0, 6.2)
 BAR_R = 1.1
@@ -42,6 +45,115 @@ LIGHT_BG = (0xEA, 0xF5, 0xFC, 255)
 LIGHT_DISC = (0x00, 0x66, 0x85, 255)
 LIGHT_BADGE = (0x47, 0x5E, 0x8A, 255)
 LIGHT_BARS = (0xFF, 0xFF, 0xFF, 255)
+
+# Windows-matched optical reflections, ambient lighting, track ring, and hub ring.
+# Mirrors res/drawable/ic_launcher_foreground.xml & res/values/colors.xml.
+AMBIENT_STOPS = (
+    (0.0, (0xFF, 0xFF, 0xFF, 0x2E)),
+    (0.42, (0xFF, 0xFF, 0xFF, 0x00)),
+    (1.0, (0x00, 0x1E, 0x38, 0x26)),
+)
+DISC_SHEENS = (
+    (
+        195.01,
+        257.99,
+        (34.26, 36.53),
+        (55.59, 55.59),
+        (
+            (0.0, (0xFF, 0xFF, 0xFF, 0x8A)),
+            (0.55, (0xC9, 0xEC, 0xFF, 0x2E)),
+            (1.0, (0x88, 0xCE, 0xFF, 0x00)),
+        ),
+    ),
+    (
+        289.99,
+        344.99,
+        (72.83, 38.35),
+        (54.00, 54.00),
+        (
+            (0.0, (0x60, 0xE8, 0xD8, 0x57)),
+            (0.55, (0x5C, 0xC8, 0xFF, 0x24)),
+            (1.0, (0xFF, 0xFF, 0xFF, 0x00)),
+        ),
+    ),
+    (
+        105.01,
+        162.00,
+        (37.21, 71.69),
+        (54.00, 54.00),
+        (
+            (0.0, (0x7F, 0xD8, 0xFF, 0x4D)),
+            (0.55, (0x4F, 0xA7, 0xEE, 0x1A)),
+            (1.0, (0xFF, 0xFF, 0xFF, 0x00)),
+        ),
+    ),
+)
+TRACK_RING_COLOR = (0xFF, 0xFF, 0xFF, 0x38)
+HUB_STOPS = (
+    (0.0, (0xE4, 0xF4, 0xFF, 0x85)),
+    (1.0, (0x8F, 0xC9, 0xF8, 0x38)),
+)
+
+
+def _linear_gradient_rgba(
+    canvas_size: int,
+    start_xy: tuple[float, float],
+    end_xy: tuple[float, float],
+    stops: tuple[tuple[float, tuple[int, int, int, int]], ...],
+    grid_size: int = 256,
+) -> Image.Image:
+    """Render a multi-stop RGBA linear gradient on a low-res grid and upscale smoothly."""
+    ratio = grid_size / canvas_size
+    sx, sy = start_xy[0] * ratio, start_xy[1] * ratio
+    ex, ey = end_xy[0] * ratio, end_xy[1] * ratio
+    dx, dy = ex - sx, ey - sy
+    inv_len2 = 1.0 / (dx * dx + dy * dy)
+
+    # Precompute a 256-entry LUT along t in [0, 1] for fast per-pixel lookup
+    lut: list[tuple[int, int, int, int]] = []
+    for i in range(256):
+        t = i / 255.0
+        for s_idx in range(len(stops) - 1):
+            t0, c0 = stops[s_idx]
+            t1, c1 = stops[s_idx + 1]
+            if t <= t1 or s_idx == len(stops) - 2:
+                f = 0.0 if t1 <= t0 else max(0.0, min(1.0, (t - t0) / (t1 - t0)))
+                lut.append(
+                    (
+                        int(round(c0[0] + (c1[0] - c0[0]) * f)),
+                        int(round(c0[1] + (c1[1] - c0[1]) * f)),
+                        int(round(c0[2] + (c1[2] - c0[2]) * f)),
+                        int(round(c0[3] + (c1[3] - c0[3]) * f)),
+                    )
+                )
+                break
+
+    buf = bytearray(grid_size * grid_size * 4)
+    offset = 0
+    for y in range(grid_size):
+        base_dot = (y + 0.5 - sy) * dy
+        for x in range(grid_size):
+            t = ((x + 0.5 - sx) * dx + base_dot) * inv_len2
+            idx = 0 if t <= 0.0 else (255 if t >= 1.0 else int(t * 255.0 + 0.5))
+            r, g, b, a = lut[idx]
+            buf[offset] = r
+            buf[offset + 1] = g
+            buf[offset + 2] = b
+            buf[offset + 3] = a
+            offset += 4
+    small = Image.frombytes("RGBA", (grid_size, grid_size), bytes(buf))
+    return small.resize((canvas_size, canvas_size), Image.Resampling.BILINEAR)
+
+
+def _composite_masked_gradient(
+    base: Image.Image,
+    mask: Image.Image,
+    gradient: Image.Image,
+) -> Image.Image:
+    """Alpha-composite a gradient clipped by a grayscale supersampled mask."""
+    r, g, b, ga = gradient.split()
+    clipped = Image.merge("RGBA", (r, g, b, ImageChops.multiply(ga, mask)))
+    return Image.alpha_composite(base, clipped)
 
 
 def render_master_launcher(canvas_size: int = SUPERSAMPLE) -> Image.Image:
@@ -79,6 +191,48 @@ def render_master_launcher(canvas_size: int = SUPERSAMPLE) -> Image.Image:
     disc_layer = Image.new("RGBA", (canvas_size, canvas_size), LIGHT_DISC[:3] + (0,))
     disc_layer.putalpha(disc_alpha)
     comp = Image.alpha_composite(comp, disc_layer)
+
+    # 120-degree ambient lighting sheen clipped to the disc silhouette
+    ambient_grad = _linear_gradient_rgba(
+        canvas_size, px(39.94, 31.77), px(68.06, 76.23), AMBIENT_STOPS
+    )
+    comp = _composite_masked_gradient(comp, disc_alpha, ambient_grad)
+
+    # Windows-matched 3-lobe optical disc reflections clipped to the disc
+    disc_box = box(DISC_CX - DISC_R, DISC_CY - DISC_R, DISC_CX + DISC_R, DISC_CY + DISC_R)
+    for start_deg, end_deg, g_start, g_end, stops in DISC_SHEENS:
+        wedge_mask = Image.new("L", (canvas_size, canvas_size), 0)
+        ImageDraw.Draw(wedge_mask).pieslice(disc_box, start=start_deg, end=end_deg, fill=255)
+        clipped_mask = ImageChops.multiply(wedge_mask, disc_alpha)
+        grad = _linear_gradient_rgba(canvas_size, px(*g_start), px(*g_end), stops)
+        comp = _composite_masked_gradient(comp, clipped_mask, grad)
+
+    # Subtle data track ring clipped to the disc
+    track_mask = Image.new("L", (canvas_size, canvas_size), 0)
+    td = ImageDraw.Draw(track_mask)
+    td.ellipse(
+        box(DISC_CX - TRACK_OUT_R, DISC_CY - TRACK_OUT_R, DISC_CX + TRACK_OUT_R, DISC_CY + TRACK_OUT_R),
+        fill=255,
+    )
+    td.ellipse(
+        box(DISC_CX - TRACK_IN_R, DISC_CY - TRACK_IN_R, DISC_CX + TRACK_IN_R, DISC_CY + TRACK_IN_R),
+        fill=0,
+    )
+    track_alpha = ImageChops.multiply(
+        ImageChops.multiply(track_mask, disc_alpha),
+        Image.new("L", (canvas_size, canvas_size), TRACK_RING_COLOR[3]),
+    )
+    track_layer = Image.new("RGBA", (canvas_size, canvas_size), TRACK_RING_COLOR[:3] + (0,))
+    track_layer.putalpha(track_alpha)
+    comp = Image.alpha_composite(comp, track_layer)
+
+    # Translucent clamping hub ring clipped to the disc
+    hub_mask = Image.new("L", (canvas_size, canvas_size), 0)
+    hd = ImageDraw.Draw(hub_mask)
+    hd.ellipse(box(DISC_CX - HUB_R, DISC_CY - HUB_R, DISC_CX + HUB_R, DISC_CY + HUB_R), fill=255)
+    hub_clipped = ImageChops.multiply(hub_mask, disc_alpha)
+    hub_grad = _linear_gradient_rgba(canvas_size, px(47.19, 45.61), px(60.81, 62.39), HUB_STOPS)
+    comp = _composite_masked_gradient(comp, hub_clipped, hub_grad)
 
     # Rounded-square equalizer badge + 4 crisp vertical pill bars
     fg = ImageDraw.Draw(comp)
