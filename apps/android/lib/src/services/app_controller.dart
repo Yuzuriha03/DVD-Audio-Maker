@@ -515,9 +515,9 @@ class AppController extends ChangeNotifier {
     _notify();
   }
 
-  /// Updates the selected source folder and clears a stale "Resume" FAB state
-  /// when switching to a different folder so the primary button does not force
-  /// resuming an unfinished build from the earlier folder.
+  /// Updates the selected source folder and clears stale task UI state from
+  /// the earlier folder so switching away from a cancelled/failed build does
+  /// not keep showing the previous folder's status or "Resume" shortcut.
   void selectSourceDirectory(DirectorySelection selection) {
     if (isRunning) {
       return;
@@ -531,11 +531,29 @@ class AppController extends ChangeNotifier {
     // on copying a large folder.
     settings.sourceStagingPath = '';
     settings.sourceMirrorDirty = true;
-    if (changed && _hasUnfinishedProgress) {
+    if (changed) {
       _hasUnfinishedProgress = false;
+      if (!_deliveryCleanupPending) {
+        _phase = TaskPhase.idle;
+        _activeAction = '';
+        _failureAction = '';
+        _elapsedSeconds = 0;
+        _message = '';
+        _logText = '';
+        _logRevision = 0;
+        _rawProgressLanguage = '';
+        _rawProgressSource = '';
+        _progressText = '';
+        _done = 0;
+        _total = 0;
+        _diagnostics = const <AppDiagnostic>[];
+      }
     }
     _schedulePersist();
     _notify();
+    if (changed) {
+      unawaited(refreshUnfinishedProgress());
+    }
   }
 
   void setLanguage(String code) {
@@ -667,11 +685,15 @@ class AppController extends ChangeNotifier {
     if (isRunning || !_runtimePathsReady) {
       return false;
     }
+    final requestedSource = settings.source;
     await persistNow();
     try {
       final raw = await _bridgeRunProfile(buildTaskProfileJson(), 'status');
       final result = unfinishedFromStatus(raw);
-      if (result != _hasUnfinishedProgress && !_disposed) {
+      if (_disposed || isRunning || settings.source != requestedSource) {
+        return false;
+      }
+      if (result != _hasUnfinishedProgress) {
         _hasUnfinishedProgress = result;
         _notify();
       }

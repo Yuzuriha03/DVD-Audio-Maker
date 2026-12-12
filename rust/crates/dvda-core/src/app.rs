@@ -149,9 +149,46 @@ impl AppOptions {
         Ok(copy)
     }
 
+    fn task_source_key(values: &Map<String, Value>) -> Option<String> {
+        let display = values
+            .get("SourceDirectoryDisplay")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let raw = display.or_else(|| {
+            values
+                .get("SourceDirectory")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+        })?;
+        Some(crate::preparation::state::normalize(raw))
+    }
+
+    fn saved_unfinished_source_key(&self) -> Option<String> {
+        let saved = self
+            .path("BuildDirectory")
+            .join("unfinished-task")
+            .join("task-options.json");
+        let bytes = std::fs::read(saved).ok()?;
+        let value: Value = serde_json::from_slice(&bytes).ok()?;
+        Self::task_source_key(value.get("values")?.as_object()?)
+    }
+
+    fn unfinished_task_matches_source(&self) -> bool {
+        let Some(current) = Self::task_source_key(&self.values) else {
+            return true;
+        };
+        let Some(saved) = self.saved_unfinished_source_key() else {
+            return true;
+        };
+        saved == current
+    }
+
     #[must_use]
     pub fn has_unfinished_task(&self) -> bool {
         crate::workspace::Workspace::unfinished(&self.path("BuildDirectory"))
+            && self.unfinished_task_matches_source()
     }
 
     /// # Errors
@@ -233,11 +270,12 @@ impl AppOptions {
         if self.workspace.is_some() {
             return Ok(self.clone());
         }
-        let workspace = std::sync::Arc::new(crate::workspace::Workspace::create_task(
-            &self.path("BuildDirectory"),
-            true,
-            None,
-        )?);
+        let build = self.path("BuildDirectory");
+        let stale_other_source = crate::workspace::Workspace::unfinished(&build)
+            && !self.unfinished_task_matches_source();
+        let restart = stale_other_source.then_some(true);
+        let workspace = crate::workspace::Workspace::create_task(&build, true, restart)?;
+        let workspace = std::sync::Arc::new(workspace);
         self.save_task_parameters(&workspace.path().join("task-options.json"))?;
         Ok(self.clone().bind_workspace(workspace))
     }
@@ -1254,11 +1292,19 @@ mod tests {
             "/storage/emulated/0/Music/AlbumB",
             r#"{"/storage/emulated/0/Music/AlbumB/01.flac":"/proc/self/fd/309"}"#,
         );
+        assert!(same_folder_live.has_unfinished_task());
+        assert!(!other_folder.has_unfinished_task());
         let error = other_folder
             .recover_task(false)
             .expect_err("continuing a different source folder must fail");
         assert!(error.contains("AlbumA"), "{error}");
         assert!(error.contains("AlbumB"), "{error}");
+
+        // Starting a new build for AlbumB resets AlbumA's retained workspace cleanly.
+        let started_other = other_folder.task_options().unwrap();
+        drop(started_other);
+        assert!(other_folder.has_unfinished_task());
+        assert!(!same_folder_live.has_unfinished_task());
 
         let _ = std::fs::remove_dir_all(&build);
     }

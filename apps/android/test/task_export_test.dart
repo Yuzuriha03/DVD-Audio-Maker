@@ -164,6 +164,7 @@ class _Bridge {
   bool discardMalformed = false;
   String discardMessage = '';
   bool statusUnfinished = false;
+  String? statusUnfinishedSource;
   final Map<String, String> lastProfile = <String, String>{};
 
   Future<String> run(String profileJson, String action) async {
@@ -224,11 +225,17 @@ class _Bridge {
       });
     }
     if (action == 'status') {
+      var unfinished = statusUnfinished;
+      if (statusUnfinishedSource != null) {
+        final decoded = jsonDecode(profileJson) as Map<String, dynamic>;
+        final values = decoded['Values'] as Map<String, dynamic>;
+        unfinished = values['DVDA_SRC_DISPLAY_DIR'] == statusUnfinishedSource;
+      }
       return jsonEncode(<String, Object?>{
         'Ok': true,
         'Message': jsonEncode(<String, Object?>{
           'Ok': true,
-          'Unfinished': statusUnfinished,
+          'Unfinished': unfinished,
         }),
       });
     }
@@ -969,15 +976,32 @@ void main() {
   );
 
   test(
-    'selecting a different source folder clears the stale resume shortcut',
+    'selecting a different source folder resets stale cancelled state and rechecks resume',
     () async {
       final platform = _FakePlatform();
-      final bridge = _Bridge();
-      final controller = await _controller(platform, bridge);
+      final bridge = _Bridge()
+        ..buildOk = false
+        ..buildCancelled = true
+        ..buildLog = 'ERROR: old folder problem'
+        ..statusUnfinishedSource = '/sdcard/Music/AlbumA';
+      final controller = await _controller(
+        platform,
+        bridge,
+        logFormatter: (_, raw) => FormattedLogView(
+          text: raw,
+          problemText: raw.contains('ERROR') ? raw : '',
+          problems: raw.contains('ERROR') ? 1 : 0,
+        ),
+      );
       addTearDown(controller.dispose);
+      await controller.initialize();
       controller.settings.source = '/sdcard/Music/AlbumA';
       controller.settings.sourceTreeUri = 'content://tree/albumA';
+
+      await controller.runAction('build');
       controller.setUnfinishedProgress(true);
+      expect(controller.phase, TaskPhase.cancelled);
+      expect(controller.problemCount, 1);
 
       controller.selectSourceDirectory(
         const DirectorySelection(
@@ -987,6 +1011,7 @@ void main() {
         ),
       );
       expect(controller.hasUnfinishedProgress, isTrue);
+      expect(controller.phase, TaskPhase.cancelled);
 
       controller.selectSourceDirectory(
         const DirectorySelection(
@@ -995,11 +1020,26 @@ void main() {
           nativePath: '',
         ),
       );
+      await Future<void>.delayed(Duration.zero);
       expect(controller.hasUnfinishedProgress, isFalse);
+      expect(controller.phase, TaskPhase.idle);
+      expect(controller.logText, isEmpty);
+      expect(controller.problemCount, 0);
       expect(controller.settings.source, '/sdcard/Music/AlbumB');
       expect(controller.settings.sourceTreeUri, 'content://tree/albumB');
       expect(controller.settings.sourceStagingPath, isEmpty);
       expect(controller.settings.sourceMirrorDirty, isTrue);
+
+      // Switching back to AlbumA before starting AlbumB restores its resume cue.
+      controller.selectSourceDirectory(
+        const DirectorySelection(
+          displayPath: '/sdcard/Music/AlbumA',
+          treeUri: 'content://tree/albumA',
+          nativePath: '',
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.hasUnfinishedProgress, isTrue);
     },
   );
 }

@@ -150,6 +150,33 @@ impl Callbacks for Quiet<'_> {
         self.0.progress(completed, total);
     }
 }
+
+/// Forwards only decoder progress ticks (`stream == 3`) during the speculative
+/// pre-check pass so repairable ALAC END-marker errors do not leak into the
+/// live task log before `alac::try_repair_with_logical` and `rules::evaluate`
+/// determine the authoritative per-track outcome.
+struct ProgressOnly<'a>(&'a mut dyn Callbacks);
+impl Callbacks for ProgressOnly<'_> {
+    fn emit(&mut self, stream: i32, text: &str) {
+        if stream == 3 {
+            self.0.emit(stream, text);
+        }
+    }
+    fn cancelled(&mut self) -> bool {
+        self.0.cancelled()
+    }
+
+    fn progress(&mut self, completed: u64, total: u64) {
+        self.0.progress(completed, total);
+    }
+}
+
+fn check_decode_progress_only(
+    job: &audio::Job,
+    callbacks: &mut dyn Callbacks,
+) -> Result<audio::DecodeResult, Failure> {
+    audio::check_decode(job, &mut ProgressOnly(callbacks))
+}
 #[derive(Serialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct Outcome {
@@ -423,7 +450,7 @@ fn run_measured(job: &Job, events: &mut dyn Callbacks) -> Result<models::Result,
         (sources.len() + sources.len() - decode_jobs.len()) as u64,
         progress_total,
         Some(&decode_durations),
-        audio::check_decode,
+        check_decode_progress_only,
     )?;
     let decode_count = decoded.len();
     let mut decoded: HashMap<_, _> = decode_jobs
@@ -951,5 +978,40 @@ mod report_tests {
             Some("D:/Music/Album/02.flac".into())
         );
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn progress_only_suppresses_speculative_decode_stderr_before_repair() {
+        #[derive(Default)]
+        struct Recorded {
+            lines: Vec<(i32, String)>,
+            progress: Vec<(u64, u64)>,
+            cancelled: bool,
+        }
+        impl Callbacks for Recorded {
+            fn emit(&mut self, stream: i32, text: &str) {
+                self.lines.push((stream, text.to_owned()));
+            }
+            fn cancelled(&mut self) -> bool {
+                self.cancelled
+            }
+            fn progress(&mut self, completed: u64, total: u64) {
+                self.progress.push((completed, total));
+            }
+        }
+        let mut recorded = Recorded::default();
+        let err = "Error while decoding or processing media: Invalid data found";
+        {
+            let mut proxy = ProgressOnly(&mut recorded);
+            proxy.emit(1, "stdout");
+            proxy.emit(2, err);
+            proxy.emit(3, "out_time_us=1250000");
+            proxy.progress(3, 10);
+            assert!(!proxy.cancelled());
+        }
+        recorded.cancelled = true;
+        assert!(ProgressOnly(&mut recorded).cancelled());
+        assert_eq!(recorded.lines, [(3, "out_time_us=1250000".into())]);
+        assert_eq!(recorded.progress, [(3, 10)]);
     }
 }
