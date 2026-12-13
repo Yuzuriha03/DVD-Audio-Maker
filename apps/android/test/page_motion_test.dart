@@ -555,6 +555,14 @@ void main() {
         app().darkTheme!.filledButtonTheme.style!.animationDuration,
         Duration.zero,
       );
+      expect(
+        app().theme!.iconButtonTheme.style!.animationDuration,
+        Duration.zero,
+      );
+      expect(
+        app().darkTheme!.iconButtonTheme.style!.animationDuration,
+        Duration.zero,
+      );
       controller.setTheme('dark');
       await tester.pump();
       final context = tester.element(find.byType(ReadinessCard));
@@ -575,7 +583,11 @@ void main() {
       expect(app().themeAnimationDuration, SpringCurve.slowEffects.duration);
       expect(
         app().theme!.filledButtonTheme.style!.animationDuration,
-        isNot(Duration.zero),
+        AppTheme.buttonMorphDuration,
+      );
+      expect(
+        app().theme!.iconButtonTheme.style!.animationDuration,
+        AppTheme.buttonMorphDuration,
       );
       await tester.pumpAndSettle();
     },
@@ -624,6 +636,49 @@ void main() {
       controller.setTheme('light');
       await tester.pumpAndSettle();
       expect(iconFill(), first);
+    },
+  );
+
+  testWidgets(
+    'update host interpolates tonal backdrop across the 600dp breakpoint',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(393, 720);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final service = _Updates();
+      addTearDown(service.dispose);
+      const bodyKey = ValueKey('host-body');
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light(),
+          home: UpdateHost(
+            service: service,
+            strings: strings,
+            child: const SizedBox.expand(key: bodyKey),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final host = find.byType(UpdateHost);
+      final scheme = Theme.of(tester.element(host)).colorScheme;
+      final backdrop = find
+          .descendant(of: host, matching: find.byType(ColoredBox))
+          .first;
+      Color fill() => tester.widget<ColoredBox>(backdrop).color;
+      final body = tester.element(find.byKey(bodyKey));
+      expect(fill(), scheme.surfaceContainer);
+
+      tester.view.physicalSize = const Size(800, 720);
+      await tester.pump();
+      expect(fill(), scheme.surfaceContainer);
+      expect(tester.element(find.byKey(bodyKey)), same(body));
+      await tester.pump(const Duration(milliseconds: 24));
+      expect(fill(), isNot(scheme.surfaceContainer));
+      expect(fill(), isNot(scheme.surfaceContainerHigh));
+      await tester.pumpAndSettle();
+      expect(fill(), scheme.surfaceContainerHigh);
+      expect(tester.element(find.byKey(bodyKey)), same(body));
     },
   );
 }

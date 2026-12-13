@@ -188,11 +188,13 @@ class SpringBounce extends StatefulWidget {
     required this.trigger,
     required this.child,
     this.from = 0.82,
+    this.animateOnMount = true,
   });
 
   final Object? trigger;
   final Widget child;
   final double from;
+  final bool animateOnMount;
 
   @override
   State<SpringBounce> createState() => _SpringBounceState();
@@ -203,6 +205,7 @@ class _SpringBounceState extends State<SpringBounce>
   late final _controller = AnimationController(
     vsync: this,
     duration: SpringCurve.fastSpatial.duration * 1.6,
+    value: widget.animateOnMount ? 0 : 1,
   );
 
   @override

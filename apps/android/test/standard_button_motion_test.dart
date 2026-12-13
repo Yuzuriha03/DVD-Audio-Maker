@@ -43,13 +43,44 @@ void main() {
           theme.elevatedButtonTheme.style,
           theme.outlinedButtonTheme.style,
           theme.textButtonTheme.style,
+          theme.iconButtonTheme.style,
+          theme.segmentedButtonTheme.style,
         ]) {
           expect(
             style!.animationDuration,
-            reduced ? Duration.zero : SpringCurve.fastSpatial.duration,
+            reduced ? Duration.zero : AppTheme.buttonMorphDuration,
           );
         }
       }
+    }
+  });
+
+  testWidgets('icon buttons respect reduced motion animationDuration', (
+    tester,
+  ) async {
+    for (final reduced in [false, true]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light(disableAnimations: reduced),
+          themeAnimationDuration: Duration.zero,
+          home: Scaffold(
+            body: Center(
+              child: IconButton.filledTonal(
+                onPressed: () {},
+                icon: const Icon(Icons.refresh_rounded),
+              ),
+            ),
+          ),
+        ),
+      );
+      final material = find.descendant(
+        of: find.byType(IconButton),
+        matching: find.byType(Material),
+      );
+      expect(
+        tester.widget<Material>(material).animationDuration,
+        reduced ? Duration.zero : AppTheme.buttonMorphDuration,
+      );
     }
   });
 

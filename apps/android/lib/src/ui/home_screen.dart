@@ -71,6 +71,7 @@ class _HomeScreenState extends State<HomeScreen> {
   GlobalKey _pageContentKey = GlobalKey();
   int _taskScrollEpoch = 0;
   TaskPhase _lastPhase = TaskPhase.idle;
+  bool? _lastUseRail;
 
   AppController get _controller => widget.controller;
 
@@ -165,6 +166,16 @@ class _HomeScreenState extends State<HomeScreen> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final useRail = constraints.maxWidth >= 600;
+        if (_lastUseRail == true && !useRail && !_fabShown.value) {
+          _fabDownTravel = 0;
+          _fabUpTravel = 0;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && _lastUseRail == false && !_fabShown.value) {
+              _resetFab();
+            }
+          });
+        }
+        _lastUseRail = useRail;
         final scheme = Theme.of(context).colorScheme;
         final bottomInset = MediaQuery.paddingOf(context).bottom;
         // Reuse the controls and the editor while only their layout changes.
@@ -180,13 +191,15 @@ class _HomeScreenState extends State<HomeScreen> {
               strings,
               extended: constraints.maxWidth >= 1200,
               background: Colors.transparent,
+              active: useRail,
             ),
           ),
         );
         late final bar = _buildBar(strings);
         late final fab = ValueListenableBuilder<bool>(
           valueListenable: _fabShown,
-          builder: (context, shown, _) => _buildFab(strings, shown: shown),
+          builder: (context, shown, _) =>
+              _buildFab(strings, shown: shown, active: !useRail),
         );
         return PopScope(
           canPop: !_controller.isRunning,
@@ -537,6 +550,7 @@ class _HomeScreenState extends State<HomeScreen> {
     AppStrings strings, {
     required bool extended,
     required Color background,
+    bool active = true,
   }) {
     final running = _controller.isRunning;
     final items = _destinations(strings);
@@ -545,7 +559,12 @@ class _HomeScreenState extends State<HomeScreen> {
       extended: extended,
       backgroundColor: background,
       onSelected: _selectTab,
-      leading: _buildFab(strings, rail: true, extended: extended),
+      leading: _buildFab(
+        strings,
+        rail: true,
+        extended: extended,
+        active: active,
+      ),
       destinations: <ExpressiveDestination>[
         for (var index = 0; index < items.length; index++)
           ExpressiveDestination(
@@ -567,6 +586,7 @@ class _HomeScreenState extends State<HomeScreen> {
     bool rail = false,
     bool extended = true,
     bool shown = true,
+    bool active = true,
   }) {
     final running = _controller.isRunning;
     final busy = _buildFlow;
@@ -605,6 +625,7 @@ class _HomeScreenState extends State<HomeScreen> {
       extended: extended,
       rail: rail,
       visible: !running && shown,
+      active: active,
       splitMenuItems: splitMenuItems,
     );
   }

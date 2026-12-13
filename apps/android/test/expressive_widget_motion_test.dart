@@ -433,4 +433,52 @@ void main() {
     expect(labelX(), closeTo(selectedX, 0.01));
     expect(find.byIcon(Icons.check_rounded), findsOneWidget);
   });
+
+  testWidgets(
+    'disabling a split button or emptying items closes its open menu and resets chevron',
+    (tester) async {
+      Widget button({bool enabled = true, bool hasItems = true}) => _host(
+        ExpressiveSplitButton(
+          label: 'Resume',
+          onPressed: enabled ? () {} : null,
+          items: hasItems
+              ? [ExpressiveSplitMenuItem(label: 'Restart', onSelected: () {})]
+              : const <ExpressiveSplitMenuItem>[],
+        ),
+      );
+      final arrow = find.byIcon(Icons.keyboard_arrow_down_rounded);
+      double cosAngle() => tester
+          .widget<Transform>(
+            find.ancestor(of: arrow, matching: find.byType(Transform)).first,
+          )
+          .transform
+          .entry(0, 0);
+
+      await tester.pumpWidget(button());
+      await tester.pumpAndSettle();
+      expect(cosAngle(), closeTo(1.0, 1e-6));
+
+      await tester.tap(arrow);
+      await tester.pumpAndSettle();
+      expect(find.text('Restart'), findsOneWidget);
+      expect(cosAngle(), closeTo(-1.0, 1e-6));
+
+      await tester.pumpWidget(button(enabled: false));
+      await tester.pumpAndSettle();
+      expect(find.text('Restart'), findsNothing);
+      expect(cosAngle(), closeTo(1.0, 1e-6));
+
+      await tester.pumpWidget(button());
+      await tester.pumpAndSettle();
+      await tester.tap(arrow);
+      await tester.pumpAndSettle();
+      expect(find.text('Restart'), findsOneWidget);
+      expect(cosAngle(), closeTo(-1.0, 1e-6));
+
+      await tester.pumpWidget(button(hasItems: false));
+      await tester.pumpAndSettle();
+      expect(find.text('Restart'), findsNothing);
+      expect(cosAngle(), closeTo(1.0, 1e-6));
+    },
+  );
 }

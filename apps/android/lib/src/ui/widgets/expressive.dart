@@ -1555,6 +1555,26 @@ class NumberStepper extends StatelessWidget {
   }
 }
 
+/// Optional foreground override for [ExpressiveLoadingIndicator] when mounted
+/// inside a tinted control (such as [ExpressiveFab]) rather than on a page.
+class ExpressiveIndicatorColor extends InheritedWidget {
+  const ExpressiveIndicatorColor({
+    super.key,
+    required this.color,
+    required super.child,
+  });
+
+  final Color color;
+
+  static Color? maybeOf(BuildContext context) => context
+      .dependOnInheritedWidgetOfExactType<ExpressiveIndicatorColor>()
+      ?.color;
+
+  @override
+  bool updateShouldNotify(ExpressiveIndicatorColor oldWidget) =>
+      color != oldWidget.color;
+}
+
 /// Material 3 Expressive loading indicator: a shape that morphs through the
 /// standard sequence while rotating. Falls back to a still shape when the
 /// platform asks to reduce motion.
@@ -1624,6 +1644,7 @@ class _ExpressiveLoadingIndicatorState extends State<ExpressiveLoadingIndicator>
     final scheme = Theme.of(context).colorScheme;
     final color =
         widget.color ??
+        ExpressiveIndicatorColor.maybeOf(context) ??
         (widget.contained ? scheme.onPrimaryContainer : scheme.primary);
     final indicator = AnimatedBuilder(
       animation: _controller,
@@ -1734,6 +1755,8 @@ class _ExpressiveSplitButtonState extends State<ExpressiveSplitButton> {
     if (widget.onPressed == null) _leadingPressed = false;
     if (widget.onPressed == null || widget.items.isEmpty) {
       _trailingPressed = false;
+      _menuOpen = false;
+      if (_menuController.isOpen) _menuController.close();
     }
   }
 
@@ -1908,7 +1931,9 @@ class _ExpressiveSplitButtonState extends State<ExpressiveSplitButton> {
           MenuAnchor(
             controller: _menuController,
             onOpen: () => setState(() => _menuOpen = true),
-            onClose: () => setState(() => _menuOpen = false),
+            onClose: () {
+              if (_menuOpen) setState(() => _menuOpen = false);
+            },
             menuChildren: actions,
             builder: (context, controller, child) => _segment(
               trailing: true,

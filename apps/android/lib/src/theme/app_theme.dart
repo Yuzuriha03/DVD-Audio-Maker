@@ -19,6 +19,10 @@ class AppTheme {
   /// Cyan of the waveform in the launcher icon.
   static const Color brandSeed = Color(0xFF1B8DB4);
 
+  /// Snappy state/shape transition duration for Flutter's Material buttons
+  /// (which animate via Curves.fastOutSlowIn rather than a spring simulation).
+  static const Duration buttonMorphDuration = Duration(milliseconds: 150);
+
   static ThemeData light({
     Color? seed,
     SystemDynamicPalette? palette,
@@ -201,7 +205,12 @@ class AppTheme {
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(style: buttonStyle),
       textButtonTheme: TextButtonThemeData(style: buttonStyle),
-      iconButtonTheme: const IconButtonThemeData(
+      iconButtonTheme: IconButtonThemeData(
+        style: ButtonStyle(
+          animationDuration: disableAnimations
+              ? Duration.zero
+              : buttonMorphDuration,
+        ),
         variant: StyleVariant.material3Expressive,
       ),
       menuTheme: MenuThemeData(
@@ -223,6 +232,9 @@ class AppTheme {
           textStyle: WidgetStatePropertyAll<TextStyle?>(
             text.labelLarge?.copyWith(fontWeight: FontWeight.w600),
           ),
+          animationDuration: disableAnimations
+              ? Duration.zero
+              : buttonMorphDuration,
         ),
       ),
       cardTheme: CardThemeData(
@@ -394,7 +406,7 @@ class AppTheme {
       ),
       animationDuration: disableAnimations
           ? Duration.zero
-          : SpringCurve.fastSpatial.duration,
+          : buttonMorphDuration,
     );
   }
 }

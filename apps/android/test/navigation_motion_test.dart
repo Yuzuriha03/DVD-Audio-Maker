@@ -448,6 +448,17 @@ void main() {
         final primary = find
             .ancestor(of: spinner, matching: find.byType(Material))
             .first;
+        Color spinnerColor() =>
+            (tester
+                        .widget<DecoratedBox>(
+                          find.descendant(
+                            of: spinner,
+                            matching: find.byType(DecoratedBox),
+                          ),
+                        )
+                        .decoration
+                    as ShapeDecoration)
+                .color!;
         double alpha(String label) {
           final text = find.text(label);
           if (text.evaluate().isEmpty) return 0;
@@ -463,6 +474,7 @@ void main() {
         await show(true);
         expect(visibility, findsOneWidget);
         expect(tester.widget<Material>(primary).color, scheme.primary);
+        expect(spinnerColor(), scheme.onPrimary);
         final next = find.semantics.byLabel('Continue').evaluate().single;
         expect(next.getSemanticsData().hasAction(SemanticsAction.tap), isFalse);
         var sawExit = false;
@@ -486,6 +498,8 @@ void main() {
               tester.widget<Material>(primary).color!.a,
               inExclusiveRange(31 / 255, 1),
             );
+            expect(spinnerColor(), isNot(scheme.primary));
+            expect(spinnerColor(), isNot(scheme.onPrimary));
           }
         }
         expect(sawExit && sawEntry, isTrue);
@@ -495,6 +509,7 @@ void main() {
           scheme.onSurface.withAlpha(31),
         );
         final foreground = scheme.onSurface.withAlpha(97);
+        expect(spinnerColor(), foreground);
         expect(
           DefaultTextStyle.of(tester.element(find.text('Continue')))
               .style
@@ -650,6 +665,252 @@ void main() {
       await show(enabled: false);
       await tester.pumpAndSettle();
       expect(find.text('Restart'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'split FAB closes menu and resets chevron cleanly when split collapses',
+    (tester) async {
+      Widget fabHost({
+        required bool split,
+        bool reduced = false,
+        bool active = true,
+      }) => MaterialApp(
+        home: MediaQuery(
+          data: MediaQueryData(disableAnimations: reduced),
+          child: Scaffold(
+            body: Center(
+              child: ExpressiveFab(
+                icon: const Icon(Icons.play_arrow),
+                label: 'Continue',
+                onPressed: () {},
+                active: active,
+                splitMenuItems: split
+                    ? [
+                        ExpressiveSplitMenuItem(
+                          label: 'Restart',
+                          onSelected: () {},
+                        ),
+                      ]
+                    : const <ExpressiveSplitMenuItem>[],
+              ),
+            ),
+          ),
+        ),
+      );
+      final arrow = find.byIcon(Icons.keyboard_arrow_down_rounded);
+      final splitMaterial = find
+          .ancestor(of: arrow, matching: find.byType(Material))
+          .first;
+      double cosAngle() => tester
+          .widget<Transform>(
+            find.ancestor(of: arrow, matching: find.byType(Transform)).first,
+          )
+          .transform
+          .entry(0, 0);
+
+      await tester.pumpWidget(fabHost(split: true));
+      await tester.pumpAndSettle();
+      final restingShape = tester.widget<Material>(splitMaterial).shape;
+      expect(cosAngle(), closeTo(1.0, 1e-6));
+
+      await tester.tap(arrow);
+      await tester.pumpAndSettle();
+      expect(find.text('Restart'), findsOneWidget);
+      expect(cosAngle(), closeTo(-1.0, 1e-6));
+
+      await tester.pumpWidget(fabHost(split: false, reduced: true));
+      await tester.pump();
+      expect(find.text('Restart'), findsNothing);
+
+      await tester.pumpWidget(fabHost(split: true, reduced: true));
+      await tester.pump();
+      expect(find.text('Restart'), findsNothing);
+      expect(cosAngle(), closeTo(1.0, 1e-6));
+      expect(tester.widget<Material>(splitMaterial).shape, restingShape);
+
+      await tester.pumpWidget(fabHost(split: true));
+      await tester.pumpAndSettle();
+      await tester.tap(arrow);
+      await tester.pumpAndSettle();
+      expect(find.text('Restart'), findsOneWidget);
+
+      await tester.pumpWidget(fabHost(split: false));
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(fabHost(split: true));
+      await tester.pumpAndSettle();
+      expect(find.text('Restart'), findsNothing);
+      expect(cosAngle(), closeTo(1.0, 1e-6));
+      expect(tester.widget<Material>(splitMaterial).shape, restingShape);
+
+      await tester.tap(arrow);
+      await tester.pumpAndSettle();
+      expect(find.text('Restart'), findsOneWidget);
+      expect(cosAngle(), closeTo(-1.0, 1e-6));
+
+      final scheme = Theme.of(tester.element(arrow)).colorScheme;
+      final primary = find
+          .descendant(
+            of: find.byType(ExpressiveFab),
+            matching: find.byType(Material),
+          )
+          .first;
+      await tester.pumpWidget(fabHost(split: true, active: false));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 24));
+      expect(tester.widget<Material>(primary).color, scheme.primary);
+      expect(find.text('Restart'), findsNothing);
+      await tester.pumpAndSettle();
+      expect(cosAngle(), closeTo(1.0, 1e-6));
+      expect(tester.widget<Material>(splitMaterial).shape, restingShape);
+
+      await tester.pumpWidget(fabHost(split: true, active: true));
+      await tester.pumpAndSettle();
+      await tester.tap(arrow);
+      await tester.pumpAndSettle();
+      expect(find.text('Restart'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'FAB press animates elevation smoothly instead of snapping in one frame',
+    (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: ExpressiveFab(
+                icon: const Icon(Icons.play_arrow),
+                label: 'Build',
+                onPressed: () {},
+                splitMenuItems: [
+                  ExpressiveSplitMenuItem(label: 'Restart', onSelected: () {}),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      for (final iconData in [
+        Icons.play_arrow,
+        Icons.keyboard_arrow_down_rounded,
+      ]) {
+        final icon = find.byIcon(iconData);
+        final surface = find
+            .ancestor(of: icon, matching: find.byType(Material))
+            .first;
+        double elevation() => tester.widget<Material>(surface).elevation;
+        expect(elevation(), closeTo(3.0, 1e-6));
+
+        final press = await tester.startGesture(tester.getCenter(icon));
+        await tester.pump();
+        expect(elevation(), closeTo(3.0, 1e-6));
+        await tester.pump(const Duration(milliseconds: 32));
+        expect(elevation(), inExclusiveRange(1.0, 3.0));
+        await tester.pumpAndSettle();
+        expect(elevation(), closeTo(1.0, 1e-6));
+
+        await press.up();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 32));
+        expect(elevation(), inExclusiveRange(1.0, 3.0));
+        await tester.pumpAndSettle();
+        expect(elevation(), closeTo(3.0, 1e-6));
+      }
+    },
+  );
+
+  testWidgets(
+    'nav items skip mount bounce, stay smooth on mid-bounce Audio switch, and overshoot in extended rail',
+    (tester) async {
+      const destinations = [
+        ExpressiveDestination(
+          icon: Icons.album_outlined,
+          selectedIcon: Icons.album,
+          label: 'Setup',
+        ),
+        ExpressiveDestination(
+          icon: Icons.graphic_eq_rounded,
+          selectedIcon: Icons.graphic_eq_rounded,
+          label: 'Audio',
+        ),
+      ];
+      Widget barHost(int selected) => MaterialApp(
+        home: Scaffold(
+          bottomNavigationBar: ExpressiveNavigationBar(
+            selectedIndex: selected,
+            onSelected: (_) {},
+            destinations: destinations,
+          ),
+        ),
+      );
+      double iconWidth(IconData data) {
+        final icon = find.byIcon(data);
+        return tester.getTopRight(icon).dx - tester.getTopLeft(icon).dx;
+      }
+
+      await tester.pumpWidget(barHost(0));
+      expect(iconWidth(Icons.album), closeTo(24, 0.001));
+      await tester.pumpAndSettle();
+
+      await tester.pumpWidget(barHost(1));
+      expect(iconWidth(Icons.graphic_eq_rounded), closeTo(24 * 0.7, 0.001));
+      await tester.pump(const Duration(milliseconds: 36));
+      final midWidth = iconWidth(Icons.graphic_eq_rounded);
+      expect(midWidth, inExclusiveRange(24 * 0.7, 24.0));
+
+      await tester.pumpWidget(barHost(0));
+      await tester.pump();
+      expect(iconWidth(Icons.graphic_eq_rounded), closeTo(midWidth, 0.001));
+      await tester.pumpAndSettle();
+
+      Widget railHost(int selected) => MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            height: 400,
+            child: ExpressiveNavigationRail(
+              selectedIndex: selected,
+              extended: true,
+              onSelected: (_) {},
+              destinations: destinations,
+            ),
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(railHost(0));
+      await tester.pumpAndSettle();
+      final audioInk = find.byType(InkResponse).at(1);
+      double indicatorWidth() => tester
+          .getSize(
+            find
+                .descendant(
+                  of: audioInk,
+                  matching: find.byWidgetPredicate(
+                    (w) =>
+                        w is Container &&
+                        w.decoration is ShapeDecoration &&
+                        (w.decoration! as ShapeDecoration).shape
+                            is StadiumBorder,
+                  ),
+                )
+                .first,
+          )
+          .width;
+
+      await tester.pumpWidget(railHost(1));
+      var maxWidth = 0.0;
+      for (var frame = 0; frame < 20; frame++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        final w = indicatorWidth();
+        if (w > maxWidth) maxWidth = w;
+      }
+      await tester.pumpAndSettle();
+      final restingWidth = indicatorWidth();
+      expect(restingWidth, closeTo(208, 0.1));
+      expect(maxWidth, greaterThan(restingWidth + 5));
     },
   );
 }

@@ -281,4 +281,69 @@ void main() {
     await tester.pump();
     expect(tester.state(find.byType(StaggeredEntrance)), same(entrance));
   });
+
+  testWidgets(
+    'unfolding closes an open phone FAB split menu without graying out the button',
+    (tester) async {
+      final controller = await _controller(tester, 599);
+      controller.setUnfinishedProgress(true);
+      await tester.pumpWidget(
+        MaterialApp(home: HomeScreen(controller: controller)),
+      );
+      await tester.pumpAndSettle();
+
+      final phoneFab = find.byWidgetPredicate(
+        (w) => w is ExpressiveFab && !w.rail,
+      );
+      final chevron = find.descendant(
+        of: phoneFab,
+        matching: find.byIcon(Icons.keyboard_arrow_down_rounded),
+      );
+      await tester.tap(chevron);
+      await tester.pumpAndSettle();
+      expect(find.text(controller.strings.buildRestart), findsOneWidget);
+
+      final scheme = Theme.of(tester.element(phoneFab)).colorScheme;
+      final primary = find
+          .descendant(of: phoneFab, matching: find.byType(Material))
+          .first;
+      tester.view.physicalSize = const Size(601, 720);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 24));
+      expect(phoneFab, findsOneWidget);
+      expect(tester.widget<ExpressiveFab>(phoneFab).active, isFalse);
+      expect(tester.widget<Material>(primary).color, scheme.primary);
+      expect(find.text(controller.strings.buildRestart), findsNothing);
+      await tester.pumpAndSettle();
+      expect(find.text(controller.strings.buildRestart), findsNothing);
+    },
+  );
+
+  testWidgets('folding back from tablet restores a scrolled-hidden phone FAB', (
+    tester,
+  ) async {
+    final controller = await _controller(tester, 393);
+    await tester.pumpWidget(
+      MaterialApp(home: HomeScreen(controller: controller)),
+    );
+    await tester.pumpAndSettle();
+    final position = Scrollable.of(tester.element(find.byType(BasicsSection)))
+        .position;
+    final fab = find.byType(ExpressiveFab);
+    expect(tester.widget<ExpressiveFab>(fab).visible, isTrue);
+
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, -160));
+    await tester.pumpAndSettle();
+    expect(position.pixels, greaterThan(0));
+    expect(tester.widget<ExpressiveFab>(fab).visible, isFalse);
+
+    tester.view.physicalSize = const Size(700, 720);
+    await tester.pumpAndSettle();
+    expect(tester.widget<ExpressiveFab>(fab).visible, isTrue);
+
+    tester.view.physicalSize = const Size(393, 720);
+    await tester.pump();
+    await tester.pumpAndSettle();
+    expect(tester.widget<ExpressiveFab>(fab).visible, isTrue);
+  });
 }

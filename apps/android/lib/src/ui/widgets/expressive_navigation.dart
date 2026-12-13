@@ -170,7 +170,7 @@ class ExpressiveNavigationRail extends StatelessWidget {
 
 /// A single icon, label and semantic target persist as the rail expands.
 /// At rest the collapsed indicator is 56 x 32, the extended pill 52 high.
-class _NavItem extends StatelessWidget {
+class _NavItem extends StatefulWidget {
   const _NavItem({
     required this.destination,
     required this.selected,
@@ -186,15 +186,33 @@ class _NavItem extends StatelessWidget {
   final double expansion;
 
   @override
+  State<_NavItem> createState() => _NavItemState();
+}
+
+class _NavItemState extends State<_NavItem> {
+  int _selectionToken = 0;
+
+  @override
+  void didUpdateWidget(_NavItem oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.selected && !oldWidget.selected) {
+      _selectionToken++;
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final destination = widget.destination;
+    final selected = widget.selected;
     final enabled = destination.enabled;
     final glyph = selected ? destination.selectedIcon : destination.icon;
     // Keep the selection bounce on the incoming glyph only. An outgoing
     // destination retains its scale while the replacement icon fades in.
     Widget icon = SpringBounce(
       key: ValueKey(glyph),
-      trigger: selected,
-      from: selected ? 0.7 : 1,
+      trigger: _selectionToken,
+      from: 0.7,
+      animateOnMount: selected && _selectionToken > 0,
       child: Icon(glyph, size: 24),
     );
     if (!reduceMotion(context) &&
@@ -216,7 +234,7 @@ class _NavItem extends StatelessWidget {
       selected: selected,
       enabled: enabled,
       label: destination.label,
-      onTap: enabled ? onTap : null,
+      onTap: enabled ? widget.onTap : null,
       excludeSemantics: true,
       child: AnimatedOpacity(
         opacity: enabled ? 1 : 0.38,
@@ -224,12 +242,12 @@ class _NavItem extends StatelessWidget {
         curve: SpringCurve.defaultEffects,
         child: Padding(
           padding: EdgeInsets.symmetric(
-            horizontal: compact ? 0 : 4 + 8 * expansion,
+            horizontal: widget.compact ? 0 : 4 + 8 * widget.expansion,
           ),
           child: InkResponse(
-            onTap: enabled ? onTap : null,
+            onTap: enabled ? widget.onTap : null,
             radius: 40,
-            containedInkWell: !compact,
+            containedInkWell: !widget.compact,
             highlightShape: BoxShape.rectangle,
             customBorder: const StadiumBorder(),
             child: LayoutBuilder(
@@ -259,6 +277,8 @@ class _NavItem extends StatelessWidget {
   ) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final compact = widget.compact;
+    final expansion = widget.expansion;
     final stacked = 1 - expansion;
     final top = (compact ? 10 : 8) * stacked;
     final indicatorHeight = 32 + 20 * expansion;
@@ -289,14 +309,18 @@ class _NavItem extends StatelessWidget {
             top: top,
             left: 0,
             right: 0,
-            child: Center(
+            height: indicatorHeight,
+            child: OverflowBox(
+              minWidth: 0,
+              maxWidth: double.infinity,
+              alignment: Alignment.center,
               child: SpringValue(
-                value: selected ? 1 : 0,
+                value: widget.selected ? 1 : 0,
                 spring: SpringCurve.fastSpatial,
                 builder: (context, open, child) => Opacity(
                   opacity: open.clamp(0.0, 1.0),
                   child: Container(
-                    width: indicatorWidth * open.clamp(0.0, 1.25),
+                    width: indicatorWidth * open.clamp(0.0, 1.11),
                     height: indicatorHeight,
                     decoration: ShapeDecoration(
                       color: scheme.secondaryContainer,
@@ -332,7 +356,7 @@ class _NavItem extends StatelessWidget {
               heightFactor: 1,
               alignment: AlignmentDirectional(-across, 0),
               child: Text(
-                destination.label,
+                widget.destination.label,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: style?.copyWith(
@@ -588,6 +612,7 @@ class ExpressiveFab extends StatefulWidget {
     required this.onPressed,
     this.extended = true,
     this.visible = true,
+    this.active = true,
     this.showLabel = true,
     this.rail = false,
     this.splitMenuItems,
@@ -598,6 +623,7 @@ class ExpressiveFab extends StatefulWidget {
   final VoidCallback? onPressed;
   final bool extended;
   final bool visible;
+  final bool active;
 
   /// A collapsed rail puts the label below the icon. Both share the button's
   /// visibility motion and the same semantic action.
@@ -621,7 +647,8 @@ class _ExpressiveFabState extends State<ExpressiveFab> {
   bool _splitPressed = false;
   bool _menuOpen = false;
 
-  bool get _enabled => widget.onPressed != null && widget.visible;
+  bool get _enabled =>
+      widget.onPressed != null && widget.visible && widget.active;
 
   bool get _hasSplit =>
       widget.showLabel &&
@@ -634,6 +661,7 @@ class _ExpressiveFabState extends State<ExpressiveFab> {
     if (!_enabled) _pressed = false;
     if (!_enabled || !_hasSplit) {
       _splitPressed = false;
+      _menuOpen = false;
       if (_menuController.isOpen) _menuController.close();
     }
   }
@@ -701,18 +729,23 @@ class _ExpressiveFabState extends State<ExpressiveFab> {
         builder: (context, outerRadius, child) => SpringValue(
           value: hasSplit ? (_pressed ? 4.0 : 6.0) : (_pressed ? 12.0 : 20.0),
           spring: SpringCurve.fastSpatial,
-          builder: (context, innerRadius, child) => Material(
-            color: fill,
-            animationDuration: Duration.zero,
-            elevation: activity * (_pressed ? 1 : 3),
-            shadowColor: scheme.shadow,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadiusDirectional.horizontal(
-                start: Radius.circular(outerRadius.clamp(4.0, 32.0)),
-                end: Radius.circular(innerRadius.clamp(4.0, 32.0)),
+          builder: (context, innerRadius, child) => SpringValue(
+            value: _pressed ? 1.0 : 3.0,
+            spring: SpringCurve.fastEffects,
+            builder: (context, pressElevation, child) => Material(
+              color: fill,
+              animationDuration: Duration.zero,
+              elevation: (activity * pressElevation).clamp(0.0, 3.0),
+              shadowColor: scheme.shadow,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadiusDirectional.horizontal(
+                  start: Radius.circular(outerRadius.clamp(4.0, 32.0)),
+                  end: Radius.circular(innerRadius.clamp(4.0, 32.0)),
+                ),
               ),
+              clipBehavior: Clip.antiAlias,
+              child: child,
             ),
-            clipBehavior: Clip.antiAlias,
             child: child,
           ),
           child: child,
@@ -729,11 +762,16 @@ class _ExpressiveFabState extends State<ExpressiveFab> {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
-                  IconTheme.merge(
-                    data: IconThemeData(color: ink, size: 28),
-                    child: SizedBox.square(
-                      dimension: 28,
-                      child: Center(child: FadeScaleSwitch(child: widget.icon)),
+                  ExpressiveIndicatorColor(
+                    color: ink,
+                    child: IconTheme.merge(
+                      data: IconThemeData(color: ink, size: 28),
+                      child: SizedBox.square(
+                        dimension: 28,
+                        child: Center(
+                          child: FadeScaleSwitch(child: widget.icon),
+                        ),
+                      ),
                     ),
                   ),
                   Flexible(child: label),
@@ -757,7 +795,9 @@ class _ExpressiveFabState extends State<ExpressiveFab> {
     final splitTrigger = MenuAnchor(
       controller: _menuController,
       onOpen: () => setState(() => _menuOpen = true),
-      onClose: () => setState(() => _menuOpen = false),
+      onClose: () {
+        if (_menuOpen) setState(() => _menuOpen = false);
+      },
       menuChildren: <Widget>[
         for (final item in splitItems)
           MenuItemButton(
@@ -801,18 +841,23 @@ class _ExpressiveFabState extends State<ExpressiveFab> {
             builder: (context, innerRadius, child) => SpringValue(
               value: _menuOpen ? 20.0 : (_splitPressed ? 12.0 : 20.0),
               spring: SpringCurve.fastSpatial,
-              builder: (context, outerRadius, child) => Material(
-                color: fill,
-                animationDuration: Duration.zero,
-                elevation: activity * (_splitPressed ? 1 : 3),
-                shadowColor: scheme.shadow,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadiusDirectional.horizontal(
-                    start: Radius.circular(innerRadius.clamp(4.0, 32.0)),
-                    end: Radius.circular(outerRadius.clamp(4.0, 32.0)),
+              builder: (context, outerRadius, child) => SpringValue(
+                value: _splitPressed ? 1.0 : 3.0,
+                spring: SpringCurve.fastEffects,
+                builder: (context, pressElevation, child) => Material(
+                  color: fill,
+                  animationDuration: Duration.zero,
+                  elevation: (activity * pressElevation).clamp(0.0, 3.0),
+                  shadowColor: scheme.shadow,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadiusDirectional.horizontal(
+                      start: Radius.circular(innerRadius.clamp(4.0, 32.0)),
+                      end: Radius.circular(outerRadius.clamp(4.0, 32.0)),
+                    ),
                   ),
+                  clipBehavior: Clip.antiAlias,
+                  child: child,
                 ),
-                clipBehavior: Clip.antiAlias,
                 child: child,
               ),
               child: child,
