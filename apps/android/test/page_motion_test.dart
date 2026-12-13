@@ -9,6 +9,7 @@ import 'package:dvda_maker/src/services/settings_store.dart';
 import 'package:dvda_maker/src/services/update_service.dart';
 import 'package:dvda_maker/src/theme/app_theme.dart';
 import 'package:dvda_maker/src/ui/author_credits_page.dart';
+import 'package:dvda_maker/src/ui/sections/audio_section.dart';
 import 'package:dvda_maker/src/ui/sections/basics_section.dart';
 import 'package:dvda_maker/src/ui/settings_page.dart';
 import 'package:dvda_maker/src/ui/update_host.dart';
@@ -679,6 +680,101 @@ void main() {
       await tester.pumpAndSettle();
       expect(fill(), scheme.surfaceContainerHigh);
       expect(tester.element(find.byKey(bodyKey)), same(body));
+    },
+  );
+
+  testWidgets(
+    'ReadinessCard skips mount bounce and AudioSection transitions encoding cards smoothly across 700dp',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(400, 720);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final controller = await _controller();
+      controller.settings.audioMode = 'mlp-batch';
+
+      Widget readinessHost() => MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: ReadinessCard(controller: controller),
+          ),
+        ),
+      );
+      await tester.pumpWidget(readinessHost());
+      final readinessShape = find.descendant(
+        of: find.byType(ReadinessCard),
+        matching: find.byType(ShapeIcon),
+      );
+      double scaleOf(Finder target) => tester
+          .widget<Transform>(
+            find.ancestor(of: target, matching: find.byType(Transform)).first,
+          )
+          .transform
+          .entry(0, 0);
+      expect(scaleOf(readinessShape), closeTo(1.0, 1e-6));
+      await tester.pumpAndSettle();
+
+      controller.settings
+        ..source = 'src'
+        ..sourceTreeUri = 'content://source'
+        ..finalDir = 'out'
+        ..finalTreeUri = 'content://target';
+      await tester.pumpWidget(readinessHost());
+      expect(scaleOf(readinessShape), closeTo(0.7, 1e-6));
+      await tester.pumpAndSettle();
+      expect(scaleOf(readinessShape), closeTo(1.0, 1e-6));
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light(),
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: AudioSection(
+                controller: controller,
+                focusTarget: AudioFocusTarget.audioMode,
+                focusToken: 1,
+              ),
+            ),
+          ),
+        ),
+      );
+      final lpcmShape = find.descendant(
+        of: find.byKey(const ValueKey('mode-lpcm')),
+        matching: find.byType(ShapeIcon),
+      );
+      expect(scaleOf(lpcmShape), closeTo(1.0, 1e-6));
+      await tester.pumpAndSettle();
+
+      final group = find
+          .descendant(
+            of: find.byType(AudioSection),
+            matching: find.byType(FadeThroughSwap),
+          )
+          .first;
+      final narrowHeight = tester.getSize(group).height;
+
+      tester.view.physicalSize = const Size(800, 720);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 48));
+      final midHeight = tester.getSize(group).height;
+      await tester.pumpAndSettle();
+      final wideHeight = tester.getSize(group).height;
+      expect(wideHeight, lessThan(narrowHeight));
+      expect(midHeight, inExclusiveRange(wideHeight, narrowHeight));
+      final mlpCard = tester.widget<ChoiceCard>(
+        find.byKey(const ValueKey('mode-mlp-batch')),
+      );
+      expect(mlpCard.highlightPulse, 0);
+
+      tester.view.physicalSize = const Size(320, 720);
+      await tester.pump();
+      for (var i = 0; i < 25; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(tester.takeException(), isNull);
+      }
+      await tester.pumpAndSettle();
+      expect(tester.getSize(group).height, greaterThan(wideHeight));
     },
   );
 }

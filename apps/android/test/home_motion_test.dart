@@ -313,7 +313,10 @@ void main() {
       expect(phoneFab, findsOneWidget);
       expect(tester.widget<ExpressiveFab>(phoneFab).active, isFalse);
       expect(tester.widget<Material>(primary).color, scheme.primary);
-      expect(find.text(controller.strings.buildRestart), findsNothing);
+      expect(
+        find.text(controller.strings.buildRestart).hitTestable(),
+        findsNothing,
+      );
       await tester.pumpAndSettle();
       expect(find.text(controller.strings.buildRestart), findsNothing);
     },

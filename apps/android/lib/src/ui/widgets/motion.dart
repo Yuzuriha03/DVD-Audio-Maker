@@ -189,12 +189,14 @@ class SpringBounce extends StatefulWidget {
     required this.child,
     this.from = 0.82,
     this.animateOnMount = true,
+    this.delay = Duration.zero,
   });
 
   final Object? trigger;
   final Widget child;
   final double from;
   final bool animateOnMount;
+  final Duration delay;
 
   @override
   State<SpringBounce> createState() => _SpringBounceState();
@@ -202,9 +204,14 @@ class SpringBounce extends StatefulWidget {
 
 class _SpringBounceState extends State<SpringBounce>
     with SingleTickerProviderStateMixin {
+  static final Duration _bounceDuration =
+      SpringCurve.fastSpatial.duration * 1.6;
+  late Duration _activeDelay = widget.animateOnMount
+      ? widget.delay
+      : Duration.zero;
   late final _controller = AnimationController(
     vsync: this,
-    duration: SpringCurve.fastSpatial.duration * 1.6,
+    duration: _activeDelay + _bounceDuration,
     value: widget.animateOnMount ? 0 : 1,
   );
 
@@ -212,6 +219,7 @@ class _SpringBounceState extends State<SpringBounce>
   void didChangeDependencies() {
     super.didChangeDependencies();
     if (reduceMotion(context)) {
+      _activeDelay = Duration.zero;
       _controller.value = 1;
     } else if (_controller.isDismissed) {
       _bounce();
@@ -228,10 +236,34 @@ class _SpringBounceState extends State<SpringBounce>
 
   void _bounce() {
     if (widget.from == 1 || reduceMotion(context)) {
+      _activeDelay = Duration.zero;
       _controller.value = 1;
-    } else {
-      _controller.forward(from: 0);
+      return;
     }
+    _activeDelay = widget.delay;
+    _controller.duration = _activeDelay + _bounceDuration;
+    _controller.forward(from: 0);
+  }
+
+  double _scale() {
+    final value = _controller.value;
+    if (value >= 1 || widget.from == 1) {
+      return 1;
+    }
+    final delayMicros = _activeDelay.inMicroseconds;
+    final totalMicros =
+        (_controller.duration ?? _bounceDuration).inMicroseconds;
+    if (delayMicros <= 0 || totalMicros <= delayMicros) {
+      final t = SpringCurve.fastSpatial.transform(value);
+      return widget.from + (1 - widget.from) * t;
+    }
+    final delayRatio = delayMicros / totalMicros;
+    if (value < delayRatio) {
+      return 1;
+    }
+    final u = ((value - delayRatio) / (1 - delayRatio)).clamp(0.0, 1.0);
+    final t = SpringCurve.fastSpatial.transform(u);
+    return widget.from + (1 - widget.from) * t;
   }
 
   @override
@@ -244,13 +276,8 @@ class _SpringBounceState extends State<SpringBounce>
   Widget build(BuildContext context) {
     return AnimatedBuilder(
       animation: _controller,
-      builder: (context, child) {
-        final t = SpringCurve.fastSpatial.transform(_controller.value);
-        return Transform.scale(
-          scale: widget.from + (1 - widget.from) * t,
-          child: child,
-        );
-      },
+      builder: (context, child) =>
+          Transform.scale(scale: _scale(), child: child),
       child: widget.child,
     );
   }

@@ -666,6 +666,13 @@ class _ExpressiveFabState extends State<ExpressiveFab> {
     }
   }
 
+  void _handleMenuStatus(AnimationStatus status) {
+    final open = status.isForwardOrCompleted;
+    if (mounted && _menuOpen != open) {
+      setState(() => _menuOpen = open);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     // Scrolling the FAB away only affects its visibility. A disabled action
@@ -794,10 +801,8 @@ class _ExpressiveFabState extends State<ExpressiveFab> {
     );
     final splitTrigger = MenuAnchor(
       controller: _menuController,
-      onOpen: () => setState(() => _menuOpen = true),
-      onClose: () {
-        if (_menuOpen) setState(() => _menuOpen = false);
-      },
+      animated: !reduced,
+      onAnimationStatusChanged: _handleMenuStatus,
       menuChildren: <Widget>[
         for (final item in splitItems)
           MenuItemButton(
@@ -828,7 +833,9 @@ class _ExpressiveFabState extends State<ExpressiveFab> {
         button: true,
         enabled: menuEnabled,
         label: MaterialLocalizations.of(context).showMenuTooltip,
-        onTap: menuEnabled ? () => toggleSplitMenu(controller) : null,
+        onTap: menuEnabled
+            ? () => toggleSplitMenu(controller, isOpen: _menuOpen)
+            : null,
         excludeSemantics: true,
         child: SpringValue(
           value: _splitPressed && !reduced ? 0.94 : 1.0,
@@ -863,7 +870,9 @@ class _ExpressiveFabState extends State<ExpressiveFab> {
               child: child,
             ),
             child: InkWell(
-              onTap: menuEnabled ? () => toggleSplitMenu(controller) : null,
+              onTap: menuEnabled
+                  ? () => toggleSplitMenu(controller, isOpen: _menuOpen)
+                  : null,
               onHighlightChanged: menuEnabled
                   ? (value) => setState(() => _splitPressed = value)
                   : null,

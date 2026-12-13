@@ -759,8 +759,10 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 24));
       expect(tester.widget<Material>(primary).color, scheme.primary);
-      expect(find.text('Restart'), findsNothing);
+      expect(find.text('Restart').hitTestable(), findsNothing);
+      expect(cosAngle(), greaterThan(-1.0));
       await tester.pumpAndSettle();
+      expect(find.text('Restart'), findsNothing);
       expect(cosAngle(), closeTo(1.0, 1e-6));
       expect(tester.widget<Material>(splitMaterial).shape, restingShape);
 
@@ -769,6 +771,90 @@ void main() {
       await tester.tap(arrow);
       await tester.pumpAndSettle();
       expect(find.text('Restart'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'split FAB menu animates open, reverses cleanly on mid-close reopen, and snaps in reduced motion',
+    (tester) async {
+      Widget fabHost({bool reduced = false}) => MaterialApp(
+        home: MediaQuery(
+          data: MediaQueryData(disableAnimations: reduced),
+          child: Scaffold(
+            body: Center(
+              child: ExpressiveFab(
+                icon: const Icon(Icons.play_arrow),
+                label: 'Continue',
+                onPressed: () {},
+                splitMenuItems: [
+                  ExpressiveSplitMenuItem(label: 'Restart', onSelected: () {}),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      final arrow = find.byIcon(Icons.keyboard_arrow_down_rounded);
+      double cosAngle() => tester
+          .widget<Transform>(
+            find.ancestor(of: arrow, matching: find.byType(Transform)).first,
+          )
+          .transform
+          .entry(0, 0);
+
+      await tester.pumpWidget(fabHost());
+      await tester.pumpAndSettle();
+      await tester.tap(arrow);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 40));
+      final menuFade = find
+          .ancestor(
+            of: find.text('Restart'),
+            matching: find.byType(FadeTransition),
+          )
+          .first;
+      expect(
+        tester.widget<FadeTransition>(menuFade).opacity.value,
+        inExclusiveRange(0.0, 1.0),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Restart'), findsOneWidget);
+      expect(cosAngle(), closeTo(-1.0, 1e-6));
+
+      await tester.tap(arrow);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 32));
+      expect(cosAngle(), inExclusiveRange(-1.0, 1.0));
+      expect(find.text('Restart').hitTestable(), findsNothing);
+
+      await tester.tap(arrow);
+      await tester.pumpAndSettle();
+      expect(find.text('Restart'), findsOneWidget);
+      expect(cosAngle(), closeTo(-1.0, 1e-6));
+
+      await tester.pumpWidget(fabHost(reduced: true));
+      await tester.pump();
+      await tester.tap(arrow);
+      await tester.pump();
+      expect(find.text('Restart'), findsNothing);
+
+      await tester.tap(arrow);
+      await tester.pump();
+      expect(find.text('Restart'), findsOneWidget);
+      expect(
+        tester
+            .widget<FadeTransition>(
+              find
+                  .ancestor(
+                    of: find.text('Restart'),
+                    matching: find.byType(FadeTransition),
+                  )
+                  .first,
+            )
+            .opacity
+            .value,
+        1.0,
+      );
     },
   );
 

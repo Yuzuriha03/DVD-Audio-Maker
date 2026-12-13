@@ -408,6 +408,7 @@ class ReadinessCard extends StatelessWidget {
                   SpringBounce(
                     trigger: ready,
                     from: 0.7,
+                    animateOnMount: false,
                     child: ShapeIcon(
                       icon: ready ? Icons.check_rounded : Icons.album_rounded,
                       size: 56,

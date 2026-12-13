@@ -481,4 +481,147 @@ void main() {
       expect(cosAngle(), closeTo(1.0, 1e-6));
     },
   );
+
+  testWidgets(
+    'split button menu animates open/close, reopens mid-close, and honors reduced motion',
+    (tester) async {
+      Widget button({bool reduced = false}) => _host(
+        ExpressiveSplitButton(
+          label: 'Resume',
+          onPressed: () {},
+          items: [ExpressiveSplitMenuItem(label: 'Restart', onSelected: () {})],
+        ),
+        reduced: reduced,
+      );
+      final arrow = find.byIcon(Icons.keyboard_arrow_down_rounded);
+      double cosAngle() => tester
+          .widget<Transform>(
+            find.ancestor(of: arrow, matching: find.byType(Transform)).first,
+          )
+          .transform
+          .entry(0, 0);
+
+      await tester.pumpWidget(button());
+      await tester.pumpAndSettle();
+      await tester.tap(arrow);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 40));
+      final menuFade = find
+          .ancestor(
+            of: find.text('Restart'),
+            matching: find.byType(FadeTransition),
+          )
+          .first;
+      expect(
+        tester.widget<FadeTransition>(menuFade).opacity.value,
+        inExclusiveRange(0.0, 1.0),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Restart'), findsOneWidget);
+      expect(cosAngle(), closeTo(-1.0, 1e-6));
+
+      await tester.tap(arrow);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 32));
+      expect(cosAngle(), inExclusiveRange(-1.0, 1.0));
+      expect(find.text('Restart').hitTestable(), findsNothing);
+
+      await tester.tap(arrow);
+      await tester.pumpAndSettle();
+      expect(find.text('Restart'), findsOneWidget);
+      expect(cosAngle(), closeTo(-1.0, 1e-6));
+
+      await tester.pumpWidget(button(reduced: true));
+      await tester.pump();
+      await tester.tap(arrow);
+      await tester.pump();
+      expect(find.text('Restart'), findsNothing);
+
+      await tester.tap(arrow);
+      await tester.pump();
+      expect(find.text('Restart'), findsOneWidget);
+      expect(
+        tester
+            .widget<FadeTransition>(
+              find
+                  .ancestor(
+                    of: find.text('Restart'),
+                    matching: find.byType(FadeTransition),
+                  )
+                  .first,
+            )
+            .opacity
+            .value,
+        1.0,
+      );
+    },
+  );
+
+  testWidgets(
+    'SpringBounce honors delay and ChoiceCard/SettingTile/StatBlock skip unrequested mount bounces',
+    (tester) async {
+      Widget choiceHost({required bool selected, int pulse = 0}) => _host(
+        ChoiceCard(
+          title: 'LPCM',
+          description: 'Uncompressed',
+          icon: Icons.album,
+          selected: selected,
+          highlightPulse: pulse,
+          highlightDelay: const Duration(milliseconds: 220),
+          onSelected: () {},
+        ),
+      );
+
+      await tester.pumpWidget(choiceHost(selected: false));
+      expect(_scale(tester, find.byType(ShapeIcon)), closeTo(1.0, 1e-6));
+      await tester.pumpAndSettle();
+
+      await tester.pumpWidget(choiceHost(selected: true));
+      expect(_scale(tester, find.byType(ShapeIcon)), closeTo(0.82, 1e-6));
+      await tester.pumpAndSettle();
+      expect(_scale(tester, find.byType(ShapeIcon)), closeTo(1.0, 1e-6));
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpWidget(choiceHost(selected: true, pulse: 1));
+      expect(_scale(tester, find.byType(ShapeIcon)), closeTo(1.0, 1e-6));
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(_scale(tester, find.byType(ShapeIcon)), closeTo(1.0, 1e-6));
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(_scale(tester, find.byType(ShapeIcon)), lessThan(1.0));
+      await tester.pumpAndSettle();
+      expect(_scale(tester, find.byType(ShapeIcon)), closeTo(1.0, 1e-6));
+
+      await tester.pumpWidget(
+        _host(
+          const SettingTile(
+            title: 'Sample rate',
+            icon: Icons.speed_rounded,
+            highlightPulse: 1,
+            highlightDelay: Duration(milliseconds: 220),
+          ),
+        ),
+      );
+      expect(_scale(tester, find.byType(ShapeIcon)), closeTo(1.0, 1e-6));
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(_scale(tester, find.byType(ShapeIcon)), closeTo(1.0, 1e-6));
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(_scale(tester, find.byType(ShapeIcon)), lessThan(1.0));
+      await tester.pumpAndSettle();
+
+      Widget statHost(int count) => _host(
+        StatBlock(
+          icon: Icons.warning,
+          label: 'Notices',
+          value: '$count',
+          highlight: true,
+        ),
+      );
+      await tester.pumpWidget(statHost(3));
+      expect(_scale(tester, find.text('3')), closeTo(1.0, 1e-6));
+      await tester.pumpWidget(statHost(4));
+      expect(_scale(tester, find.text('4')), closeTo(0.90, 1e-6));
+      await tester.pumpAndSettle();
+      expect(_scale(tester, find.text('4')), closeTo(1.0, 1e-6));
+    },
+  );
 }

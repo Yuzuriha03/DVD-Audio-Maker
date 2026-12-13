@@ -356,6 +356,8 @@ class SettingTile extends StatelessWidget {
                   SpringBounce(
                     trigger: highlightPulse,
                     from: highlightPulse > 0 ? 0.82 : 1.0,
+                    delay: highlightDelay,
+                    animateOnMount: highlightPulse > 0,
                     child: ShapeIcon(icon: leading),
                   ),
                 ),
@@ -1244,11 +1246,30 @@ class ChoiceCard extends StatefulWidget {
 
 class _ChoiceCardState extends State<ChoiceCard> {
   bool _pressed = false;
+  int _bounceToken = 0;
+  Duration _bounceDelay = Duration.zero;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.highlightPulse > 0) {
+      _bounceToken = 1;
+      _bounceDelay = widget.highlightDelay;
+    }
+  }
 
   @override
   void didUpdateWidget(ChoiceCard oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.selected || widget.onSelected == null) _pressed = false;
+    if (widget.selected != oldWidget.selected) {
+      _bounceToken++;
+      _bounceDelay = Duration.zero;
+    } else if (widget.highlightPulse != oldWidget.highlightPulse &&
+        widget.highlightPulse > 0) {
+      _bounceToken++;
+      _bounceDelay = widget.highlightDelay;
+    }
   }
 
   @override
@@ -1259,7 +1280,9 @@ class _ChoiceCardState extends State<ChoiceCard> {
     final enabled = widget.onSelected != null;
     final interactive = enabled && !selected;
     final badge = SpringBounce(
-      trigger: (selected, widget.highlightPulse),
+      trigger: _bounceToken,
+      delay: _bounceDelay,
+      animateOnMount: widget.highlightPulse > 0,
       child: ShapeIcon(
         icon: widget.icon,
         size: 48,
@@ -1710,9 +1733,9 @@ class ExpressiveSplitMenuItem {
 }
 
 /// Handles both touch and accessibility activation on split buttons and FABs.
-void toggleSplitMenu(MenuController controller) {
+void toggleSplitMenu(MenuController controller, {bool? isOpen}) {
   HapticFeedback.selectionClick();
-  if (controller.isOpen) {
+  if (isOpen ?? controller.isOpen) {
     controller.close();
   } else {
     controller.open();
@@ -1757,6 +1780,13 @@ class _ExpressiveSplitButtonState extends State<ExpressiveSplitButton> {
       _trailingPressed = false;
       _menuOpen = false;
       if (_menuController.isOpen) _menuController.close();
+    }
+  }
+
+  void _handleMenuStatus(AnimationStatus status) {
+    final open = status.isForwardOrCompleted;
+    if (mounted && _menuOpen != open) {
+      setState(() => _menuOpen = open);
     }
   }
 
@@ -1836,6 +1866,7 @@ class _ExpressiveSplitButtonState extends State<ExpressiveSplitButton> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final reduced = reduceMotion(context);
     final enabled = widget.onPressed != null;
     final menuEnabled = enabled && widget.items.isNotEmpty;
     final background = !enabled
@@ -1930,16 +1961,16 @@ class _ExpressiveSplitButtonState extends State<ExpressiveSplitButton> {
           const SizedBox(width: 2),
           MenuAnchor(
             controller: _menuController,
-            onOpen: () => setState(() => _menuOpen = true),
-            onClose: () {
-              if (_menuOpen) setState(() => _menuOpen = false);
-            },
+            animated: !reduced,
+            onAnimationStatusChanged: _handleMenuStatus,
             menuChildren: actions,
             builder: (context, controller, child) => _segment(
               trailing: true,
               label: MaterialLocalizations.of(context).showMenuTooltip,
               fill: fill,
-              onTap: menuEnabled ? () => toggleSplitMenu(controller) : null,
+              onTap: menuEnabled
+                  ? () => toggleSplitMenu(controller, isOpen: _menuOpen)
+                  : null,
               child: Center(
                 child: SpringValue(
                   value: _menuOpen ? 0.5 : 0.0,
@@ -2026,6 +2057,7 @@ class StatBlock extends StatelessWidget {
                 SpringBounce(
                   trigger: highlight ? value : null,
                   from: highlight ? 0.90 : 1,
+                  animateOnMount: false,
                   child: Text(
                     value,
                     maxLines: 1,

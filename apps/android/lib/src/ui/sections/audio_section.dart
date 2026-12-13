@@ -1,3 +1,4 @@
+import 'package:flutter/rendering.dart' show OverflowBoxFit;
 import 'package:material_ui/material_ui.dart';
 
 import '../../services/app_controller.dart';
@@ -34,6 +35,8 @@ class _AudioSectionState extends State<AudioSection> {
   late bool _lastFormatLpcm;
   int _activeFocusToken = 0;
   String? _focusedAudioMode;
+  bool? _lastWideModes;
+  bool _modeHighlightConsumed = false;
 
   @override
   void initState() {
@@ -59,6 +62,7 @@ class _AudioSectionState extends State<AudioSection> {
       return;
     }
     _activeFocusToken = widget.focusToken;
+    _modeHighlightConsumed = false;
     _focusedAudioMode = target == AudioFocusTarget.audioMode
         ? widget.controller.settings.audioMode
         : null;
@@ -105,9 +109,8 @@ class _AudioSectionState extends State<AudioSection> {
       if (!context.mounted) {
         return;
       }
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(error.toString())));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(error.toString())));
     }
   }
 
@@ -171,6 +174,11 @@ class _AudioSectionState extends State<AudioSection> {
           key: _encodingGroupKey,
           child: LayoutBuilder(
             builder: (context, constraints) {
+              final wide = constraints.maxWidth >= 700;
+              if (_lastWideModes != null && _lastWideModes != wide) {
+                _modeHighlightConsumed = true;
+              }
+              _lastWideModes = wide;
               final cards = <Widget>[
                 for (final mode in modes)
                   Builder(
@@ -184,7 +192,9 @@ class _AudioSectionState extends State<AudioSection> {
                         selectedShape: shape,
                         selected: settings.audioMode == mode,
                         highlightPulse:
-                            widget.focusTarget == AudioFocusTarget.audioMode &&
+                            !_modeHighlightConsumed &&
+                                widget.focusTarget ==
+                                    AudioFocusTarget.audioMode &&
                                 mode == _focusedAudioMode
                             ? _activeFocusToken
                             : 0,
@@ -195,31 +205,49 @@ class _AudioSectionState extends State<AudioSection> {
                     },
                   ),
               ];
-              if (constraints.maxWidth >= 700) {
-                return IntrinsicHeight(
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: <Widget>[
-                      for (
-                        var index = 0;
-                        index < cards.length;
-                        index++
-                      ) ...<Widget>[
-                        if (index > 0) const SizedBox(width: 8),
-                        Expanded(child: cards[index]),
-                      ],
-                    ],
-                  ),
-                );
-              }
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  for (var index = 0; index < cards.length; index++) ...<Widget>[
-                    if (index > 0) const SizedBox(height: 8),
-                    cards[index],
-                  ],
-                ],
+              final maxWidth = constraints.maxWidth.isFinite
+                  ? constraints.maxWidth
+                  : null;
+              return FadeThroughSwap(
+                animateSize: true,
+                enterOffset: Offset.zero,
+                child: wide
+                    ? OverflowBox(
+                        key: const ValueKey<bool>(true),
+                        fit: OverflowBoxFit.deferToChild,
+                        alignment: Alignment.topCenter,
+                        minWidth: maxWidth,
+                        maxWidth: maxWidth,
+                        child: IntrinsicHeight(
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: <Widget>[
+                              for (
+                                var index = 0;
+                                index < cards.length;
+                                index++
+                              ) ...<Widget>[
+                                if (index > 0) const SizedBox(width: 8),
+                                Expanded(child: cards[index]),
+                              ],
+                            ],
+                          ),
+                        ),
+                      )
+                    : Column(
+                        key: const ValueKey<bool>(false),
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: <Widget>[
+                          for (
+                            var index = 0;
+                            index < cards.length;
+                            index++
+                          ) ...<Widget>[
+                            if (index > 0) const SizedBox(height: 8),
+                            cards[index],
+                          ],
+                        ],
+                      ),
               );
             },
           ),
