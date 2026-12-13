@@ -57,6 +57,10 @@ fn open_source_document(path: &str) -> std::io::Result<fs::File> {
     }
     fs::File::open(path)
 }
+
+fn resolved_original_source(existing: &mut Option<String>, fallback: &str) -> String {
+    existing.get_or_insert_with(|| fallback.to_owned()).clone()
+}
 impl Job {
     fn original_source(&self, native_path: &str) -> Option<String> {
         self.source_documents
@@ -498,12 +502,12 @@ fn run_measured(job: &Job, events: &mut dyn Callbacks) -> Result<models::Result,
             {
                 reused += 1;
                 if let Some(file) = &entry.validation.repaired_file {
-                    original = Some(track.path.clone());
+                    let original_path = resolved_original_source(&mut original, &track.path);
                     source = file["Path"].as_str().unwrap().into();
                     patches = entry.validation.patches.clone().unwrap_or_default();
                     detail = Some(patches.iter().map(rules::repair_detail).collect());
                     repairs.push(models::Repair {
-                        original_path: track.path.clone(),
+                        original_path,
                         repaired_path: source.clone(),
                         patches: patches.clone(),
                     });
@@ -541,13 +545,13 @@ fn run_measured(job: &Job, events: &mut dyn Callbacks) -> Result<models::Result,
                         && repaired.samples.is_some()
                         && (decode_expected.is_none() || repaired.samples == decode_expected)
                     {
-                        original = Some(source);
+                        let original_path = resolved_original_source(&mut original, &source);
                         source = repair.output_path;
                         check = repaired;
                         patches = repair.patches;
                         detail = Some(patches.iter().map(rules::repair_detail).collect());
                         repairs.push(models::Repair {
-                            original_path: original.clone().unwrap(),
+                            original_path,
                             repaired_path: source.clone(),
                             patches: patches.clone(),
                         });
@@ -1013,5 +1017,22 @@ mod report_tests {
         assert!(ProgressOnly(&mut recorded).cancelled());
         assert_eq!(recorded.lines, [(3, "out_time_us=1250000".into())]);
         assert_eq!(recorded.progress, [(3, 10)]);
+    }
+
+    #[test]
+    fn repaired_source_preserves_saf_logical_path_and_falls_back_to_native_path() {
+        let mut saf_original = Some("/storage/emulated/0/Music/Album/02.m4a".to_owned());
+        let saf_recorded = resolved_original_source(&mut saf_original, "/proc/self/fd/395");
+        assert_eq!(saf_recorded, "/storage/emulated/0/Music/Album/02.m4a");
+        assert_eq!(
+            saf_original.as_deref(),
+            Some("/storage/emulated/0/Music/Album/02.m4a")
+        );
+
+        let mut regular_original = None;
+        let regular_recorded =
+            resolved_original_source(&mut regular_original, "D:/Music/Album/02.m4a");
+        assert_eq!(regular_recorded, "D:/Music/Album/02.m4a");
+        assert_eq!(regular_original.as_deref(), Some("D:/Music/Album/02.m4a"));
     }
 }
