@@ -273,5 +273,71 @@ void main() {
       expect(find.text('item 0'), findsNothing);
       expect(find.text('item 1'), findsOneWidget);
     });
+
+    testWidgets(
+      'centered animateSize grows smoothly and keeps exiting child centered',
+      (tester) async {
+        var expanded = false;
+        late StateSetter rebuild;
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: Align(
+              alignment: Alignment.topCenter,
+              child: SizedBox(
+                width: 300,
+                child: StatefulBuilder(
+                  builder: (context, setState) {
+                    rebuild = setState;
+                    return FadeThroughSwap(
+                      animateSize: true,
+                      clipBehavior: Clip.none,
+                      alignment: Alignment.center,
+                      enterOffset: Offset.zero,
+                      child: expanded
+                          ? const Center(
+                              key: ValueKey<String>('progress'),
+                              child: SizedBox.square(
+                                key: ValueKey<String>('ring'),
+                                dimension: 176,
+                              ),
+                            )
+                          : const Center(
+                              key: ValueKey<String>('idle'),
+                              child: SizedBox.square(
+                                key: ValueKey<String>('badge'),
+                                dimension: 112,
+                              ),
+                            ),
+                    );
+                  },
+                ),
+              ),
+            ),
+          ),
+        );
+        expect(tester.getSize(find.byType(FadeThroughSwap)).height, 112.0);
+        final initialCenterY = tester
+            .getCenter(find.byKey(const ValueKey<String>('badge')))
+            .dy;
+
+        rebuild(() => expanded = true);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 32));
+
+        final midHeight = tester.getSize(find.byType(FadeThroughSwap)).height;
+        expect(midHeight, greaterThan(112.0));
+        expect(midHeight, lessThan(176.0));
+        final swapCenterY = tester.getCenter(find.byType(FadeThroughSwap)).dy;
+        final badgeCenterY = tester
+            .getCenter(find.byKey(const ValueKey<String>('badge')))
+            .dy;
+        expect((badgeCenterY - swapCenterY).abs(), lessThan(1.0));
+        expect(badgeCenterY, greaterThanOrEqualTo(initialCenterY));
+
+        await tester.pumpAndSettle();
+        expect(tester.getSize(find.byType(FadeThroughSwap)).height, 176.0);
+      },
+    );
   });
 }

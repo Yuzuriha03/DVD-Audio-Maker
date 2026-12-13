@@ -498,6 +498,7 @@ class FadeThroughSwap extends StatefulWidget {
     this.enterOffset = const Offset(0, 6),
     this.enterScale = 1.0,
     this.exitScale = 1.0,
+    this.clipBehavior = Clip.hardEdge,
   });
 
   final Widget child;
@@ -506,6 +507,7 @@ class FadeThroughSwap extends StatefulWidget {
   final Offset enterOffset;
   final double enterScale;
   final double exitScale;
+  final Clip clipBehavior;
 
   @override
   State<FadeThroughSwap> createState() => _FadeThroughSwapState();
@@ -608,15 +610,24 @@ class _FadeThroughSwapState extends State<FadeThroughSwap>
             return outgoing;
           }
           // Keep the incoming child invisible during exit so AnimatedSize
-          // starts tracking the target height immediately without text ghosting.
+          // starts tracking the target height immediately without text ghosting,
+          // while keeping the exiting child aligned to widget.alignment.
           return Stack(
-            clipBehavior: Clip.hardEdge,
+            clipBehavior: widget.clipBehavior,
             alignment: widget.alignment,
             children: <Widget>[
               IgnorePointer(
                 child: Opacity(opacity: 0.0, child: _incomingChild),
               ),
-              Positioned(top: 0, left: 0, right: 0, child: outgoing),
+              Positioned.fill(
+                child: OverflowBox(
+                  minWidth: 0,
+                  minHeight: 0,
+                  maxHeight: double.infinity,
+                  alignment: widget.alignment,
+                  child: outgoing,
+                ),
+              ),
             ],
           );
         }
@@ -650,7 +661,7 @@ class _FadeThroughSwapState extends State<FadeThroughSwap>
       duration: springDuration(context, SpringCurve.defaultSpatial),
       curve: SpringCurve.defaultSpatial,
       alignment: widget.alignment,
-      clipBehavior: Clip.hardEdge,
+      clipBehavior: widget.clipBehavior,
       child: content,
     );
   }

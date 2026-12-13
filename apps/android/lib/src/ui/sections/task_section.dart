@@ -173,22 +173,29 @@ class _TaskSectionState extends State<TaskSection> {
     final strings = controller.strings;
     final phase = controller.phase;
     final running = controller.isRunning;
-    final notes = <Widget>[
-      if (running)
-        NoteCard(
-          text: controller.cancelRequested
-              ? strings.statusStopping
-              : strings.runningHint,
-          icon: Icons.sync_rounded,
-        )
-      else if (phase == TaskPhase.idle)
-        NoteCard(text: strings.tasksIdleHint, icon: Icons.lightbulb_outline)
-      else if (phase == TaskPhase.cancelled)
-        NoteCard(
-          text: strings.cancelledHint,
-          icon: Icons.stop_circle_outlined,
-          tone: NoteTone.warning,
-        ),
+    final Widget? primaryNote = running
+        ? NoteCard(
+            text: controller.cancelRequested
+                ? strings.statusStopping
+                : strings.runningHint,
+            icon: Icons.sync_rounded,
+            animateText: true,
+          )
+        : phase == TaskPhase.idle
+        ? NoteCard(
+            text: strings.tasksIdleHint,
+            icon: Icons.lightbulb_outline,
+            animateText: true,
+          )
+        : phase == TaskPhase.cancelled
+        ? NoteCard(
+            text: strings.cancelledHint,
+            icon: Icons.stop_circle_outlined,
+            tone: NoteTone.warning,
+            animateText: true,
+          )
+        : null;
+    final extraNotes = <Widget>[
       if (controller.deliveryCleanupPending && !running)
         NoteCard(
           text: controller.cleanupDetail.isEmpty
@@ -202,7 +209,15 @@ class _TaskSectionState extends State<TaskSection> {
         NoteCard(text: controller.initError!, tone: NoteTone.error),
     ];
     return <Widget>[
-      for (final note in notes) ...<Widget>[const SizedBox(height: 12), note],
+      AnimatedReveal(
+        visible: primaryNote != null,
+        alignment: Alignment.topCenter,
+        child: Padding(
+          padding: const EdgeInsets.only(top: 12),
+          child: primaryNote ?? const SizedBox.shrink(),
+        ),
+      ),
+      for (final note in extraNotes) ...<Widget>[const SizedBox(height: 12), note],
     ];
   }
 }
@@ -275,23 +290,25 @@ class TaskStatusHero extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          // Visuals swap with a sequential MD3E fade-through and subtle zoom.
-          Center(
-            child: FadeThroughSwap(
-              alignment: Alignment.center,
-              enterOffset: Offset.zero,
-              enterScale: 0.84,
-              exitScale: 0.9,
-              child: KeyedSubtree(
-                key: ValueKey<String>(_visualKey(phase)),
-                child: _visual(context, phase),
-              ),
+          // Visuals swap with a sequential MD3E fade-through, centered spring
+          // height interpolation, and subtle zoom.
+          FadeThroughSwap(
+            animateSize: true,
+            clipBehavior: Clip.none,
+            alignment: Alignment.center,
+            enterOffset: Offset.zero,
+            enterScale: 0.88,
+            exitScale: 0.92,
+            child: KeyedSubtree(
+              key: ValueKey<String>(_visualKey(phase)),
+              child: Center(child: _visual(context, phase)),
             ),
           ),
           const SizedBox(height: 18),
           Semantics(
             liveRegion: true,
             child: FadeThroughSwap(
+              animateSize: true,
               alignment: Alignment.center,
               enterOffset: const Offset(0, 8),
               child: Text(
@@ -304,21 +321,25 @@ class TaskStatusHero extends StatelessWidget {
               ),
             ),
           ),
-          if (detail.isNotEmpty) ...<Widget>[
-            const SizedBox(height: 6),
-            Semantics(
-              liveRegion: !running,
-              child: Text(
-                detail,
-                textAlign: TextAlign.center,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: foreground.withAlpha(210),
+          AnimatedReveal(
+            visible: detail.isNotEmpty,
+            alignment: Alignment.topCenter,
+            child: Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Semantics(
+                liveRegion: !running,
+                child: Text(
+                  detail,
+                  textAlign: TextAlign.center,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: foreground.withAlpha(210),
+                  ),
                 ),
               ),
             ),
-          ],
+          ),
           const SizedBox(height: 18),
           Row(
             children: <Widget>[
@@ -341,57 +362,65 @@ class TaskStatusHero extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 16),
-          Wrap(
-            alignment: WrapAlignment.center,
-            spacing: 8,
-            runSpacing: 8,
-            children: <Widget>[
-              if (running)
-                FilledButton.tonalIcon(
-                  onPressed: controller.cancelRequested
-                      ? null
-                      : () {
-                          HapticFeedback.mediumImpact();
-                          controller.cancel();
-                        },
-                  icon: const Icon(Icons.stop_rounded),
-                  label: Text(strings.actionCancel),
-                )
-              else ...<Widget>[
-                if (controller.deliveryCleanupPending)
-                  FilledButton.tonalIcon(
-                    onPressed: onRetryCleanup,
-                    icon: const Icon(Icons.cleaning_services_outlined),
-                    label: Text(strings.retryCleanup),
-                  ),
-                if (canSplitResume)
-                  ExpressiveSplitButton(
-                    key: const ValueKey<String>('task-resume-split'),
-                    icon: const Icon(Icons.play_arrow_rounded, size: 20),
-                    label: strings.buildContinue,
-                    onPressed: onResumeBuild,
-                    items: <ExpressiveSplitMenuItem>[
-                      ExpressiveSplitMenuItem(
-                        icon: Icons.replay_rounded,
-                        label: strings.buildRestart,
-                        onSelected: onRestartBuild!,
+          FadeThroughSwap(
+            animateSize: true,
+            alignment: Alignment.center,
+            enterOffset: const Offset(0, 6),
+            child: KeyedSubtree(
+              key: ValueKey<String>(_actionsKey(phase, canSplitResume)),
+              child: Wrap(
+                alignment: WrapAlignment.center,
+                spacing: 8,
+                runSpacing: 8,
+                children: <Widget>[
+                  if (running)
+                    FilledButton.tonalIcon(
+                      onPressed: controller.cancelRequested
+                          ? null
+                          : () {
+                              HapticFeedback.mediumImpact();
+                              controller.cancel();
+                            },
+                      icon: const Icon(Icons.stop_rounded),
+                      label: Text(strings.actionCancel),
+                    )
+                  else ...<Widget>[
+                    if (controller.deliveryCleanupPending)
+                      FilledButton.tonalIcon(
+                        onPressed: onRetryCleanup,
+                        icon: const Icon(Icons.cleaning_services_outlined),
+                        label: Text(strings.retryCleanup),
                       ),
-                    ],
-                  ),
-                if (phase == TaskPhase.success)
-                  FilledButton.icon(
-                    onPressed: onOpenOutput,
-                    icon: const Icon(Icons.folder_open_rounded),
-                    label: Text(strings.actionOpenOutput),
-                  )
-                else
-                  OutlinedButton.icon(
-                    onPressed: onOpenOutput,
-                    icon: const Icon(Icons.folder_open_rounded),
-                    label: Text(strings.actionOpenOutput),
-                  ),
-              ],
-            ],
+                    if (canSplitResume)
+                      ExpressiveSplitButton(
+                        key: const ValueKey<String>('task-resume-split'),
+                        icon: const Icon(Icons.play_arrow_rounded, size: 20),
+                        label: strings.buildContinue,
+                        onPressed: onResumeBuild,
+                        items: <ExpressiveSplitMenuItem>[
+                          ExpressiveSplitMenuItem(
+                            icon: Icons.replay_rounded,
+                            label: strings.buildRestart,
+                            onSelected: onRestartBuild!,
+                          ),
+                        ],
+                      ),
+                    if (phase == TaskPhase.success)
+                      FilledButton.icon(
+                        onPressed: onOpenOutput,
+                        icon: const Icon(Icons.folder_open_rounded),
+                        label: Text(strings.actionOpenOutput),
+                      )
+                    else
+                      OutlinedButton.icon(
+                        onPressed: onOpenOutput,
+                        icon: const Icon(Icons.folder_open_rounded),
+                        label: Text(strings.actionOpenOutput),
+                      ),
+                  ],
+                ],
+              ),
+            ),
           ),
         ],
       ),
@@ -404,16 +433,22 @@ class TaskStatusHero extends StatelessWidget {
     if (phase == TaskPhase.running) {
       final percent = controller.progressPercent;
       if (percent == null) {
-        return ExpressiveLoadingIndicator(
-          size: 136,
-          contained: true,
-          containerColor: scheme.primary.withAlpha(40),
-          color: scheme.primary,
-          semanticsLabel: strings.progressLabel,
+        return SizedBox.square(
+          dimension: 176,
+          child: Center(
+            child: ExpressiveLoadingIndicator(
+              size: 136,
+              contained: true,
+              containerColor: scheme.primary.withAlpha(40),
+              color: scheme.primary,
+              semanticsLabel: strings.progressLabel,
+            ),
+          ),
         );
       }
+      final fraction = controller.progressFraction ?? (percent / 100);
       return WavyCircularProgress(
-        value: percent / 100,
+        value: fraction,
         size: 176,
         strokeWidth: 12,
         color: scheme.primary,
@@ -473,6 +508,13 @@ class TaskStatusHero extends StatelessWidget {
       return controller.progressPercent == null ? 'loading' : 'progress';
     }
     return phase.name;
+  }
+
+  String _actionsKey(TaskPhase phase, bool canSplitResume) {
+    if (phase == TaskPhase.running) {
+      return 'running';
+    }
+    return 'idle-${phase.name}-${controller.deliveryCleanupPending}-$canSplitResume';
   }
 }
 

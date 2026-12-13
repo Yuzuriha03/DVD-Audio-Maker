@@ -91,7 +91,7 @@ class _WavyCircularProgressState extends State<WavyCircularProgress>
       child: SizedBox.square(
         dimension: widget.size,
         child: TweenAnimationBuilder<double>(
-          tween: Tween<double>(end: widget.value.clamp(0.0, 1.0)),
+          tween: Tween<double>(begin: 0.0, end: widget.value.clamp(0.0, 1.0)),
           duration: springDuration(context, SpringCurve.defaultEffects) * 2,
           curve: SpringCurve.defaultEffects,
           builder: (context, value, child) => RepaintBoundary(

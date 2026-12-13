@@ -14,6 +14,8 @@ import 'package:dvda_maker/src/ui/sections/menu_section.dart';
 import 'package:dvda_maker/src/ui/sections/task_section.dart';
 import 'package:dvda_maker/src/ui/widgets/expressive.dart';
 import 'package:dvda_maker/src/ui/widgets/expressive_navigation.dart';
+import 'package:dvda_maker/src/ui/widgets/motion.dart';
+import 'package:dvda_maker/src/ui/widgets/wavy_progress.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -65,9 +67,13 @@ class FakeRunningController extends AppController {
   bool stopRequested = false;
   String fakeProgressText = '';
   int? fakePercent;
+  double? fakeFraction;
 
   @override
   String get progressText => fakeProgressText;
+
+  @override
+  double? get progressFraction => fakeFraction ?? super.progressFraction;
 
   @override
   int? get progressPercent => fakePercent;
@@ -93,6 +99,8 @@ class FakeRunningController extends AppController {
     stopRequested = true;
     notifyListeners();
   }
+
+  void notify() => notifyListeners();
 
   @override
   Future<void> cancelAndWait() async {
@@ -1667,6 +1675,74 @@ offer you this license, and
         tester.element(find.byType(TaskSection)),
       );
       expect(restartedScrollable.position.pixels, 0.0);
+    },
+  );
+
+  testWidgets(
+    'task status hero expands smoothly once and swaps loading to wavy progress without a second height jump',
+    (tester) async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      final settings = AppSettings()..language = 'en';
+      final controller = FakeRunningController(
+        settings: settings,
+        store: await SettingsStore.open(),
+        platform: PlatformService(),
+      );
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: AnimatedBuilder(
+                animation: controller,
+                builder: (context, _) => TaskStatusHero(
+                  controller: controller,
+                  onOpenOutput: () {},
+                  onRetryCleanup: () {},
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final visualSwap = find
+          .descendant(
+            of: find.byType(TaskStatusHero),
+            matching: find.byType(FadeThroughSwap),
+          )
+          .first;
+      expect(tester.getSize(visualSwap).height, 112.0);
+
+      controller.running = true;
+      controller.notify();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 40));
+      final expandingHeight = tester.getSize(visualSwap).height;
+      expect(expandingHeight, greaterThan(112.0));
+      expect(expandingHeight, lessThan(176.0));
+
+      for (var i = 0; i < 12; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(find.byType(ExpressiveLoadingIndicator), findsOneWidget);
+      expect(tester.getSize(visualSwap).height, closeTo(176.0, 0.5));
+
+      controller
+        ..fakePercent = 38
+        ..fakeFraction = 0.375
+        ..fakeProgressText = 'Encoding track 56/149';
+      controller.notify();
+      for (var i = 0; i < 8; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(tester.getSize(visualSwap).height, closeTo(176.0, 0.5));
+      }
+      final ring = tester.widget<WavyCircularProgress>(
+        find.byType(WavyCircularProgress),
+      );
+      expect(ring.value, 0.375);
+      expect(find.text('Encoding track 56/149'), findsOneWidget);
     },
   );
 }
