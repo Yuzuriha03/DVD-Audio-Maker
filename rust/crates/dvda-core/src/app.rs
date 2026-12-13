@@ -646,10 +646,6 @@ pub fn run_prepare(
     }
 }
 
-/// # Errors
-/// Returns an error if task options or the build log cannot be created, job
-/// configuration or the PCM signature cannot be obtained, or source preparation
-/// fails. Build and verification execution failures are reported in the outcome.
 const fn build_progress_splits(standalone: bool, dry_run: bool) -> (u64, u64) {
     if !standalone {
         (1, 100)
@@ -660,6 +656,10 @@ const fn build_progress_splits(standalone: bool, dry_run: bool) -> (u64, u64) {
     }
 }
 
+/// # Errors
+/// Returns an error if task options or the build log cannot be created, job
+/// configuration or the PCM signature cannot be obtained, or source preparation
+/// fails. Build and verification execution failures are reported in the outcome.
 pub fn run_build(
     options: &AppOptions,
     dry_run: bool,
@@ -1336,10 +1336,6 @@ mod tests {
 
     #[test]
     fn build_progress_splits_prevent_ensure_ready_from_saturating_build_stage() {
-        assert_eq!(build_progress_splits(false, false), (1, 100));
-        assert_eq!(build_progress_splits(true, true), (6, 100));
-        assert_eq!(build_progress_splits(true, false), (6, 82));
-
         #[derive(Default)]
         struct Capture(Vec<(u64, u64)>);
         impl Callbacks for Capture {
@@ -1351,6 +1347,10 @@ mod tests {
                 self.0.push((completed, total));
             }
         }
+
+        assert_eq!(build_progress_splits(false, false), (1, 100));
+        assert_eq!(build_progress_splits(true, true), (6, 100));
+        assert_eq!(build_progress_splits(true, false), (6, 82));
         let mut capture = Capture::default();
         let (prepare_end, build_end) = build_progress_splits(false, false);
         {
