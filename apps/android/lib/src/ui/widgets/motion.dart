@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/physics.dart' show SpringSimulation;
 import 'package:flutter/rendering.dart' show OverflowBoxFit;
 import 'package:flutter/scheduler.dart';
 import 'package:material_ui/material_ui.dart';
@@ -13,6 +14,118 @@ bool reduceMotion(BuildContext context) =>
 /// The spring's natural length, or zero when motion is reduced.
 Duration springDuration(BuildContext context, SpringCurve spring) =>
     reduceMotion(context) ? Duration.zero : spring.duration;
+
+/// Keep Material's focus, safe area, barrier and result handling.
+Future<T?> showExpressiveDialog<T>({
+  required BuildContext context,
+  required WidgetBuilder builder,
+  bool barrierDismissible = true,
+}) {
+  final reduced = reduceMotion(context);
+  return showDialog<T>(
+    context: context,
+    barrierDismissible: barrierDismissible,
+    animationStyle: reduced
+        ? AnimationStyle.noAnimation
+        : AnimationStyle(
+            duration: SpringCurve.fastSpatial.duration,
+            curve: SpringCurve.fastEffects,
+            reverseCurve: SpringCurve.fastEffects.flipped,
+          ),
+    builder: (context) {
+      final animation = ModalRoute.of(context)?.animation;
+      if (animation == null || reduced) return builder(context);
+      return ScaleTransition(
+        scale: animation.drive(
+          Tween<double>(
+            begin: 0.92,
+            end: 1,
+          ).chain(CurveTween(curve: SpringCurve.fastSpatial)),
+        ),
+        child: builder(context),
+      );
+    },
+  );
+}
+
+/// A single effects clock keeps the container and its content in sync.
+/// Theme changes are already interpolated by MaterialApp.
+class AnimatedTones extends StatefulWidget {
+  const AnimatedTones({
+    super.key,
+    required this.background,
+    required this.foreground,
+    required this.builder,
+  });
+
+  final Color background;
+  final Color foreground;
+  final Widget Function(BuildContext, Color, Color) builder;
+
+  @override
+  State<AnimatedTones> createState() => _AnimatedTonesState();
+}
+
+class _AnimatedTonesState extends State<AnimatedTones>
+    with SingleTickerProviderStateMixin {
+  late final _controller = AnimationController(
+    vsync: this,
+    duration: SpringCurve.defaultEffects.duration,
+    value: 1,
+  );
+  late Color _background = widget.background;
+  late Color _foreground = widget.foreground;
+  late ColorScheme _scheme;
+
+  double get _amount =>
+      SpringCurve.defaultEffects.transform(_controller.value).clamp(0.0, 1.0);
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _scheme = Theme.of(context).colorScheme;
+    if (reduceMotion(context)) _controller.value = 1;
+  }
+
+  @override
+  void didUpdateWidget(AnimatedTones oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.background == oldWidget.background &&
+        widget.foreground == oldWidget.foreground) {
+      return;
+    }
+    if (reduceMotion(context) || _scheme != Theme.of(context).colorScheme) {
+      _controller.value = 1;
+      return;
+    }
+    final t = _amount;
+    _background = Color.lerp(_background, oldWidget.background, t)!;
+    _foreground = Color.lerp(_foreground, oldWidget.foreground, t)!;
+    _controller.forward(from: 0);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: _controller,
+    builder: (context, _) {
+      if (_controller.isCompleted) {
+        return widget.builder(context, widget.background, widget.foreground);
+      }
+      final t = _amount;
+      return widget.builder(
+        context,
+        Color.lerp(_background, widget.background, t)!,
+        Color.lerp(_foreground, widget.foreground, t)!,
+      );
+    },
+  );
+}
 
 /// Plays a spatial-spring scale "pop" whenever [trigger] changes, such as a
 /// selection or a state change. Skipped when motion is reduced.
@@ -90,7 +203,7 @@ class _SpringBounceState extends State<SpringBounce>
 /// Animates a double toward [value] with a spring; the builder receives the
 /// current (possibly overshooting) value. Interruptions continue smoothly
 /// from the current value.
-class SpringValue extends StatelessWidget {
+class SpringValue extends StatefulWidget {
   const SpringValue({
     super.key,
     required this.value,
@@ -105,14 +218,56 @@ class SpringValue extends StatelessWidget {
   final Widget? child;
 
   @override
+  State<SpringValue> createState() => _SpringValueState();
+}
+
+class _SpringValueState extends State<SpringValue>
+    with SingleTickerProviderStateMixin {
+  late final _controller = AnimationController.unbounded(
+    vsync: this,
+    value: widget.value,
+  );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (reduceMotion(context)) _controller.value = widget.value;
+  }
+
+  @override
+  void didUpdateWidget(SpringValue oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.value == oldWidget.value && widget.spring == oldWidget.spring) {
+      return;
+    }
+    if (reduceMotion(context)) {
+      _controller.value = widget.value;
+      return;
+    }
+    _controller.animateWith(
+      SpringSimulation(
+        (widget.spring ?? SpringCurve.defaultSpatial).description,
+        _controller.value,
+        widget.value,
+        _controller.velocity,
+        snapToEnd: true,
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final curve = spring ?? SpringCurve.defaultSpatial;
-    return TweenAnimationBuilder<double>(
-      tween: Tween<double>(end: value),
-      duration: springDuration(context, curve),
-      curve: curve,
-      builder: builder,
-      child: child,
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, child) =>
+          widget.builder(context, _controller.value, child),
+      child: widget.child,
     );
   }
 }
@@ -510,31 +665,69 @@ class FadeScaleSwitch extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (reduceMotion(context)) return child;
     return AnimatedSwitcher(
-      duration: springDuration(context, SpringCurve.fastSpatial),
-      switchInCurve: Curves.linear,
-      reverseDuration: springDuration(context, SpringCurve.fastEffects),
-      switchOutCurve: Curves.linear,
-      transitionBuilder: (child, animation) {
-        final scaleCurve = animation.status == AnimationStatus.reverse
-            ? SpringCurve.fastEffects
-            : SpringCurve.fastSpatial;
-        return FadeTransition(
-          opacity: animation.drive(CurveTween(curve: SpringCurve.fastEffects)),
-          child: ScaleTransition(
-            scale: animation.drive(
-              Tween<double>(
-                begin: 0.72,
-                end: 1.0,
-              ).chain(CurveTween(curve: scaleCurve)),
+      duration: SpringCurve.fastSpatial.duration,
+      reverseDuration: SpringCurve.fastEffects.duration,
+      layoutBuilder: (current, previous) => Stack(
+        alignment: Alignment.center,
+        children: [
+          for (final item in [...previous, ?current])
+            ExcludeSemantics(
+              key: item.key,
+              excluding: item != current,
+              child: IgnorePointer(ignoring: item != current, child: item),
             ),
-            child: child,
-          ),
-        );
-      },
+        ],
+      ),
+      transitionBuilder: _transition,
       child: child,
     );
   }
+
+  static Widget _transition(Widget child, Animation<double> animation) =>
+      _FadeScaleTransition(animation: animation, child: child);
+}
+
+// AnimatedSwitcher builds a transition before it knows when it will exit.
+// CurvedAnimation follows changes in direction, including interrupted entries.
+class _FadeScaleTransition extends StatefulWidget {
+  const _FadeScaleTransition({required this.animation, required this.child});
+
+  final Animation<double> animation;
+  final Widget child;
+
+  @override
+  State<_FadeScaleTransition> createState() => _FadeScaleTransitionState();
+}
+
+class _FadeScaleTransitionState extends State<_FadeScaleTransition> {
+  late final _fade = CurvedAnimation(
+    parent: widget.animation,
+    curve: SpringCurve.fastEffects,
+    reverseCurve: SpringCurve.fastEffects.flipped,
+  );
+  late final _size = CurvedAnimation(
+    parent: widget.animation,
+    curve: SpringCurve.fastSpatial,
+    reverseCurve: SpringCurve.fastEffects.flipped,
+  );
+
+  @override
+  void dispose() {
+    _fade.dispose();
+    _size.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => FadeTransition(
+    opacity: _fade,
+    child: ScaleTransition(
+      scale: Tween<double>(begin: 0.72, end: 1).animate(_size),
+      child: widget.child,
+    ),
+  );
 }
 
 /// Sequential Material 3 Expressive fade-through swap for changing content
@@ -569,8 +762,10 @@ class FadeThroughSwap extends StatefulWidget {
 
 class _FadeThroughSwapState extends State<FadeThroughSwap>
     with SingleTickerProviderStateMixin {
-  static const Duration _exitDuration = Duration(milliseconds: 90);
-  static const Duration _enterDuration = Duration(milliseconds: 220);
+  // The two parts are sequential. Use the visible part of each spring so
+  // the invisible settling tail of the exit cannot delay the entrance.
+  static final _exitDuration = SpringCurve.fastEffects.duration * 0.4;
+  static final _enterDuration = SpringCurve.defaultEffects.duration * 0.7;
   static final double _split =
       _exitDuration.inMicroseconds /
       (_exitDuration + _enterDuration).inMicroseconds;
@@ -768,11 +963,16 @@ class AnimatedReveal extends StatefulWidget {
     required this.visible,
     required this.child,
     this.alignment = Alignment.topCenter,
+    this.layoutBuilder,
   });
 
   final bool visible;
   final Widget child;
   final AlignmentGeometry alignment;
+
+  /// Lets adjacent content share the exact height progress, including when
+  /// the reveal is interrupted or system animations are disabled.
+  final Widget Function(BuildContext, double, Widget)? layoutBuilder;
 
   @override
   State<AnimatedReveal> createState() => _AnimatedRevealState();
@@ -810,10 +1010,14 @@ class _AnimatedRevealState extends State<AnimatedReveal>
 
   void _handleStatus(AnimationStatus status) {
     if (status == AnimationStatus.dismissed && !widget.visible && mounted) {
-      setState(() {
-        _cachedChild = null;
-      });
+      _cachedChild = null;
     }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (reduceMotion(context)) _controller.value = widget.visible ? 1 : 0;
   }
 
   @override
@@ -823,17 +1027,13 @@ class _AnimatedRevealState extends State<AnimatedReveal>
       _cachedChild = widget.child;
     }
     if (widget.visible != oldWidget.visible) {
-      if (widget.visible) {
-        _controller.duration = springDuration(
-          context,
-          SpringCurve.defaultSpatial,
-        );
+      if (reduceMotion(context)) {
+        _controller.value = widget.visible ? 1 : 0;
+      } else if (widget.visible) {
+        _controller.duration = SpringCurve.defaultSpatial.duration;
         _controller.forward();
       } else {
-        _controller.duration = springDuration(
-          context,
-          SpringCurve.defaultEffects,
-        );
+        _controller.duration = SpringCurve.defaultEffects.duration;
         _controller.reverse();
       }
     }
@@ -853,24 +1053,26 @@ class _AnimatedRevealState extends State<AnimatedReveal>
     return AnimatedBuilder(
       animation: _controller,
       builder: (context, _) {
-        if (!widget.visible && _controller.isDismissed) {
-          return const SizedBox.shrink();
-        }
-        final sizeFactor = _sizeAnimation.value.clamp(0.0, 1.0);
+        final sizeFactor = math.max(0.0, _sizeAnimation.value);
         final fadeFactor = _fadeAnimation.value.clamp(0.0, 1.0);
-        final activeChild = widget.visible
-            ? widget.child
-            : (_cachedChild ?? widget.child);
-        return ClipRect(
-          child: Align(
-            alignment: widget.alignment,
-            heightFactor: sizeFactor,
-            child: IgnorePointer(
-              ignoring: !widget.visible,
-              child: Opacity(opacity: fadeFactor, child: activeChild),
-            ),
-          ),
-        );
+        final reveal =
+            _cachedChild == null || (!widget.visible && _controller.isDismissed)
+            ? const SizedBox.shrink()
+            : ClipRect(
+                child: Align(
+                  alignment: widget.alignment,
+                  heightFactor: sizeFactor,
+                  child: ExcludeFocus(
+                    excluding: !widget.visible,
+                    child: IgnorePointer(
+                      ignoring: !widget.visible,
+                      child: Opacity(opacity: fadeFactor, child: _cachedChild),
+                    ),
+                  ),
+                ),
+              );
+        return widget.layoutBuilder?.call(context, sizeFactor, reveal) ??
+            reveal;
       },
     );
   }
@@ -909,9 +1111,10 @@ class _HighlightPulseState extends State<HighlightPulse>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (widget.pulse > 0 && widget.pulse != _lastStartedPulse) {
+    if (reduceMotion(context) ||
+        (widget.pulse > 0 && widget.pulse != _lastStartedPulse)) {
       _lastStartedPulse = widget.pulse;
-      _startPulse(reduce: reduceMotion(context));
+      _startPulse();
     }
   }
 
@@ -920,14 +1123,13 @@ class _HighlightPulseState extends State<HighlightPulse>
     super.didUpdateWidget(oldWidget);
     if (widget.pulse != oldWidget.pulse && widget.pulse > 0) {
       _lastStartedPulse = widget.pulse;
-      _startPulse(reduce: reduceMotion(context));
+      _startPulse();
     }
   }
 
-  void _startPulse({required bool reduce}) {
-    if (reduce) {
-      _controller.stop();
-      _controller.value = 0;
+  void _startPulse() {
+    if (reduceMotion(context)) {
+      _controller.reset();
       return;
     }
     _controller.duration = widget.delay + _activeDuration;

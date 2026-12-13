@@ -4,14 +4,16 @@ import 'package:material_ui/material_ui.dart';
 import '../../services/app_controller.dart';
 import 'common.dart';
 import 'expressive_navigation.dart';
+import 'motion.dart';
 
 /// Scrollable monospace log that follows the newest line unless the reader
 /// has scrolled up.
-class LogPanel extends StatefulWidget {
+class LogPanel extends StatelessWidget {
   const LogPanel({
     super.key,
     required this.text,
     required this.emptyLabel,
+    this.issuesOnly = false,
     this.maxHeight = 320,
     this.expand = false,
     this.contentPadding = const EdgeInsets.all(14),
@@ -19,6 +21,7 @@ class LogPanel extends StatefulWidget {
 
   final String text;
   final String emptyLabel;
+  final bool issuesOnly;
   final double maxHeight;
 
   /// Fills the available height instead of [maxHeight] (full-screen viewer).
@@ -26,34 +29,90 @@ class LogPanel extends StatefulWidget {
   final EdgeInsetsGeometry contentPadding;
 
   @override
-  State<LogPanel> createState() => _LogPanelState();
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final empty = text.trim().isEmpty;
+    final bounds = expand
+        ? const BoxConstraints()
+        : BoxConstraints(maxHeight: maxHeight, minHeight: 120);
+    return Container(
+      width: double.infinity,
+      constraints: bounds,
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHighest.withAlpha(140),
+        borderRadius: BorderRadius.circular(18),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: FadeThroughSwap(
+        animateSize: !expand,
+        alignment: Alignment.topCenter,
+        child: ConstrainedBox(
+          // Keep a bounded viewport on the outgoing layer. Only filter and
+          // empty-state changes swap views; appends update the current list.
+          key: ValueKey((empty, !empty && issuesOnly)),
+          constraints: bounds,
+          child: empty
+              ? Center(
+                  heightFactor: expand ? null : 1,
+                  child: Padding(
+                    padding: const EdgeInsets.all(20),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Icon(
+                          Icons.notes_rounded,
+                          size: 32,
+                          color: scheme.onSurfaceVariant.withAlpha(150),
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          emptyLabel,
+                          textAlign: TextAlign.center,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+              : _LogLines(
+                  text: text,
+                  expand: expand,
+                  contentPadding: contentPadding,
+                ),
+        ),
+      ),
+    );
+  }
 }
 
-class _LogPanelState extends State<LogPanel> {
-  final ScrollController _scroll = ScrollController();
-  bool _followTail = true;
-  late List<String> _lines = _splitLines(widget.text);
+/// The old filter can still be fading out while the new list is measured.
+/// Each mounted list owns its controller, selection and current snapshot.
+class _LogLines extends StatefulWidget {
+  const _LogLines({
+    required this.text,
+    required this.expand,
+    required this.contentPadding,
+  });
 
-  static List<String> _splitLines(String raw) {
-    final trimmed = raw.trim();
-    return trimmed.isEmpty ? <String>[] : trimmed.split('\n');
-  }
+  final String text;
+  final bool expand;
+  final EdgeInsetsGeometry contentPadding;
+
+  @override
+  State<_LogLines> createState() => _LogLinesState();
+}
+
+class _LogLinesState extends State<_LogLines> {
+  final _scroll = ScrollController(keepScrollOffset: false);
+  late List<String> _lines = widget.text.trim().split('\n');
 
   @override
   void initState() {
     super.initState();
-    _scroll.addListener(_onScroll);
-    if (widget.expand) {
-      _jumpToEnd();
-    }
-  }
-
-  void _onScroll() {
-    if (!_scroll.hasClients) {
-      return;
-    }
-    final position = _scroll.position;
-    _followTail = position.maxScrollExtent - position.pixels <= 120;
+    _jumpToEnd();
   }
 
   void _jumpToEnd() {
@@ -61,17 +120,19 @@ class _LogPanelState extends State<LogPanel> {
       if (!mounted || !_scroll.hasClients) {
         return;
       }
-      _scroll.jumpTo(_scroll.position.maxScrollExtent);
+      final position = _scroll.position;
+      if (!position.isScrollingNotifier.value && position.extentAfter > 0) {
+        position.jumpTo(position.maxScrollExtent);
+      }
     });
   }
 
   @override
-  void didUpdateWidget(covariant LogPanel oldWidget) {
+  void didUpdateWidget(covariant _LogLines oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.text != oldWidget.text) {
       final previous = oldWidget.text;
-      if (_lines.isNotEmpty &&
-          widget.text.length > previous.length &&
+      if (widget.text.length > previous.length &&
           widget.text.startsWith('\n', previous.length) &&
           widget.text.startsWith(previous) &&
           previous.trimRight().length == previous.length) {
@@ -80,82 +141,35 @@ class _LogPanelState extends State<LogPanel> {
           _lines.addAll(appended.split('\n'));
         }
       } else {
-        _lines = _splitLines(widget.text);
+        _lines = widget.text.trim().split('\n');
       }
-      if (_lines.isNotEmpty) {
-        if (_scroll.hasClients) {
-          final position = _scroll.position;
-          _followTail = position.maxScrollExtent - position.pixels <= 120;
-        }
-        if (_followTail) {
-          _jumpToEnd();
-        }
+      if (!_scroll.hasClients || _scroll.position.extentAfter <= 120) {
+        _jumpToEnd();
       }
     }
   }
 
   @override
   void dispose() {
-    _scroll.removeListener(_onScroll);
     _scroll.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final Widget body;
-    if (_lines.isEmpty) {
-      body = Center(
-        child: Padding(
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              Icon(
-                Icons.notes_rounded,
-                size: 32,
-                color: scheme.onSurfaceVariant.withAlpha(150),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                widget.emptyLabel,
-                textAlign: TextAlign.center,
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                ),
-              ),
-            ],
-          ),
+    final style = logTextStyle(context);
+    final lines = _lines;
+    return Scrollbar(
+      controller: _scroll,
+      child: SelectionArea(
+        child: ListView.builder(
+          controller: _scroll,
+          shrinkWrap: !widget.expand && lines.length <= 16,
+          padding: widget.contentPadding,
+          itemCount: lines.length,
+          itemBuilder: (context, index) => Text(lines[index], style: style),
         ),
-      );
-    } else {
-      final style = logTextStyle(context);
-      body = Scrollbar(
-        controller: _scroll,
-        child: SelectionArea(
-          child: ListView.builder(
-            controller: _scroll,
-            shrinkWrap: !widget.expand && _lines.length <= 16,
-            padding: widget.contentPadding,
-            itemCount: _lines.length,
-            itemBuilder: (context, index) => Text(_lines[index], style: style),
-          ),
-        ),
-      );
-    }
-    return Container(
-      width: double.infinity,
-      constraints: widget.expand
-          ? null
-          : BoxConstraints(maxHeight: widget.maxHeight, minHeight: 120),
-      decoration: BoxDecoration(
-        color: scheme.surfaceContainerHighest.withAlpha(140),
-        borderRadius: BorderRadius.circular(18),
       ),
-      clipBehavior: Clip.antiAlias,
-      child: body,
     );
   }
 }
@@ -177,6 +191,59 @@ class LogViewerPage extends StatefulWidget {
 
 class _LogViewerPageState extends State<LogViewerPage> {
   late bool _issuesOnly = widget.issuesOnly;
+
+  Widget _toolbar(BuildContext context, String text) {
+    final controller = widget.controller;
+    final strings = controller.strings;
+    return ExpressiveFloatingToolbar(
+      actions: <ExpressiveToolbarAction>[
+        ExpressiveToolbarAction(
+          icon: Icons.filter_list_rounded,
+          selectedIcon: Icons.filter_list_rounded,
+          label: strings.onlyIssues,
+          selected: _issuesOnly,
+          showLabel: true,
+          onPressed: () => setState(() => _issuesOnly = !_issuesOnly),
+        ),
+        ExpressiveToolbarAction(
+          icon: Icons.copy_rounded,
+          label: strings.copyLog,
+          onPressed: text.isEmpty
+              ? null
+              : () async {
+                  await Clipboard.setData(ClipboardData(text: text));
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(
+                      context,
+                    ).showSnackBar(SnackBar(content: Text(strings.logCopied)));
+                  }
+                },
+        ),
+        ExpressiveToolbarAction(
+          icon: Icons.download_rounded,
+          label: strings.exportLog,
+          onPressed: controller.logText.isEmpty
+              ? null
+              : () async {
+                  try {
+                    final saved = await controller.exportLog();
+                    if (context.mounted && saved) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text(strings.logExported)),
+                      );
+                    }
+                  } catch (_) {
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text(strings.logExportFailed)),
+                      );
+                    }
+                  }
+                },
+        ),
+      ],
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -208,6 +275,7 @@ class _LogViewerPageState extends State<LogViewerPage> {
                       child: LogPanel(
                         text: text,
                         emptyLabel: strings.logEmpty,
+                        issuesOnly: _issuesOnly,
                         expand: true,
                         contentPadding: const EdgeInsets.fromLTRB(
                           14,
@@ -217,77 +285,18 @@ class _LogViewerPageState extends State<LogViewerPage> {
                         ),
                       ),
                     ),
-                    SafeArea(
-                      top: false,
-                      child: Padding(
-                        padding: const EdgeInsets.only(bottom: 12),
-                        child: ExpressiveFloatingToolbar(
-                          actions: <ExpressiveToolbarAction>[
-                            ExpressiveToolbarAction(
-                              icon: Icons.filter_list_rounded,
-                              selectedIcon: Icons.filter_list_rounded,
-                              label: strings.onlyIssues,
-                              selected: _issuesOnly,
-                              showLabel: true,
-                              onPressed: () =>
-                                  setState(() => _issuesOnly = !_issuesOnly),
-                            ),
-                            ExpressiveToolbarAction(
-                              icon: Icons.copy_rounded,
-                              label: strings.copyLog,
-                              onPressed: text.isEmpty
-                                  ? null
-                                  : () async {
-                                      await Clipboard.setData(
-                                        ClipboardData(text: text),
-                                      );
-                                      if (context.mounted) {
-                                        ScaffoldMessenger.of(
-                                          context,
-                                        ).showSnackBar(
-                                          SnackBar(
-                                            content: Text(strings.logCopied),
-                                          ),
-                                        );
-                                      }
-                                    },
-                            ),
-                            ExpressiveToolbarAction(
-                              icon: Icons.download_rounded,
-                              label: strings.exportLog,
-                              onPressed: controller.logText.isEmpty
-                                  ? null
-                                  : () async {
-                                      try {
-                                        final saved = await controller
-                                            .exportLog();
-                                        if (context.mounted && saved) {
-                                          ScaffoldMessenger.of(context)
-                                              .showSnackBar(
-                                                SnackBar(
-                                                  content: Text(
-                                                    strings.logExported,
-                                                  ),
-                                                ),
-                                              );
-                                        }
-                                      } catch (_) {
-                                        if (context.mounted) {
-                                          ScaffoldMessenger.of(context)
-                                              .showSnackBar(
-                                                SnackBar(
-                                                  content: Text(
-                                                    strings.logExportFailed,
-                                                  ),
-                                                ),
-                                              );
-                                        }
-                                      }
-                                    },
-                            ),
-                          ],
+                    StaggeredEntrance(
+                      distance: 28,
+                      layoutBuilder: (items) => items.single,
+                      children: <Widget>[
+                        SafeArea(
+                          top: false,
+                          child: Padding(
+                            padding: const EdgeInsets.only(bottom: 12),
+                            child: _toolbar(context, text),
+                          ),
                         ),
-                      ),
+                      ],
                     ),
                   ],
                 ),

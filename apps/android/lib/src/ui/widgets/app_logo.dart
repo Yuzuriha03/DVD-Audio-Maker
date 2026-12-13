@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../theme/app_theme.dart';
 import 'motion.dart';
 
 /// Dynamic Google-style rounded-square brand mark for DVD-Audio Maker.
@@ -32,11 +33,22 @@ class ExpressiveAppLogo extends StatefulWidget {
 }
 
 class _ExpressiveAppLogoState extends State<ExpressiveAppLogo> {
-  int _bounceTick = 0;
+  bool _pressed = false;
 
   void _handleTap() {
     HapticFeedback.selectionClick();
-    setState(() => _bounceTick++);
+    // Very short taps and accessibility activations may arrive before the
+    // first pressed frame. Let the spring start before reversing it.
+    _press(true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _press(false);
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  void _press(bool value) {
+    if (_pressed == value) return;
+    setState(() => _pressed = value);
   }
 
   @override
@@ -68,12 +80,16 @@ class _ExpressiveAppLogoState extends State<ExpressiveAppLogo> {
     );
 
     if (widget.interactive) {
-      logo = SpringBounce(
-        trigger: _bounceTick,
-        from: _bounceTick == 0 ? 1.0 : 0.88,
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: _handleTap,
+      logo = GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTapDown: (_) => _press(true),
+        onTapCancel: () => _press(false),
+        onTap: _handleTap,
+        child: SpringValue(
+          value: _pressed && !reduceMotion(context) ? 0.94 : 1.0,
+          spring: SpringCurve.fastSpatial,
+          builder: (context, scale, child) =>
+              Transform.scale(scale: scale, child: child),
           child: logo,
         ),
       );

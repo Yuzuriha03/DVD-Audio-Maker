@@ -131,9 +131,8 @@ class _BasicsSectionState extends State<BasicsSection> {
       if (!context.mounted) {
         return;
       }
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(error.toString())));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(error.toString())));
     }
   }
 
@@ -307,9 +306,15 @@ class _BasicsSectionState extends State<BasicsSection> {
           );
 
     return AdaptivePageColumns(
-      secondLeadingIndex: settings.advanced ? null : 3,
+      // The advanced editor and its hint share one slot, including on tablets.
+      secondLeadingIndex: 3,
       leadingSpacing: 16,
-      children: <Widget>[readinessCard, foldersGroup, discGroup, advancedGroup],
+      children: <Widget>[
+        readinessCard,
+        foldersGroup,
+        discGroup,
+        FadeThroughSwap(animateSize: true, child: advancedGroup),
+      ],
     );
   }
 }
@@ -344,23 +349,15 @@ class ReadinessCard extends StatelessWidget {
       (
         ReadinessTarget.finalDir,
         strings.finalDir,
-        settings.finalDir.trim().isNotEmpty &&
-            settings.finalTreeUri.isNotEmpty,
+        settings.finalDir.trim().isNotEmpty && settings.finalTreeUri.isNotEmpty,
       ),
-      if (external)
-        (
-          ReadinessTarget.externalDir,
-          strings.externalDir,
-          settings.externalDir.trim().isNotEmpty &&
-              (settings.externalTreeUri.isNotEmpty ||
-                  settings.externalStagingPath.isNotEmpty),
-        ),
     ];
-    final ready = checks.every((check) => check.$3);
-    final background = ready
-        ? scheme.primaryContainer
-        : scheme.surfaceContainerHigh;
-    final foreground = ready ? scheme.onPrimaryContainer : scheme.onSurface;
+    final externalReady =
+        settings.externalDir.trim().isNotEmpty &&
+        (settings.externalTreeUri.isNotEmpty ||
+            settings.externalStagingPath.isNotEmpty);
+    final ready =
+        checks.every((check) => check.$3) && (!external || externalReady);
     final chips = <(ReadinessTarget, String)>[
       (ReadinessTarget.audioMode, _modeLabel(settings.audioMode)),
       if (!external) ..._formatChips(),
@@ -372,180 +369,230 @@ class ReadinessCard extends StatelessWidget {
       ),
       if (settings.menu) (ReadinessTarget.menu, strings.tabMenu),
     ];
-    return AnimatedContainer(
-      duration: springDuration(context, SpringCurve.defaultEffects) * 2,
-      curve: SpringCurve.defaultEffects,
-      padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        color: background,
-        borderRadius: BorderRadius.circular(32),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Row(
+    return SpringValue(
+      value: ready ? 1 : 0,
+      spring: SpringCurve.defaultEffects,
+      builder: (context, amount, _) {
+        final progress = amount.clamp(0.0, 1.0);
+        final background = Color.lerp(
+          scheme.surfaceContainerHigh,
+          scheme.primaryContainer,
+          progress,
+        )!;
+        final foreground = Color.lerp(
+          scheme.onSurface,
+          scheme.onPrimaryContainer,
+          progress,
+        )!;
+        final chipFill = Color.lerp(
+          scheme.surfaceContainerHighest,
+          scheme.primary.withAlpha(36),
+          progress,
+        )!;
+        return Container(
+          padding: const EdgeInsets.all(20),
+          decoration: BoxDecoration(
+            color: background,
+            borderRadius: BorderRadius.circular(32),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              SpringBounce(
-                trigger: ready,
-                from: 0.7,
-                child: ShapeIcon(
-                  icon: ready ? Icons.check_rounded : Icons.album_rounded,
-                  size: 56,
-                  shape: ready
-                      ? MaterialShapes.cookie12Sided
-                      : MaterialShapes.clover4Leaf,
-                  background: ready
-                      ? scheme.primary
-                      : scheme.secondaryContainer,
-                  foreground: ready
-                      ? scheme.onPrimary
-                      : scheme.onSecondaryContainer,
+              Row(
+                children: <Widget>[
+                  SpringBounce(
+                    trigger: ready,
+                    from: 0.7,
+                    child: ShapeIcon(
+                      icon: ready ? Icons.check_rounded : Icons.album_rounded,
+                      size: 56,
+                      shape: ready
+                          ? MaterialShapes.cookie12Sided
+                          : MaterialShapes.clover4Leaf,
+                      background: ready
+                          ? scheme.primary
+                          : scheme.secondaryContainer,
+                      foreground: ready
+                          ? scheme.onPrimary
+                          : scheme.onSecondaryContainer,
+                    ),
+                  ),
+                  const SizedBox(width: 16),
+                  Expanded(
+                    child: FadeThroughSwap(
+                      animateSize: true,
+                      alignment: Alignment.topLeft,
+                      enterOffset: const Offset(0, 4),
+                      child: Column(
+                        key: ValueKey<bool>(ready),
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            ready ? strings.readyTitle : strings.notReadyTitle,
+                            style: theme.textTheme.titleLarge?.copyWith(
+                              color: foreground,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            ready ? strings.readyBody : strings.notReadyBody,
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: foreground.withAlpha(204),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              // The checklist collapses smoothly once every folder is chosen.
+              AnimatedReveal(
+                visible: !ready,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    const SizedBox(height: 14),
+                    for (final (target, label, done) in checks)
+                      _check(context, target, label, done, foreground),
+                    AnimatedReveal(
+                      visible: external,
+                      child: _check(
+                        context,
+                        ReadinessTarget.externalDir,
+                        strings.externalDir,
+                        externalReady,
+                        foreground,
+                      ),
+                    ),
+                  ],
                 ),
               ),
-              const SizedBox(width: 16),
-              Expanded(
-                child: FadeThroughSwap(
-                  animateSize: true,
-                  alignment: Alignment.topLeft,
-                  enterOffset: const Offset(0, 4),
-                  child: Column(
-                    key: ValueKey<bool>(ready),
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Text(
-                        ready ? strings.readyTitle : strings.notReadyTitle,
-                        style: theme.textTheme.titleLarge?.copyWith(
-                          color: foreground,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        ready ? strings.readyBody : strings.notReadyBody,
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: foreground.withAlpha(204),
-                        ),
-                      ),
+              const SizedBox(height: 16),
+              FadeThroughSwap(
+                animateSize: true,
+                enterOffset: const Offset(0, 4),
+                child: SizedBox(
+                  key: ValueKey(Object.hashAll(chips)),
+                  width: double.infinity,
+                  child: Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final (target, label) in chips)
+                        if (label.isNotEmpty)
+                          _chip(context, target, label, chipFill, foreground),
                     ],
                   ),
                 ),
               ),
             ],
           ),
-          // The checklist collapses smoothly once every folder is chosen.
-          AnimatedReveal(
-            visible: !ready,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
+        );
+      },
+    );
+  }
+
+  Widget _check(
+    BuildContext context,
+    ReadinessTarget target,
+    String label,
+    bool done,
+    Color foreground,
+  ) {
+    final scheme = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.only(top: 2),
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          key: ValueKey<String>('readiness-step-${target.name}'),
+          borderRadius: BorderRadius.circular(14),
+          splashColor: scheme.primary.withAlpha(28),
+          highlightColor: scheme.primary.withAlpha(18),
+          onTap: onSelectTarget == null
+              ? null
+              : () {
+                  HapticFeedback.selectionClick();
+                  onSelectTarget!(target);
+                },
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+            child: Row(
               children: <Widget>[
-                const SizedBox(height: 14),
-                for (final (target, label, done) in checks)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 2),
-                    child: Material(
-                      type: MaterialType.transparency,
-                      child: InkWell(
-                        key: ValueKey<String>(
-                          'readiness-step-${target.name}',
-                        ),
-                        borderRadius: BorderRadius.circular(14),
-                        splashColor: scheme.primary.withAlpha(28),
-                        highlightColor: scheme.primary.withAlpha(18),
-                        onTap: onSelectTarget == null
-                            ? null
-                            : () {
-                                HapticFeedback.selectionClick();
-                                onSelectTarget!(target);
-                              },
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 7,
-                          ),
-                          child: Row(
-                            children: <Widget>[
-                              Icon(
-                                done
-                                    ? Icons.check_circle_rounded
-                                    : Icons.radio_button_unchecked_rounded,
-                                size: 20,
-                                color: done ? scheme.primary : scheme.outline,
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Text(
-                                  label,
-                                  style: theme.textTheme.bodyMedium?.copyWith(
-                                    color: foreground,
-                                    decoration: done
-                                        ? TextDecoration.lineThrough
-                                        : null,
-                                    decorationColor: foreground.withAlpha(128),
-                                  ),
-                                ),
-                              ),
-                              if (onSelectTarget != null) ...<Widget>[
-                                const SizedBox(width: 8),
-                                Icon(
-                                  Icons.chevron_right_rounded,
-                                  size: 18,
-                                  color: done
-                                      ? scheme.outline
-                                      : scheme.primary,
-                                ),
-                              ],
-                            ],
-                          ),
-                        ),
-                      ),
+                FadeScaleSwitch(
+                  child: Icon(
+                    done
+                        ? Icons.check_circle_rounded
+                        : Icons.radio_button_unchecked_rounded,
+                    key: ValueKey(done),
+                    size: 20,
+                    color: done ? scheme.primary : scheme.outline,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    label,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: foreground,
+                      decoration: done ? TextDecoration.lineThrough : null,
+                      decorationColor: foreground.withAlpha(128),
                     ),
                   ),
+                ),
+                if (onSelectTarget != null) ...<Widget>[
+                  const SizedBox(width: 8),
+                  Icon(
+                    Icons.chevron_right_rounded,
+                    size: 18,
+                    color: done ? scheme.outline : scheme.primary,
+                  ),
+                ],
               ],
             ),
           ),
-          const SizedBox(height: 16),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: <Widget>[
-              for (final (target, label) in chips)
-                if (label.isNotEmpty)
-                  Material(
-                    color: ready
-                        ? scheme.primary.withAlpha(36)
-                        : scheme.surfaceContainerHighest,
-                    animationDuration:
-                        springDuration(context, SpringCurve.defaultEffects) * 2,
-                    borderRadius: BorderRadius.circular(999),
-                    clipBehavior: Clip.antiAlias,
-                    child: InkWell(
-                      key: ValueKey<String>('readiness-chip-${target.name}'),
-                      borderRadius: BorderRadius.circular(999),
-                      splashColor: scheme.primary.withAlpha(32),
-                      highlightColor: scheme.primary.withAlpha(20),
-                      onTap: onSelectTarget == null
-                          ? null
-                          : () {
-                              HapticFeedback.selectionClick();
-                              onSelectTarget!(target);
-                            },
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 6,
-                        ),
-                        child: Text(
-                          label,
-                          style: theme.textTheme.labelMedium?.copyWith(
-                            color: foreground,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-            ],
+        ),
+      ),
+    );
+  }
+
+  Widget _chip(
+    BuildContext context,
+    ReadinessTarget target,
+    String label,
+    Color fill,
+    Color foreground,
+  ) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Material(
+      color: fill,
+      animationDuration: Duration.zero,
+      borderRadius: BorderRadius.circular(999),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        key: ValueKey<String>('readiness-chip-${target.name}'),
+        borderRadius: BorderRadius.circular(999),
+        splashColor: scheme.primary.withAlpha(32),
+        highlightColor: scheme.primary.withAlpha(20),
+        onTap: onSelectTarget == null
+            ? null
+            : () {
+                HapticFeedback.selectionClick();
+                onSelectTarget!(target);
+              },
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          child: Text(
+            label,
+            style: theme.textTheme.labelMedium?.copyWith(
+              color: foreground,
+              fontWeight: FontWeight.w600,
+            ),
           ),
-        ],
+        ),
       ),
     );
   }

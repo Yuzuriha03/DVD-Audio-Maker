@@ -413,7 +413,9 @@ class AppTheme {
 /// Curve backed by a Material 3 Expressive spring, normalized so the spring's
 /// settle time maps to the animation duration. Overshoot is preserved.
 class SpringCurve extends Curve {
-  SpringCurve(SpringDescription spring) : _simulation = _normalized(spring);
+  SpringCurve(this.description) : _simulation = _normalized(description);
+
+  final SpringDescription description;
 
   /// Fast spatial spring for small components (selection, toggles).
   static final SpringCurve fastSpatial = SpringCurve(

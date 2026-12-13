@@ -66,11 +66,10 @@ class _WavyCircularProgressState extends State<WavyCircularProgress>
   }
 
   void _sync() {
-    final run = widget.animating && !reduceMotion(context);
-    if (run && !_phase.isAnimating) {
-      _phase.repeat();
-    } else if (!run && _phase.isAnimating) {
+    if (reduceMotion(context) || widget.amplitude == 0) {
       _phase.stop();
+    } else if (widget.animating && !_phase.isAnimating) {
+      _phase.repeat();
     }
   }
 
@@ -85,27 +84,41 @@ class _WavyCircularProgressState extends State<WavyCircularProgress>
     final scheme = Theme.of(context).colorScheme;
     final color = widget.color ?? scheme.primary;
     final track = widget.trackColor ?? scheme.secondaryContainer;
+    final reduced = reduceMotion(context);
+    final target = widget.value.clamp(0.0, 1.0);
     return Semantics(
       label: widget.semanticsLabel,
       value: widget.semanticsValue,
       child: SizedBox.square(
         dimension: widget.size,
         child: TweenAnimationBuilder<double>(
-          tween: Tween<double>(begin: 0.0, end: widget.value.clamp(0.0, 1.0)),
+          tween: Tween<double>(begin: reduced ? target : 0.0, end: target),
           duration: springDuration(context, SpringCurve.defaultEffects) * 2,
           curve: SpringCurve.defaultEffects,
           builder: (context, value, child) => RepaintBoundary(
-            child: AnimatedBuilder(
-              animation: _phase,
-              builder: (context, child) => CustomPaint(
-                painter: _WavyArcPainter(
-                  value: value,
-                  phase: _phase.value * 2 * math.pi,
-                  color: color,
-                  trackColor: track,
-                  strokeWidth: widget.strokeWidth,
-                  amplitude: widget.amplitude,
-                  waves: widget.waves,
+            child: TweenAnimationBuilder<double>(
+              tween: Tween(
+                end: widget.animating && !reduced ? widget.amplitude : 0.0,
+              ),
+              duration: springDuration(context, SpringCurve.defaultEffects),
+              curve: SpringCurve.defaultEffects,
+              onEnd: () {
+                if (!widget.animating) _phase.stop();
+              },
+              builder: (context, amplitude, child) => AnimatedBuilder(
+                animation: _phase,
+                builder: (context, child) => CustomPaint(
+                  painter: _WavyArcPainter(
+                    value: reduced ? target : value,
+                    phase: _phase.value * 2 * math.pi,
+                    color: color,
+                    trackColor: track,
+                    strokeWidth: widget.strokeWidth,
+                    amplitude: reduced ? 0 : amplitude,
+                    maxAmplitude: widget.amplitude,
+                    waves: widget.waves,
+                  ),
+                  child: child,
                 ),
                 child: child,
               ),
@@ -127,6 +140,7 @@ class _WavyArcPainter extends CustomPainter {
     required this.trackColor,
     required this.strokeWidth,
     required this.amplitude,
+    required this.maxAmplitude,
     required this.waves,
   });
 
@@ -136,12 +150,14 @@ class _WavyArcPainter extends CustomPainter {
   final Color trackColor;
   final double strokeWidth;
   final double amplitude;
+  final double maxAmplitude;
   final int waves;
 
   @override
   void paint(Canvas canvas, Size size) {
     final center = size.center(Offset.zero);
-    final radius = size.shortestSide / 2 - strokeWidth / 2 - amplitude;
+    // Keep the track and gap fixed while cancellation flattens the wave.
+    final radius = size.shortestSide / 2 - strokeWidth / 2 - maxAmplitude;
     if (radius <= 0) {
       return;
     }
@@ -205,5 +221,6 @@ class _WavyArcPainter extends CustomPainter {
       trackColor != oldDelegate.trackColor ||
       strokeWidth != oldDelegate.strokeWidth ||
       amplitude != oldDelegate.amplitude ||
+      maxAmplitude != oldDelegate.maxAmplitude ||
       waves != oldDelegate.waves;
 }

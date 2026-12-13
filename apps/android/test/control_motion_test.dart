@@ -115,6 +115,13 @@ void main() {
       await tester.pumpAndSettle();
       expect(height(), 104);
     }
+    await show(mlp: true, width: 420);
+    await tester.pumpAndSettle();
+    await show(mlp: false, width: 420);
+    await tester.pump(const Duration(milliseconds: 32));
+    expect(find.text('20 bit'), findsOneWidget);
+    await show(mlp: false, reduced: true, width: 420);
+    expect(find.text('20 bit'), findsNothing);
   });
 
   testWidgets('touch and semantics each activate a destination once', (

@@ -7,6 +7,7 @@ import '../services/update_service.dart';
 import 'widgets/adaptive_page_columns.dart';
 import 'widgets/app_logo.dart';
 import 'widgets/expressive.dart';
+import 'widgets/motion.dart';
 import 'widgets/page_header.dart';
 
 /// Visible name of a bundled license file: the file name without its
@@ -139,6 +140,8 @@ class _AuthorCreditsPageState extends State<AuthorCreditsPage> {
     if (service == null) {
       return;
     }
+    _appVersion = service.appVersion;
+    if (_appVersion != null) return;
     service.loadCurrentVersion().then((_) {
       if (!mounted) {
         return;
@@ -150,6 +153,7 @@ class _AuthorCreditsPageState extends State<AuthorCreditsPage> {
   void _openLicense(String asset) {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
+        allowSnapshotting: false,
         builder: (context) => LicenseTextPage(asset: asset),
       ),
     );
@@ -200,7 +204,7 @@ class _AuthorCreditsPageState extends State<AuthorCreditsPage> {
     final strings = widget.strings;
     switch (result.outcome) {
       case UpdateCheckOutcome.updateAvailable:
-        await showDialog<void>(
+        await showExpressiveDialog<void>(
           context: context,
           builder: (dialogContext) => AlertDialog(
             icon: const Icon(Icons.system_update_rounded),
@@ -252,7 +256,7 @@ class _AuthorCreditsPageState extends State<AuthorCreditsPage> {
   }
 
   Future<void> _infoDialog(String title, String message, IconData icon) {
-    return showDialog<void>(
+    return showExpressiveDialog<void>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         icon: Icon(icon),
@@ -361,13 +365,18 @@ class _AuthorCreditsPageState extends State<AuthorCreditsPage> {
                 ? null
                 : strings.updateCurrentVersion(versionLabel),
             onTap: _checking ? null : _check,
-            trailing: _checking
-                ? const ExpressiveLoadingIndicator(size: 32)
-                : IconButton.filledTonal(
-                    tooltip: strings.updateCheck,
-                    onPressed: _check,
-                    icon: const Icon(Icons.refresh_rounded),
-                  ),
+            trailing: SizedBox.square(
+              dimension: 48,
+              child: FadeScaleSwitch(
+                child: _checking
+                    ? const ExpressiveLoadingIndicator(size: 32)
+                    : IconButton.filledTonal(
+                        tooltip: strings.updateCheck,
+                        onPressed: _check,
+                        icon: const Icon(Icons.refresh_rounded),
+                      ),
+              ),
+            ),
           ),
       ],
     );
@@ -501,9 +510,10 @@ class _Hero extends StatelessWidget {
               color: scheme.onPrimaryContainer.withAlpha(204),
             ),
           ),
-          if (version != null) ...<Widget>[
-            const SizedBox(height: 14),
-            Container(
+          AnimatedReveal(
+            visible: version != null,
+            child: Container(
+              margin: const EdgeInsets.only(top: 14),
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
               decoration: BoxDecoration(
                 color: scheme.primary,
@@ -516,73 +526,123 @@ class _Hero extends StatelessWidget {
                 ),
               ),
             ),
-          ],
+          ),
         ],
       ),
     );
   }
 }
 
-class LicenseTextPage extends StatelessWidget {
+class LicenseTextPage extends StatefulWidget {
   const LicenseTextPage({super.key, required this.asset});
 
   final String asset;
 
   @override
+  State<LicenseTextPage> createState() => _LicenseTextPageState();
+}
+
+class _LicenseTextPageState extends State<LicenseTextPage> {
+  AssetBundle? _bundle;
+  late Future<String> _text;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final bundle = DefaultAssetBundle.of(context);
+    if (_bundle != bundle) {
+      _bundle = bundle;
+      _text = _load(bundle, widget.asset);
+    }
+  }
+
+  @override
+  void didUpdateWidget(LicenseTextPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.asset != oldWidget.asset) {
+      _text = _load(DefaultAssetBundle.of(context), widget.asset);
+    }
+  }
+
+  Future<String> _load(AssetBundle bundle, String asset) async {
+    final text = await bundle.loadString(asset);
+    return reflowsLicenseText(asset) ? reflowLicenseText(text) : text;
+  }
+
+  Widget _body(BuildContext context, AsyncSnapshot<String> snapshot) {
+    if (snapshot.connectionState != ConnectionState.done) {
+      return const Center(child: ExpressiveLoadingIndicator());
+    }
+    if (snapshot.hasError) return Text(snapshot.error.toString());
+    return SelectionArea(
+      key: ValueKey(widget.asset),
+      child: Text(
+        snapshot.requireData,
+        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+          height: 1.55,
+          fontFamily: 'monospace',
+        ),
+      ),
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final insets = MediaQuery.paddingOf(context);
+    final background = theme.colorScheme.surfaceContainer;
+    final media = MediaQuery.of(context);
+    final insets = media.padding;
     return Scaffold(
-      appBar: AppBar(title: Text(licenseTitle(asset))),
-      body: FutureBuilder<String>(
-        future: rootBundle.loadString(asset),
-        builder: (context, snapshot) {
-          if (snapshot.hasError) {
-            return Center(child: Text(snapshot.error.toString()));
-          }
-          final text = snapshot.data;
-          if (text == null) {
-            return const Center(child: ExpressiveLoadingIndicator());
-          }
-          final body = reflowsLicenseText(asset) ? reflowLicenseText(text) : text;
-          return SelectionArea(
-            // The scrollbar belongs to the screen edge: Material insets the
-            // thumb by MediaQuery.padding, which on a wide screen (side
-            // navigation bar, cutout) would pull it away from that edge, so
-            // the text takes those insets instead.
-            child: MediaQuery.removePadding(
-              context: context,
-              removeLeft: true,
-              removeRight: true,
-              removeTop: true,
-              removeBottom: true,
-              child: Scrollbar(
-                child: SizedBox(
-                  // A single-child scroll view shrinks to its child's width,
-                  // and license text is only as wide as its longest line: on
-                  // a wide screen that would leave the scrollbar short of the
-                  // screen edge. Filling the width keeps it on the edge.
-                  width: double.infinity,
-                  child: SingleChildScrollView(
+      backgroundColor: background,
+      body: NotificationListener<ScrollEndNotification>(
+        onNotification: (notification) => PageHeader.snapScrollEnd(
+          context,
+          notification,
+          hasSubtitle: false,
+          hasLeading: true,
+        ),
+        // The thumb stays on the window edge. The header and text still
+        // use the original safe insets inside the scrollable.
+        child: MediaQuery.removePadding(
+          context: context,
+          removeLeft: true,
+          removeRight: true,
+          removeTop: true,
+          removeBottom: true,
+          child: Scrollbar(
+            child: MediaQuery(
+              data: media,
+              child: CustomScrollView(
+                slivers: [
+                  SliverSafeArea(
+                    top: false,
+                    bottom: false,
+                    sliver: PageHeader(
+                      title: licenseTitle(widget.asset),
+                      implyLeading: true,
+                      background: background,
+                    ),
+                  ),
+                  SliverPadding(
                     padding: EdgeInsets.fromLTRB(
                       18 + insets.left,
                       8,
                       18 + insets.right,
                       24 + insets.bottom,
                     ),
-                    child: Text(
-                      body,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        height: 1.55,
-                        fontFamily: 'monospace',
+                    sliver: SliverToBoxAdapter(
+                      child: FutureBuilder<String>(
+                        future: _text,
+                        builder: (context, snapshot) =>
+                            FadeThroughSwap(child: _body(context, snapshot)),
                       ),
                     ),
                   ),
-                ),
+                ],
               ),
             ),
-          );
-        },
+          ),
+        ),
       ),
     );
   }

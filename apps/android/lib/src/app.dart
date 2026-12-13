@@ -8,6 +8,7 @@ import 'services/update_service.dart';
 import 'theme/app_theme.dart';
 import 'ui/home_screen.dart';
 import 'ui/update_host.dart';
+import 'ui/widgets/motion.dart';
 
 /// Application root: Material 3 Expressive light/dark theme, live Material You
 /// palette tracking when enabled, and the adaptive shell.
@@ -114,6 +115,8 @@ class _DvdaMakerAppState extends State<DvdaMakerApp>
     return MaterialApp(
       title: 'DVD-Audio Maker',
       debugShowCheckedModeBanner: false,
+      themeAnimationDuration: springDuration(context, SpringCurve.slowEffects),
+      themeAnimationCurve: SpringCurve.slowEffects,
       theme: _lightTheme,
       darkTheme: _darkTheme,
       themeMode: switch (_lastTheme) {

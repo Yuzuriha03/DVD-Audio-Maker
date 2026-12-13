@@ -70,6 +70,7 @@ class SettingsGroup extends StatelessWidget {
                           : innerRadius;
                       return Material(
                         color: groupItemColor(scheme),
+                        animationDuration: Duration.zero,
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.vertical(
                             top: Radius.circular(topRadius),
@@ -86,6 +87,7 @@ class SettingsGroup extends StatelessWidget {
                   )
                 : Material(
                     color: groupItemColor(scheme),
+                    animationDuration: Duration.zero,
                     shape: RoundedRectangleBorder(
                       borderRadius: radiusFor(
                         index,
@@ -157,22 +159,28 @@ class ShapeIcon extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    // Shape morphs use an effects spring: a morph past its target would
-    // distort the outline, so only the scale bounce (SpringBounce) overshoots.
+    // The outline and the colors settle together. Both icons inherit the
+    // current foreground while the outgoing glyph is still fading.
     return AnimatedContainer(
-      duration: springDuration(context, SpringCurve.defaultEffects) * 1.4,
+      duration: springDuration(context, SpringCurve.defaultEffects),
       curve: SpringCurve.defaultEffects,
       width: size,
       height: size,
+      clipBehavior: Clip.antiAlias,
       decoration: ShapeDecoration(
         shape: MaterialShapeBorder(shape: shape ?? MaterialShapes.circle),
-        color: background ?? scheme.secondaryContainer,
       ),
-      child: Center(
-        child: Icon(
-          icon,
-          size: iconSize ?? size * 0.5,
-          color: foreground ?? scheme.onSecondaryContainer,
+      child: AnimatedTones(
+        background: background ?? scheme.secondaryContainer,
+        foreground: foreground ?? scheme.onSecondaryContainer,
+        builder: (context, fill, ink) => ColoredBox(
+          color: fill,
+          child: Center(
+            child: IconTheme.merge(
+              data: IconThemeData(color: ink, size: iconSize ?? size * 0.5),
+              child: FadeScaleSwitch(child: Icon(icon, key: ValueKey(icon))),
+            ),
+          ),
         ),
       ),
     );
@@ -214,78 +222,64 @@ class SettingTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final disabledAlpha = enabled ? 255 : 97;
     final leading = icon;
     final note = subtitle;
+    final text = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          title,
+          style: theme.textTheme.bodyLarge?.copyWith(
+            fontWeight: FontWeight.w500,
+            color: scheme.onSurface,
+          ),
+        ),
+        FadeThroughSwap(
+          animateSize: true,
+          alignment: AlignmentDirectional.topStart,
+          enterOffset: const Offset(0, 4),
+          child: note == null || note.isEmpty
+              ? const SizedBox.shrink()
+              : Padding(
+                  key: ValueKey(note),
+                  padding: const EdgeInsets.only(top: 2),
+                  child: Text(
+                    note,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: subtitleColor ?? scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+        ),
+      ],
+    );
     final content = Padding(
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
       child: Column(
+        mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
+        children: [
           Row(
-            children: <Widget>[
-              if (leading != null) ...<Widget>[
-                AnimatedOpacity(
-                  duration: springDuration(context, SpringCurve.defaultEffects),
-                  curve: SpringCurve.defaultEffects,
-                  opacity: enabled ? 1 : 0.38,
-                  child: SpringBounce(
-                    trigger: highlightPulse,
-                    from: highlightPulse > 0 ? 0.82 : 1.0,
-                    child: ShapeIcon(icon: leading),
-                  ),
+            children: [
+              if (leading != null) ...[
+                SpringBounce(
+                  trigger: highlightPulse,
+                  from: highlightPulse > 0 ? 0.82 : 1.0,
+                  child: ShapeIcon(icon: leading),
                 ),
                 const SizedBox(width: 16),
               ],
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    AnimatedDefaultTextStyle(
-                      duration: springDuration(
-                        context,
-                        SpringCurve.defaultEffects,
-                      ),
-                      curve: SpringCurve.defaultEffects,
-                      style: (theme.textTheme.bodyLarge ?? const TextStyle())
-                          .copyWith(
-                            fontWeight: FontWeight.w500,
-                            color: scheme.onSurface.withAlpha(disabledAlpha),
-                          ),
-                      child: Text(title),
-                    ),
-                    if (note != null && note.isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 2),
-                        child: AnimatedDefaultTextStyle(
-                          duration: springDuration(
-                            context,
-                            SpringCurve.defaultEffects,
-                          ),
-                          curve: SpringCurve.defaultEffects,
-                          style:
-                              (theme.textTheme.bodyMedium ?? const TextStyle())
-                                  .copyWith(
-                                    color:
-                                        (subtitleColor ??
-                                                scheme.onSurfaceVariant)
-                                            .withAlpha(disabledAlpha),
-                                  ),
-                          child: Text(note),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-              if (trailing != null) ...<Widget>[
-                const SizedBox(width: 12),
-                trailing!,
-              ],
+              Expanded(child: text),
+              if (trailing != null) ...[const SizedBox(width: 12), trailing!],
             ],
           ),
           if (below != null)
             Padding(
-              padding: EdgeInsets.only(top: 14, left: leading == null ? 0 : 56),
+              padding: EdgeInsetsDirectional.only(
+                top: 14,
+                start: leading == null ? 0 : 56,
+              ),
               child: below,
             ),
         ],
@@ -302,7 +296,15 @@ class SettingTile extends StatelessWidget {
           pulse: highlightPulse,
           delay: highlightDelay,
           color: scheme.primary,
-          child: content,
+          child: IgnorePointer(
+            ignoring: !enabled,
+            child: AnimatedOpacity(
+              duration: springDuration(context, SpringCurve.defaultEffects),
+              curve: SpringCurve.defaultEffects,
+              opacity: enabled ? 1 : 0.38,
+              child: content,
+            ),
+          ),
         ),
       ),
     );
@@ -404,16 +406,18 @@ class PathTile extends StatelessWidget {
     if (empty) {
       trailing = FilledButton.tonal(
         onPressed: enabled ? onBrowse : null,
-        child: Text(chooseLabel),
+        child: Text(chooseLabel, maxLines: 1, overflow: TextOverflow.ellipsis),
       );
     } else if (onClear != null) {
       trailing = IconButton(
+        key: const ValueKey('clear'),
         tooltip: clearTooltip,
         onPressed: enabled ? onClear : null,
         icon: const Icon(Icons.close_rounded),
       );
     } else {
       trailing = IconButton(
+        key: const ValueKey('edit'),
         tooltip: browseTooltip,
         onPressed: enabled ? onBrowse : null,
         icon: const Icon(Icons.edit_outlined),
@@ -428,7 +432,25 @@ class PathTile extends StatelessWidget {
       highlightPulse: highlightPulse,
       highlightDelay: highlightDelay,
       onTap: onBrowse,
-      trailing: trailing,
+      // Reserve the label slot while swapping controls. Otherwise a long
+      // path rewraps on every frame as the action changes width.
+      trailing: SizedBox(
+        width: (44 + 4 * MediaQuery.textScalerOf(context).scale(15)).clamp(
+          104.0,
+          128.0,
+        ),
+        height: 48,
+        child: Align(
+          alignment: AlignmentDirectional.centerEnd,
+          child: FadeThroughSwap(
+            alignment: AlignmentDirectional.centerEnd,
+            enterOffset: Offset.zero,
+            enterScale: 0.90,
+            exitScale: 0.90,
+            child: trailing,
+          ),
+        ),
+      ),
     );
   }
 }
@@ -533,6 +555,14 @@ class _ConnectedButtonGroupState<T> extends State<ConnectedButtonGroup<T>>
   void didChangeDependencies() {
     super.didChangeDependencies();
     _reducedMotion = reduceMotion(context);
+    if (_reducedMotion) {
+      // Dismissing an outgoing segment removes it through its status listener.
+      for (final entry in _entries.toList()) {
+        if (entry.controller.isAnimating) {
+          entry.controller.value = entry.exiting ? 0 : 1;
+        }
+      }
+    }
   }
 
   _SegmentEntry<T> _createEntry(
@@ -598,7 +628,7 @@ class _ConnectedButtonGroupState<T> extends State<ConnectedButtonGroup<T>>
   void didUpdateWidget(covariant ConnectedButtonGroup<T> oldWidget) {
     super.didUpdateWidget(oldWidget);
     final nextSet = widget.values.toSet();
-    if (_pressedValue != null && !nextSet.contains(_pressedValue)) {
+    if (widget.onSelected == null || !nextSet.contains(_pressedValue)) {
       _pressedValue = null;
     }
     if (_lastPressedValue != null && !nextSet.contains(_lastPressedValue)) {
@@ -614,9 +644,7 @@ class _ConnectedButtonGroupState<T> extends State<ConnectedButtonGroup<T>>
       if (nextSet.contains(entry.value)) {
         anchor = entry.value;
       } else if (!_reducedMotion && entry.controller.value > 0) {
-        afterRemoved
-            .putIfAbsent(anchor, () => <_SegmentEntry<T>>[])
-            .add(entry);
+        afterRemoved.putIfAbsent(anchor, () => <_SegmentEntry<T>>[]).add(entry);
       } else {
         _scheduleDispose(entry);
       }
@@ -1000,96 +1028,92 @@ class _SegmentState extends State<_Segment> {
       label: widget.label,
       onTap: widget.onPressed,
       excludeSemantics: true,
-      child: SpringValue(
-        value: _innerTarget,
-        spring: SpringCurve.fastSpatial,
-        builder: (context, inner, child) => TweenAnimationBuilder<Color?>(
-          tween: ColorTween(end: background),
-          duration: springDuration(context, SpringCurve.defaultEffects),
-          curve: SpringCurve.defaultEffects,
-          builder: (context, color, child) => Material(
-            color: color,
+      child: AnimatedTones(
+        background: background,
+        foreground: foreground,
+        builder: (context, fill, ink) => SpringValue(
+          value: _innerTarget,
+          spring: SpringCurve.fastSpatial,
+          builder: (context, inner, child) => Material(
+            color: fill,
             animationDuration: Duration.zero,
             shape: RoundedRectangleBorder(borderRadius: _radius(inner)),
             clipBehavior: Clip.antiAlias,
             child: child,
           ),
-          child: child,
-        ),
-        child: InkWell(
-          onTap: widget.onPressed,
-          onHighlightChanged: widget.onPressedChanged,
-          child: SizedBox(
-            height: height,
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final Widget leadingIcon;
-                if (selected && constraints.maxWidth >= 112) {
-                  leadingIcon = Padding(
-                    padding: const EdgeInsets.only(right: 6),
-                    child: Icon(
-                      Icons.check_rounded,
-                      size: 18,
-                      color: foreground,
-                    ),
-                  );
-                } else if (widget.icon != null && constraints.maxWidth >= 96) {
-                  leadingIcon = Padding(
-                    padding: const EdgeInsets.only(right: 6),
-                    child: Icon(widget.icon, size: 18, color: foreground),
-                  );
-                } else {
-                  leadingIcon = const SizedBox.shrink();
-                }
-                return Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: <Widget>[
-                      if (reduceMotion(context))
-                        leadingIcon
-                      else
-                        AnimatedSize(
-                          duration: SpringCurve.fastSpatial.duration,
-                          curve: SpringCurve.fastSpatial,
-                          child: leadingIcon,
-                        ),
-                      Flexible(
-                        child: AnimatedDefaultTextStyle(
-                          duration: springDuration(
-                            context,
-                            SpringCurve.defaultEffects,
-                          ),
-                          curve: SpringCurve.defaultEffects,
-                          style:
-                              (theme.textTheme.labelLarge ?? const TextStyle())
-                                  .copyWith(
-                                    color: foreground,
-                                    fontWeight: selected
-                                        ? FontWeight.w700
-                                        : FontWeight.w500,
-                                  ),
-                          child: Text(
-                            widget.label,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                );
-              },
+          child: InkWell(
+            onTap: widget.onPressed,
+            onHighlightChanged: widget.onPressedChanged,
+            child: SizedBox(
+              height: height,
+              child: LayoutBuilder(
+                builder: (context, constraints) =>
+                    _label(context, constraints.maxWidth, theme, ink),
+              ),
             ),
           ),
         ),
       ),
     );
   }
+
+  Widget _label(
+    BuildContext context,
+    double width,
+    ThemeData theme,
+    Color ink,
+  ) {
+    final glyph = widget.selected && width >= 112
+        ? Icons.check_rounded
+        : width >= 96
+        ? widget.icon
+        : null;
+    final leading = glyph == null
+        ? const SizedBox.shrink()
+        : Padding(
+            key: ValueKey(glyph),
+            padding: const EdgeInsetsDirectional.only(end: 6),
+            child: Icon(glyph, size: 18),
+          );
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          IconTheme.merge(
+            data: IconThemeData(color: ink),
+            child: reduceMotion(context)
+                ? leading
+                : AnimatedSize(
+                    duration: SpringCurve.fastSpatial.duration,
+                    curve: SpringCurve.fastSpatial,
+                    clipBehavior: Clip.none,
+                    child: FadeScaleSwitch(child: leading),
+                  ),
+          ),
+          Flexible(
+            child: AnimatedDefaultTextStyle(
+              duration: springDuration(context, SpringCurve.defaultEffects),
+              curve: SpringCurve.defaultEffects,
+              style: (theme.textTheme.labelLarge ?? const TextStyle()).copyWith(
+                fontWeight: widget.selected ? FontWeight.w700 : FontWeight.w500,
+              ),
+              child: Text(
+                widget.label,
+                style: TextStyle(color: ink),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 /// Large selectable option with an icon whose shape morphs when selected.
-class ChoiceCard extends StatelessWidget {
+class ChoiceCard extends StatefulWidget {
   const ChoiceCard({
     super.key,
     required this.title,
@@ -1112,115 +1136,145 @@ class ChoiceCard extends StatelessWidget {
   final Duration highlightDelay;
 
   @override
+  State<ChoiceCard> createState() => _ChoiceCardState();
+}
+
+class _ChoiceCardState extends State<ChoiceCard> {
+  bool _pressed = false;
+
+  @override
+  void didUpdateWidget(ChoiceCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.selected || widget.onSelected == null) _pressed = false;
+  }
+
+  @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final enabled = onSelected != null;
-    final background = selected
-        ? scheme.primaryContainer
-        : groupItemColor(scheme);
-    final foreground = selected ? scheme.onPrimaryContainer : scheme.onSurface;
+    final selected = widget.selected;
+    final enabled = widget.onSelected != null;
+    final interactive = enabled && !selected;
+    final badge = SpringBounce(
+      trigger: (selected, widget.highlightPulse),
+      child: ShapeIcon(
+        icon: widget.icon,
+        size: 48,
+        shape: selected
+            ? (widget.selectedShape ?? MaterialShapes.cookie9Sided)
+            : MaterialShapes.circle,
+        background: selected ? scheme.primary : scheme.surfaceContainerHighest,
+        foreground: selected ? scheme.onPrimary : scheme.onSurfaceVariant,
+      ),
+    );
+    final indicator = FadeScaleSwitch(
+      child: Icon(
+        selected
+            ? Icons.check_circle_rounded
+            : Icons.radio_button_unchecked_rounded,
+        key: ValueKey(selected),
+        color: selected ? scheme.primary : scheme.outline,
+      ),
+    );
     return Semantics(
       inMutuallyExclusiveGroup: true,
       checked: selected,
       enabled: enabled,
-      // Corners on a spatial spring (slight overshoot), fill on an effects
-      // spring, as in Expressive selection.
       child: SpringValue(
-        value: selected ? 28 : 18,
-        builder: (context, radius, child) => TweenAnimationBuilder<Color?>(
-          tween: ColorTween(end: background),
-          duration: springDuration(context, SpringCurve.defaultEffects),
-          curve: SpringCurve.defaultEffects,
-          builder: (context, color, child) => Material(
-            color: color,
-            animationDuration: Duration.zero,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(math.max(0, radius)),
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: child,
-          ),
-          child: child,
-        ),
-        child: InkWell(
-          onTap: enabled && !selected
-              ? () {
-                  HapticFeedback.selectionClick();
-                  onSelected!();
-                }
-              : null,
-                  child: HighlightPulse(
-                    pulse: highlightPulse,
-                    delay: highlightDelay,
-                    color: scheme.primary,
-                    child: Opacity(
-                      opacity: enabled ? 1 : 0.5,
-                      child: Padding(
-                        padding: const EdgeInsets.all(16),
-                        child: Row(
-                          children: <Widget>[
-                            SpringBounce(
-                              trigger: (selected, highlightPulse),
-                              child: ShapeIcon(
-                                icon: icon,
-                                size: 48,
-                                shape: selected
-                                    ? (selectedShape ??
-                                          MaterialShapes.cookie9Sided)
-                                    : MaterialShapes.circle,
-                                background: selected
-                                    ? scheme.primary
-                                    : scheme.surfaceContainerHighest,
-                                foreground: selected
-                                    ? scheme.onPrimary
-                                    : scheme.onSurfaceVariant,
-                              ),
-                            ),
-                            const SizedBox(width: 16),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: <Widget>[
-                                  Text(
-                                    title,
-                                    style: theme.textTheme.titleMedium
-                                        ?.copyWith(color: foreground),
-                                  ),
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    description,
-                                    style: theme.textTheme.bodyMedium?.copyWith(
-                                      color: selected
-                                          ? scheme.onPrimaryContainer.withAlpha(
-                                              204,
-                                            )
-                                          : scheme.onSurfaceVariant,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            FadeScaleSwitch(
-                              child: Icon(
-                                selected
-                                    ? Icons.check_circle_rounded
-                                    : Icons.radio_button_unchecked_rounded,
-                                key: ValueKey<bool>(selected),
-                                color: selected
-                                    ? scheme.primary
-                                    : scheme.outline,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
+        value: _pressed && !reduceMotion(context) ? 0.97 : 1.0,
+        spring: SpringCurve.fastSpatial,
+        builder: (context, scale, child) =>
+            Transform.scale(scale: scale, child: child),
+        child: SpringValue(
+          value: selected ? 1 : 0,
+          spring: SpringCurve.defaultEffects,
+          builder: (context, amount, _) {
+            final t = amount.clamp(0.0, 1.0);
+            final fill = Color.lerp(
+              groupItemColor(scheme),
+              scheme.primaryContainer,
+              t,
+            )!;
+            final labels = Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  widget.title,
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    color: Color.lerp(
+                      scheme.onSurface,
+                      scheme.onPrimaryContainer,
+                      t,
                     ),
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  widget.description,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: Color.lerp(
+                      scheme.onSurfaceVariant,
+                      scheme.onPrimaryContainer.withAlpha(204),
+                      t,
+                    ),
+                  ),
+                ),
+              ],
+            );
+            final body = Padding(
+              padding: const EdgeInsets.all(16),
+              child: Row(
+                children: [
+                  badge,
+                  const SizedBox(width: 16),
+                  Expanded(child: labels),
+                  const SizedBox(width: 8),
+                  indicator,
+                ],
+              ),
+            );
+            return SpringValue(
+              value: _pressed ? 12 : (selected ? 28 : 18),
+              spring: SpringCurve.fastSpatial,
+              builder: (context, radius, child) => Material(
+                color: fill,
+                animationDuration: Duration.zero,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(math.max(0, radius)),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: child,
+              ),
+              child: InkWell(
+                onTap: interactive
+                    ? () {
+                        HapticFeedback.selectionClick();
+                        widget.onSelected!();
+                      }
+                    : null,
+                onHighlightChanged: interactive
+                    ? (pressed) => setState(() => _pressed = pressed)
+                    : null,
+                child: HighlightPulse(
+                  pulse: widget.highlightPulse,
+                  delay: widget.highlightDelay,
+                  color: scheme.primary,
+                  child: AnimatedOpacity(
+                    duration: springDuration(
+                      context,
+                      SpringCurve.defaultEffects,
+                    ),
+                    curve: SpringCurve.defaultEffects,
+                    opacity: enabled ? 1 : 0.5,
+                    child: body,
                   ),
                 ),
               ),
             );
+          },
+        ),
+      ),
+    );
   }
 }
 
@@ -1269,52 +1323,56 @@ class NoteCard extends StatelessWidget {
         Icons.check_circle_outline_rounded,
       ),
     };
-    return Container(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
-      decoration: BoxDecoration(
-        color: background,
-        borderRadius: BorderRadius.circular(20),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Icon(icon ?? defaultIcon, size: 20, color: foreground),
-              const SizedBox(width: 12),
-              Expanded(
-                child: animateText
-                    ? FadeThroughSwap(
-                        animateSize: true,
-                        alignment: Alignment.topLeft,
-                        enterOffset: const Offset(0, 6),
-                        child: SizedBox(
-                          key: ValueKey<String>(text),
-                          width: double.infinity,
-                          child: Text(
-                            text,
-                            style: theme.textTheme.bodyMedium?.copyWith(
-                              color: foreground,
-                            ),
-                          ),
-                        ),
-                      )
-                    : Text(
-                        text,
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: foreground,
-                        ),
-                      ),
-              ),
-            ],
-          ),
-          if (action != null)
-            Padding(
-              padding: const EdgeInsets.only(left: 32, top: 8),
-              child: action,
+    final glyph = icon ?? defaultIcon;
+    final message = animateText
+        ? FadeThroughSwap(
+            animateSize: true,
+            alignment: AlignmentDirectional.topStart,
+            child: SizedBox(
+              key: ValueKey(text),
+              width: double.infinity,
+              child: Text(text),
             ),
-        ],
+          )
+        : Text(text);
+    return AnimatedTones(
+      background: background,
+      foreground: foreground,
+      builder: (context, fill, ink) => Container(
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+        decoration: BoxDecoration(
+          color: fill,
+          borderRadius: BorderRadius.circular(20),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                IconTheme.merge(
+                  data: IconThemeData(color: ink, size: 20),
+                  child: FadeScaleSwitch(
+                    child: Icon(glyph, key: ValueKey(glyph)),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: DefaultTextStyle(
+                    style: (theme.textTheme.bodyMedium ?? const TextStyle())
+                        .copyWith(color: ink),
+                    child: message,
+                  ),
+                ),
+              ],
+            ),
+            if (action != null)
+              Padding(
+                padding: const EdgeInsetsDirectional.only(start: 32, top: 8),
+                child: action,
+              ),
+          ],
+        ),
       ),
     );
   }
@@ -1568,14 +1626,92 @@ class _ExpressiveSplitButtonState extends State<ExpressiveSplitButton> {
   bool _menuOpen = false;
 
   @override
+  void didUpdateWidget(ExpressiveSplitButton oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.onPressed == null) _leadingPressed = false;
+    if (widget.onPressed == null || widget.items.isEmpty) {
+      _trailingPressed = false;
+    }
+  }
+
+  Widget _segment({
+    required bool trailing,
+    required String label,
+    required Color fill,
+    required VoidCallback? onTap,
+    required Widget child,
+  }) {
+    final pressed = trailing ? _trailingPressed : _leadingPressed;
+    final open = trailing && _menuOpen;
+    final full = widget.height / 2;
+    final outer = pressed && !open ? 12.0 : full;
+    final inner = open ? full : (pressed ? 4.0 : 6.0);
+    return Semantics(
+      container: true,
+      button: true,
+      enabled: onTap != null,
+      label: label,
+      onTap: onTap,
+      excludeSemantics: true,
+      child: SpringValue(
+        value: pressed && !reduceMotion(context)
+            ? (trailing ? 0.94 : 0.97)
+            : 1.0,
+        spring: SpringCurve.fastSpatial,
+        builder: (context, scale, child) =>
+            Transform.scale(scale: scale, child: child),
+        child: SpringValue(
+          value: outer,
+          spring: SpringCurve.fastSpatial,
+          builder: (context, outside, child) => SpringValue(
+            value: inner,
+            spring: SpringCurve.fastSpatial,
+            builder: (context, inside, child) {
+              final outerRadius = Radius.circular(outside.clamp(0.0, full));
+              final innerRadius = Radius.circular(inside.clamp(0.0, full));
+              return Material(
+                color: fill,
+                animationDuration: Duration.zero,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadiusDirectional.horizontal(
+                    start: trailing ? innerRadius : outerRadius,
+                    end: trailing ? outerRadius : innerRadius,
+                  ),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: child,
+              );
+            },
+            child: child,
+          ),
+          child: InkWell(
+            onTap: onTap,
+            onHighlightChanged: onTap == null
+                ? null
+                : (value) => setState(() {
+                    if (trailing) {
+                      _trailingPressed = value;
+                    } else {
+                      _leadingPressed = value;
+                    }
+                  }),
+            child: SizedBox(
+              height: widget.height,
+              width: trailing ? 48 : null,
+              child: child,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final enabled = widget.onPressed != null;
-    final reduced = reduceMotion(context);
-    final height = widget.height;
-    final fullRadius = height / 2;
-
+    final menuEnabled = enabled && widget.items.isNotEmpty;
     final background = !enabled
         ? scheme.onSurface.withAlpha(31)
         : widget.tonal
@@ -1587,59 +1723,49 @@ class _ExpressiveSplitButtonState extends State<ExpressiveSplitButton> {
         ? scheme.onSecondaryContainer
         : scheme.onPrimary;
 
-    final leadingOuter = _leadingPressed ? 12.0 : fullRadius;
-    final leadingInner = _leadingPressed ? 4.0 : 6.0;
-    final trailingInner = _menuOpen
-        ? fullRadius
-        : (_trailingPressed ? 4.0 : 6.0);
-    final trailingOuter = _menuOpen
-        ? fullRadius
-        : (_trailingPressed ? 12.0 : fullRadius);
-
     void activate() {
       HapticFeedback.mediumImpact();
       widget.onPressed!();
     }
 
-    final leadingButton = Semantics(
-      container: true,
-      button: true,
-      enabled: enabled,
-      label: widget.label,
-      onTap: enabled ? activate : null,
-      excludeSemantics: true,
-      child: SpringValue(
-        value: _leadingPressed && !reduced ? 0.97 : 1.0,
-        spring: SpringCurve.fastSpatial,
-        builder: (context, squish, child) =>
-            Transform.scale(scale: squish, child: child),
-        child: SpringValue(
-          value: leadingOuter,
-          spring: SpringCurve.fastSpatial,
-          builder: (context, outer, child) => SpringValue(
-            value: leadingInner,
-            spring: SpringCurve.fastSpatial,
-            builder: (context, inner, child) => Material(
-              color: background,
-              animationDuration: Duration.zero,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadiusDirectional.horizontal(
-                  start: Radius.circular(outer.clamp(0.0, fullRadius)),
-                  end: Radius.circular(inner.clamp(0.0, fullRadius)),
+    final actions = <Widget>[
+      for (final item in widget.items)
+        MenuItemButton(
+          leadingIcon: item.icon == null
+              ? null
+              : Icon(
+                  item.icon,
+                  color: item.destructive
+                      ? scheme.error
+                      : scheme.onSurfaceVariant,
                 ),
-              ),
-              clipBehavior: Clip.antiAlias,
-              child: child,
-            ),
-            child: child,
-          ),
-          child: InkWell(
-            onTap: enabled ? activate : null,
-            onHighlightChanged: enabled
-                ? (value) => setState(() => _leadingPressed = value)
+          onPressed: menuEnabled
+              ? () {
+                  HapticFeedback.selectionClick();
+                  item.onSelected();
+                }
+              : null,
+          child: Text(
+            item.label,
+            style: item.destructive
+                ? theme.textTheme.bodyLarge?.copyWith(color: scheme.error)
                 : null,
-            child: SizedBox(
-              height: height,
+          ),
+        ),
+    ];
+
+    return AnimatedTones(
+      background: background,
+      foreground: foreground,
+      builder: (context, fill, ink) => Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Flexible(
+            child: _segment(
+              trailing: false,
+              label: widget.label,
+              fill: fill,
+              onTap: enabled ? activate : null,
               child: Padding(
                 padding: EdgeInsetsDirectional.fromSTEB(
                   widget.icon != null ? 18 : 22,
@@ -1649,22 +1775,25 @@ class _ExpressiveSplitButtonState extends State<ExpressiveSplitButton> {
                 ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    if (widget.icon != null) ...<Widget>[
+                  children: [
+                    if (widget.icon != null) ...[
                       IconTheme.merge(
-                        data: IconThemeData(color: foreground, size: 20),
+                        data: IconThemeData(color: ink, size: 20),
                         child: widget.icon!,
                       ),
                       const SizedBox(width: 8),
                     ],
-                    Text(
-                      widget.label,
-                      maxLines: 1,
-                      softWrap: false,
-                      style: theme.textTheme.labelLarge?.copyWith(
-                        color: foreground,
-                        fontWeight: FontWeight.w600,
-                        fontSize: 15,
+                    Flexible(
+                      child: Text(
+                        widget.label,
+                        maxLines: 1,
+                        softWrap: false,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelLarge?.copyWith(
+                          color: ink,
+                          fontWeight: FontWeight.w600,
+                          fontSize: 15,
+                        ),
                       ),
                     ),
                   ],
@@ -1672,101 +1801,34 @@ class _ExpressiveSplitButtonState extends State<ExpressiveSplitButton> {
               ),
             ),
           ),
-        ),
-      ),
-    );
-
-    final menuEnabled = enabled && widget.items.isNotEmpty;
-    final trailingTrigger = MenuAnchor(
-      controller: _menuController,
-      onOpen: () => setState(() => _menuOpen = true),
-      onClose: () => setState(() => _menuOpen = false),
-      menuChildren: <Widget>[
-        for (final item in widget.items)
-          MenuItemButton(
-            leadingIcon: item.icon == null
-                ? null
-                : Icon(
-                    item.icon,
-                    color: item.destructive
-                        ? scheme.error
-                        : scheme.onSurfaceVariant,
-                  ),
-            onPressed: () {
-              HapticFeedback.selectionClick();
-              item.onSelected();
-            },
-            child: Text(
-              item.label,
-              style: item.destructive
-                  ? theme.textTheme.bodyLarge?.copyWith(color: scheme.error)
-                  : null,
-            ),
-          ),
-      ],
-      builder: (context, controller, child) => Semantics(
-        container: true,
-        button: true,
-        enabled: menuEnabled,
-        label: MaterialLocalizations.of(context).showMenuTooltip,
-        onTap: menuEnabled ? () => toggleSplitMenu(controller) : null,
-        excludeSemantics: true,
-        child: SpringValue(
-          value: trailingInner,
-          spring: SpringCurve.fastSpatial,
-          builder: (context, inner, child) => SpringValue(
-            value: trailingOuter,
-            spring: SpringCurve.fastSpatial,
-            builder: (context, outer, child) => Material(
-              color: background,
-              animationDuration: Duration.zero,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadiusDirectional.horizontal(
-                  start: Radius.circular(inner.clamp(0.0, fullRadius)),
-                  end: Radius.circular(outer.clamp(0.0, fullRadius)),
-                ),
-              ),
-              clipBehavior: Clip.antiAlias,
-              child: child,
-            ),
-            child: child,
-          ),
-          child: InkWell(
-            onTap: menuEnabled ? () => toggleSplitMenu(controller) : null,
-            onHighlightChanged: menuEnabled
-                ? (value) => setState(() => _trailingPressed = value)
-                : null,
-            child: SizedBox(
-              width: 44,
-              height: height,
+          const SizedBox(width: 2),
+          MenuAnchor(
+            controller: _menuController,
+            onOpen: () => setState(() => _menuOpen = true),
+            onClose: () => setState(() => _menuOpen = false),
+            menuChildren: actions,
+            builder: (context, controller, child) => _segment(
+              trailing: true,
+              label: MaterialLocalizations.of(context).showMenuTooltip,
+              fill: fill,
+              onTap: menuEnabled ? () => toggleSplitMenu(controller) : null,
               child: Center(
                 child: SpringValue(
                   value: _menuOpen ? 0.5 : 0.0,
                   spring: SpringCurve.fastSpatial,
-                  builder: (context, turns, icon) => Transform.rotate(
-                    angle: turns * 2 * math.pi,
-                    child: icon,
-                  ),
+                  builder: (context, turns, icon) =>
+                      Transform.rotate(angle: turns * 2 * math.pi, child: icon),
                   child: Icon(
                     Icons.keyboard_arrow_down_rounded,
                     size: 22,
-                    color: foreground,
+                    color: ink,
                   ),
                 ),
               ),
             ),
           ),
-        ),
+        ],
       ),
-    );
-
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        leadingButton,
-        const SizedBox(width: 2),
-        trailingTrigger,
-      ],
     );
   }
 }
@@ -1790,50 +1852,67 @@ class StatBlock extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final tint = highlight ? scheme.onTertiary : scheme.onSurfaceVariant;
     return Semantics(
       label: '$label $value',
       excludeSemantics: true,
-      child: AnimatedContainer(
-        duration: springDuration(context, SpringCurve.defaultEffects),
-        curve: SpringCurve.defaultEffects,
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
-        decoration: BoxDecoration(
-          color: highlight
-              ? scheme.tertiary
-              : scheme.surfaceContainerLowest.withAlpha(150),
-          borderRadius: BorderRadius.circular(20),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Row(
-              children: <Widget>[
-                Icon(icon, size: 16, color: tint),
-                const SizedBox(width: 6),
-                Flexible(
+      child: SpringValue(
+        value: highlight ? 1 : 0,
+        spring: SpringCurve.defaultEffects,
+        builder: (context, amount, _) {
+          final t = amount.clamp(0.0, 1.0);
+          final tint = Color.lerp(
+            scheme.onSurfaceVariant,
+            scheme.onTertiary,
+            t,
+          );
+          return Container(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+            decoration: BoxDecoration(
+              color: Color.lerp(
+                scheme.surfaceContainerLowest.withAlpha(150),
+                scheme.tertiary,
+                t,
+              ),
+              borderRadius: BorderRadius.circular(20),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(icon, size: 16, color: tint),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          color: tint,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                SpringBounce(
+                  trigger: highlight ? value : null,
+                  from: highlight ? 0.90 : 1,
                   child: Text(
-                    label,
+                    value,
                     maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.labelMedium?.copyWith(color: tint),
+                    style: theme.textTheme.headlineSmall?.copyWith(
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: -0.4,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                      color: Color.lerp(scheme.onSurface, scheme.onTertiary, t),
+                    ),
                   ),
                 ),
               ],
             ),
-            const SizedBox(height: 4),
-            Text(
-              value,
-              maxLines: 1,
-              style: theme.textTheme.headlineSmall?.copyWith(
-                fontWeight: FontWeight.w800,
-                letterSpacing: -0.4,
-                fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
-                color: highlight ? scheme.onTertiary : scheme.onSurface,
-              ),
-            ),
-          ],
-        ),
+          );
+        },
       ),
     );
   }

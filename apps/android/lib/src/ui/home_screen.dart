@@ -444,22 +444,35 @@ class _HomeScreenState extends State<HomeScreen> {
       ];
 
   Widget _taskBadge(Widget icon) {
-    if (_controller.isRunning) {
-      return Badge(smallSize: 8, child: icon);
-    }
-    if (_controller.phase == TaskPhase.idle) {
-      return icon;
-    }
-    final problems = _controller.problemCount;
-    if (problems > 0) {
-      return Badge(
-        label: Text(problems > 99 ? '99+' : problems.toString()),
-        backgroundColor: Theme.of(context).colorScheme.tertiary,
-        textColor: Theme.of(context).colorScheme.onTertiary,
-        child: icon,
-      );
-    }
-    return icon;
+    final scheme = Theme.of(context).colorScheme;
+    final running = _controller.isRunning;
+    final problems = running || _controller.phase == TaskPhase.idle
+        ? 0
+        : _controller.problemCount;
+    final label = problems > 99 ? '99+' : problems.toString();
+    // Keep the destination mounted while just the badge pops in or out.
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        icon,
+        PositionedDirectional(
+          start: 16,
+          top: -4,
+          child: FadeScaleSwitch(
+            child: running
+                ? const Badge(key: ValueKey('running'), smallSize: 8)
+                : problems > 0
+                ? Badge(
+                    key: ValueKey(label),
+                    label: Text(label),
+                    backgroundColor: scheme.tertiary,
+                    textColor: scheme.onTertiary,
+                  )
+                : const SizedBox.shrink(),
+          ),
+        ),
+      ],
+    );
   }
 
   Widget _buildBar(AppStrings strings) {
@@ -546,42 +559,12 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ]
         : null;
-    if (rail && !extended) {
-      // Collapsed rail: icon button with its label underneath, so the primary
-      // action stays named on tablets and landscape phones.
-      return MergeSemantics(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            ExpressiveFab(
-              icon: icon,
-              label: label,
-              onPressed: onPressed,
-              visible: !running,
-              showLabel: false,
-            ),
-            const SizedBox(height: 6),
-            AnimatedOpacity(
-              opacity: running ? 0 : 1,
-              duration: springDuration(context, SpringCurve.fastEffects),
-              child: GestureDetector(
-                onTap: running ? null : onPressed,
-                child: Text(
-                  label,
-                  textAlign: TextAlign.center,
-                  style: Theme.of(context).textTheme.labelMedium
-                      ?.copyWith(fontWeight: FontWeight.w700),
-                ),
-              ),
-            ),
-          ],
-        ),
-      );
-    }
     return ExpressiveFab(
       icon: icon,
       label: label,
       onPressed: onPressed,
+      extended: extended,
+      rail: rail,
       visible: !running && shown,
       splitMenuItems: splitMenuItems,
     );
@@ -616,7 +599,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _confirmExit() async {
     final strings = _controller.strings;
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showExpressiveDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         icon: const Icon(Icons.stop_circle_outlined),
@@ -663,7 +646,7 @@ class _HomeScreenState extends State<HomeScreen> {
         }
         setState(() => _checkingUnfinished = false);
         if (unfinished) {
-          final choice = await showDialog<RecoveryChoice>(
+          final choice = await showExpressiveDialog<RecoveryChoice>(
             context: context,
             barrierDismissible: true,
             builder: (dialogContext) =>
@@ -696,7 +679,7 @@ class _HomeScreenState extends State<HomeScreen> {
       }
       _controller.setUnfinishedProgress(true);
       final detail = _controller.failureDetail(outcome);
-      final keep = await showDialog<bool>(
+      final keep = await showExpressiveDialog<bool>(
         context: context,
         barrierDismissible: false,
         builder: (dialogContext) => _RetentionDialog(
@@ -787,7 +770,7 @@ class _HomeScreenState extends State<HomeScreen> {
       return;
     }
     final strings = _controller.strings;
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showExpressiveDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         icon: const Icon(Icons.delete_sweep_outlined),
@@ -898,17 +881,22 @@ class _PageSurface extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: rounded
-          ? const EdgeInsets.fromLTRB(0, 8, 8, 8)
-          : EdgeInsets.zero,
-      child: ClipRRect(
-        clipBehavior: rounded ? Clip.antiAlias : Clip.none,
-        borderRadius: BorderRadius.circular(28),
-        child: ColoredBox(
-          color: Theme.of(context).colorScheme.surfaceContainer,
-          child: child,
-        ),
+    return SpringValue(
+      value: rounded ? 1 : 0,
+      builder: (context, value, child) {
+        final amount = value.clamp(0.0, 1.0);
+        return Padding(
+          padding: const EdgeInsetsDirectional.fromSTEB(0, 8, 8, 8) * amount,
+          child: ClipRRect(
+            clipBehavior: amount == 0 ? Clip.none : Clip.antiAlias,
+            borderRadius: BorderRadius.circular(28 * amount),
+            child: child,
+          ),
+        );
+      },
+      child: ColoredBox(
+        color: Theme.of(context).colorScheme.surfaceContainer,
+        child: child,
       ),
     );
   }

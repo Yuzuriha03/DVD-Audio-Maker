@@ -2,7 +2,6 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
 import '../../services/app_controller.dart';
-import '../../theme/app_theme.dart';
 import '../widgets/adaptive_page_columns.dart';
 import '../widgets/expressive.dart';
 import '../widgets/log_panel.dart';
@@ -51,15 +50,13 @@ class _TaskSectionState extends State<TaskSection> {
     try {
       final opened = await controller.openOutputFolder();
       if (context.mounted && !opened) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(controller.strings.noOutput)));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(controller.strings.noOutput)));
       }
     } catch (error) {
       if (context.mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(error.toString())));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.toString())));
       }
     }
   }
@@ -74,9 +71,8 @@ class _TaskSectionState extends State<TaskSection> {
   Future<void> _copyLog(BuildContext context) async {
     await Clipboard.setData(ClipboardData(text: _visibleLog));
     if (context.mounted) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(controller.strings.logCopied)));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(controller.strings.logCopied)));
     }
   }
 
@@ -84,9 +80,9 @@ class _TaskSectionState extends State<TaskSection> {
     try {
       final saved = await controller.exportLog();
       if (context.mounted && saved) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(controller.strings.logExported)),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(controller.strings.logExported)));
       }
     } catch (_) {
       if (context.mounted) {
@@ -100,6 +96,7 @@ class _TaskSectionState extends State<TaskSection> {
   void _openFullscreenLog(BuildContext context) {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
+        allowSnapshotting: false,
         builder: (context) =>
             LogViewerPage(controller: controller, issuesOnly: _issuesOnly),
       ),
@@ -120,16 +117,22 @@ class _TaskSectionState extends State<TaskSection> {
           onRestartBuild: widget.onRestartBuild,
         ),
         ..._notes(),
-        if (controller.diagnostics.isNotEmpty) ...<Widget>[
-          groupGap,
-          SettingsGroup(
-            title: strings.diagnosticsLabel,
+        AnimatedReveal(
+          visible: controller.diagnostics.isNotEmpty,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
-              for (final item in controller.diagnostics)
-                _DiagnosticTile(item: item),
+              groupGap,
+              SettingsGroup(
+                title: strings.diagnosticsLabel,
+                children: <Widget>[
+                  for (final item in controller.diagnostics)
+                    _DiagnosticTile(item: item),
+                ],
+              ),
             ],
           ),
-        ],
+        ),
       ],
     );
     final log = _LogCard(
@@ -177,29 +180,31 @@ class _TaskSectionState extends State<TaskSection> {
             animateText: true,
           )
         : null;
-    final extraNotes = <Widget>[
-      if (controller.deliveryCleanupPending && !running)
-        NoteCard(
-          text: controller.cleanupDetail.isEmpty
-              ? strings.cleanupFailedRetained
-              : '${strings.cleanupFailedRetained}\n'
-                    '${controller.cleanupDetail}',
-          icon: Icons.cleaning_services_outlined,
-          tone: NoteTone.error,
-        ),
-      if (controller.initError != null)
-        NoteCard(text: controller.initError!, tone: NoteTone.error),
-    ];
+    final cleanupNote = controller.deliveryCleanupPending && !running
+        ? NoteCard(
+            text: controller.cleanupDetail.isEmpty
+                ? strings.cleanupFailedRetained
+                : '${strings.cleanupFailedRetained}\n${controller.cleanupDetail}',
+            icon: Icons.cleaning_services_outlined,
+            tone: NoteTone.error,
+            animateText: true,
+          )
+        : null;
+    final initError = controller.initError;
+    final initNote = initError == null
+        ? null
+        : NoteCard(text: initError, tone: NoteTone.error, animateText: true);
+
+    // Each slot keeps its own outgoing content and collapses its gap with it.
     return <Widget>[
-      AnimatedReveal(
-        visible: primaryNote != null,
-        alignment: Alignment.topCenter,
-        child: Padding(
-          padding: const EdgeInsets.only(top: 12),
-          child: primaryNote ?? const SizedBox.shrink(),
+      for (final note in [primaryNote, cleanupNote, initNote])
+        AnimatedReveal(
+          visible: note != null,
+          child: Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: note ?? const SizedBox.shrink(),
+          ),
         ),
-      ),
-      for (final note in extraNotes) ...<Widget>[const SizedBox(height: 12), note],
     ];
   }
 }
@@ -222,6 +227,9 @@ class TaskStatusHero extends StatelessWidget {
   final VoidCallback onRetryCleanup;
   final VoidCallback? onResumeBuild;
   final VoidCallback? onRestartBuild;
+
+  // Track counts change more frequently than a stage transition can finish.
+  static final _counter = RegExp(r'[0-9]+');
 
   static String formatElapsed(int seconds) {
     final hours = seconds ~/ 3600;
@@ -261,150 +269,167 @@ class TaskStatusHero extends StatelessWidget {
         onResumeBuild != null &&
         onRestartBuild != null;
 
-    return AnimatedContainer(
-      duration: springDuration(context, SpringCurve.defaultEffects) * 2,
-      curve: SpringCurve.defaultEffects,
-      padding: const EdgeInsets.fromLTRB(20, 24, 20, 20),
-      decoration: BoxDecoration(
-        color: background,
-        borderRadius: BorderRadius.circular(36),
+    final visual = FadeThroughSwap(
+      animateSize: true,
+      clipBehavior: Clip.none,
+      alignment: Alignment.center,
+      enterOffset: Offset.zero,
+      enterScale: 0.88,
+      exitScale: 0.92,
+      child: KeyedSubtree(
+        key: ValueKey<String>(_visualKey(phase)),
+        child: Center(child: _visual(context, phase)),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          // Visuals swap with a sequential MD3E fade-through, centered spring
-          // height interpolation, and subtle zoom.
-          FadeThroughSwap(
-            animateSize: true,
-            clipBehavior: Clip.none,
+    );
+    final status = Semantics(
+      liveRegion: true,
+      child: FadeThroughSwap(
+        animateSize: true,
+        alignment: Alignment.center,
+        enterOffset: const Offset(0, 8),
+        child: Text(
+          controller.statusText,
+          key: ValueKey<String>(controller.statusText),
+          textAlign: TextAlign.center,
+        ),
+      ),
+    );
+    final description = AnimatedReveal(
+      visible: detail.isNotEmpty,
+      alignment: Alignment.topCenter,
+      child: Padding(
+        padding: const EdgeInsets.only(top: 6),
+        child: Semantics(
+          liveRegion: !running,
+          child: FadeThroughSwap(
             alignment: Alignment.center,
-            enterOffset: Offset.zero,
-            enterScale: 0.88,
-            exitScale: 0.92,
-            child: KeyedSubtree(
-              key: ValueKey<String>(_visualKey(phase)),
-              child: Center(child: _visual(context, phase)),
+            enterOffset: const Offset(0, 4),
+            child: Text(
+              detail,
+              key: ValueKey((
+                phase,
+                running ? detail.replaceAll(_counter, '#') : detail,
+              )),
+              textAlign: TextAlign.center,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
             ),
           ),
-          const SizedBox(height: 18),
-          Semantics(
-            liveRegion: true,
-            child: FadeThroughSwap(
-              animateSize: true,
-              alignment: Alignment.center,
-              enterOffset: const Offset(0, 8),
-              child: Text(
-                controller.statusText,
-                key: ValueKey<String>(controller.statusText),
-                textAlign: TextAlign.center,
-                style: theme.textTheme.headlineSmall?.copyWith(
-                  color: foreground,
-                ),
-              ),
-            ),
+        ),
+      ),
+    );
+    final statistics = Row(
+      children: <Widget>[
+        Expanded(
+          child: StatBlock(
+            icon: Icons.timer_outlined,
+            label: strings.statElapsed,
+            value: formatElapsed(controller.elapsedSeconds),
           ),
-          AnimatedReveal(
-            visible: detail.isNotEmpty,
-            alignment: Alignment.topCenter,
-            child: Padding(
-              padding: const EdgeInsets.only(top: 6),
-              child: Semantics(
-                liveRegion: !running,
-                child: Text(
-                  detail,
-                  textAlign: TextAlign.center,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: foreground.withAlpha(210),
-                  ),
-                ),
-              ),
-            ),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: StatBlock(
+            icon: Icons.warning_amber_rounded,
+            label: strings.statNotices,
+            value: problems.toString(),
+            highlight: problems > 0,
           ),
-          const SizedBox(height: 18),
-          Row(
-            children: <Widget>[
-              Expanded(
-                child: StatBlock(
-                  icon: Icons.timer_outlined,
-                  label: strings.statElapsed,
-                  value: formatElapsed(controller.elapsedSeconds),
+        ),
+      ],
+    );
+    final actions = FadeThroughSwap(
+      animateSize: true,
+      alignment: Alignment.center,
+      enterOffset: const Offset(0, 6),
+      child: KeyedSubtree(
+        key: ValueKey<String>(_actionsKey(phase, canSplitResume)),
+        child: Wrap(
+          alignment: WrapAlignment.center,
+          spacing: 8,
+          runSpacing: 8,
+          children: <Widget>[
+            if (running)
+              FilledButton.tonalIcon(
+                onPressed: controller.cancelRequested
+                    ? null
+                    : () {
+                        HapticFeedback.mediumImpact();
+                        controller.cancel();
+                      },
+                icon: const Icon(Icons.stop_rounded),
+                label: Text(strings.actionCancel),
+              )
+            else ...<Widget>[
+              if (controller.deliveryCleanupPending)
+                FilledButton.tonalIcon(
+                  onPressed: onRetryCleanup,
+                  icon: const Icon(Icons.cleaning_services_outlined),
+                  label: Text(strings.retryCleanup),
                 ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: StatBlock(
-                  icon: Icons.warning_amber_rounded,
-                  label: strings.statNotices,
-                  value: problems.toString(),
-                  highlight: problems > 0,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          FadeThroughSwap(
-            animateSize: true,
-            alignment: Alignment.center,
-            enterOffset: const Offset(0, 6),
-            child: KeyedSubtree(
-              key: ValueKey<String>(_actionsKey(phase, canSplitResume)),
-              child: Wrap(
-                alignment: WrapAlignment.center,
-                spacing: 8,
-                runSpacing: 8,
-                children: <Widget>[
-                  if (running)
-                    FilledButton.tonalIcon(
-                      onPressed: controller.cancelRequested
-                          ? null
-                          : () {
-                              HapticFeedback.mediumImpact();
-                              controller.cancel();
-                            },
-                      icon: const Icon(Icons.stop_rounded),
-                      label: Text(strings.actionCancel),
-                    )
-                  else ...<Widget>[
-                    if (controller.deliveryCleanupPending)
-                      FilledButton.tonalIcon(
-                        onPressed: onRetryCleanup,
-                        icon: const Icon(Icons.cleaning_services_outlined),
-                        label: Text(strings.retryCleanup),
-                      ),
-                    if (canSplitResume)
-                      ExpressiveSplitButton(
-                        key: const ValueKey<String>('task-resume-split'),
-                        icon: const Icon(Icons.play_arrow_rounded, size: 20),
-                        label: strings.buildContinue,
-                        onPressed: onResumeBuild,
-                        items: <ExpressiveSplitMenuItem>[
-                          ExpressiveSplitMenuItem(
-                            icon: Icons.replay_rounded,
-                            label: strings.buildRestart,
-                            onSelected: onRestartBuild!,
-                          ),
-                        ],
-                      ),
-                    if (phase == TaskPhase.success)
-                      FilledButton.icon(
-                        onPressed: onOpenOutput,
-                        icon: const Icon(Icons.folder_open_rounded),
-                        label: Text(strings.actionOpenOutput),
-                      )
-                    else
-                      OutlinedButton.icon(
-                        onPressed: onOpenOutput,
-                        icon: const Icon(Icons.folder_open_rounded),
-                        label: Text(strings.actionOpenOutput),
-                      ),
+              if (canSplitResume)
+                ExpressiveSplitButton(
+                  key: const ValueKey<String>('task-resume-split'),
+                  icon: const Icon(Icons.play_arrow_rounded, size: 20),
+                  label: strings.buildContinue,
+                  onPressed: onResumeBuild,
+                  items: <ExpressiveSplitMenuItem>[
+                    ExpressiveSplitMenuItem(
+                      icon: Icons.replay_rounded,
+                      label: strings.buildRestart,
+                      onSelected: onRestartBuild!,
+                    ),
                   ],
-                ],
-              ),
+                ),
+              if (phase == TaskPhase.success)
+                FilledButton.icon(
+                  onPressed: onOpenOutput,
+                  icon: const Icon(Icons.folder_open_rounded),
+                  label: Text(strings.actionOpenOutput),
+                )
+              else
+                OutlinedButton.icon(
+                  onPressed: onOpenOutput,
+                  icon: const Icon(Icons.folder_open_rounded),
+                  label: Text(strings.actionOpenOutput),
+                ),
+            ],
+          ],
+        ),
+      ),
+    );
+
+    // Both fading labels inherit the same tone while the surface changes.
+    return AnimatedTones(
+      background: background,
+      foreground: foreground,
+      builder: (context, fill, ink) => Container(
+        padding: const EdgeInsets.fromLTRB(20, 24, 20, 20),
+        decoration: BoxDecoration(
+          color: fill,
+          borderRadius: BorderRadius.circular(36),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            visual,
+            const SizedBox(height: 18),
+            DefaultTextStyle.merge(
+              style: theme.textTheme.headlineSmall?.copyWith(color: ink),
+              child: status,
             ),
-          ),
-        ],
+            DefaultTextStyle.merge(
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: ink.withAlpha(210),
+              ),
+              child: description,
+            ),
+            const SizedBox(height: 18),
+            statistics,
+            const SizedBox(height: 16),
+            actions,
+          ],
+        ),
       ),
     );
   }
@@ -623,7 +648,11 @@ class _LogCard extends StatelessWidget {
           const SizedBox(height: 12),
           Padding(
             padding: const EdgeInsets.only(right: 8),
-            child: LogPanel(text: text, emptyLabel: emptyLabel),
+            child: LogPanel(
+              text: text,
+              emptyLabel: emptyLabel,
+              issuesOnly: issuesOnly,
+            ),
           ),
         ],
       ),

@@ -63,14 +63,17 @@ class SettingsPage extends StatelessWidget {
                   sliver: SliverToBoxAdapter(
                     child: PageColumn(
                     children: <Widget>[
-                      if (running) ...<Widget>[
-                        NoteCard(
-                          text: strings.runningLocked,
-                          icon: Icons.lock_outline_rounded,
-                          tone: NoteTone.warning,
+                      AnimatedReveal(
+                        visible: running,
+                        child: Padding(
+                          padding: const EdgeInsets.only(bottom: 24),
+                          child: NoteCard(
+                            text: strings.runningLocked,
+                            icon: Icons.lock_outline_rounded,
+                            tone: NoteTone.warning,
+                          ),
                         ),
-                        groupGap,
-                      ],
+                      ),
                       SettingsGroup(
                         title: strings.sectionAppearance,
                         children: <Widget>[

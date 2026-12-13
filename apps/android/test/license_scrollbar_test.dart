@@ -4,6 +4,7 @@ import 'package:dvda_maker/src/services/app_controller.dart';
 import 'package:dvda_maker/src/services/platform_service.dart';
 import 'package:dvda_maker/src/services/settings_store.dart';
 import 'package:dvda_maker/src/ui/home_screen.dart';
+import 'package:dvda_maker/src/ui/widgets/page_header.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -38,9 +39,8 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         builder: (context, child) => MediaQuery(
-          data: MediaQuery.of(context).copyWith(
-            padding: const EdgeInsets.only(right: 48, bottom: 24),
-          ),
+          data: MediaQuery.of(context)
+              .copyWith(padding: const EdgeInsets.only(right: 48, bottom: 24)),
           child: child!,
         ),
         home: HomeScreen(controller: controller),
@@ -68,8 +68,16 @@ void main() {
     await tester.tap(find.text('LICENSE'));
     await tester.pumpAndSettle();
 
-    final view = find.byType(SingleChildScrollView);
+    final view = find.byType(CustomScrollView);
     expect(view, findsOneWidget);
+    final route =
+        ModalRoute.of(tester.element(view))! as MaterialPageRoute<void>;
+    expect(route.allowSnapshotting, isFalse);
+    expect(
+      tester.widget<PageHeader>(find.byType(PageHeader)).implyLeading,
+      isTrue,
+    );
+    expect(find.byType(BackButton), findsOneWidget);
     final gesture = await tester.startGesture(tester.getCenter(view));
     await gesture.moveBy(const Offset(0, -200));
     await tester.pump();
@@ -86,7 +94,12 @@ void main() {
     expect(MediaQuery.paddingOf(barContext), EdgeInsets.zero);
     // The text keeps clear of that inset instead.
     final text = tester.getRect(
-      find.descendant(of: view, matching: find.byType(Text)).first,
+      find
+          .descendant(
+            of: find.byType(SelectionArea),
+            matching: find.byType(Text),
+          )
+          .first,
     );
     expect(text.right, lessThanOrEqualTo(1280 - 48 - 18 + 0.5));
   });

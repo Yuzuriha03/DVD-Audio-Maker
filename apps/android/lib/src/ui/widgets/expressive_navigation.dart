@@ -54,6 +54,7 @@ class ExpressiveNavigationBar extends StatelessWidget {
         padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
         child: Material(
           color: capsuleColor,
+          animationDuration: Duration.zero,
           elevation: 3,
           shadowColor: scheme.shadow,
           shape: StadiumBorder(
@@ -113,99 +114,88 @@ class ExpressiveNavigationRail extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     return Material(
       color: backgroundColor ?? scheme.surfaceContainerHigh,
+      animationDuration: Duration.zero,
       child: SafeArea(
         top: true,
         bottom: true,
         right: false,
-        child: SizedBox(
-          width: extended ? 232 : 92,
-          child: Column(
-            crossAxisAlignment: extended
-                ? CrossAxisAlignment.stretch
-                : CrossAxisAlignment.center,
-            children: <Widget>[
-              if (leading != null)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 20),
-                  child: Align(
-                    alignment: extended
-                        ? AlignmentDirectional.centerStart
-                        : Alignment.center,
-                    child: leading,
-                  ),
-                ),
-              Expanded(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.only(bottom: 16),
-                  child: Column(
-                    crossAxisAlignment: extended
-                        ? CrossAxisAlignment.stretch
-                        : CrossAxisAlignment.center,
-                    children: <Widget>[
-                      for (
-                        var index = 0;
-                        index < destinations.length;
-                        index++
-                      ) ...<Widget>[
-                        if (index > 0) const SizedBox(height: 6),
-                        if (extended)
-                          _ExtendedRailItem(
-                            destination: destinations[index],
-                            selected: index == selectedIndex,
-                            onTap: () => onSelected(index),
+        child: SpringValue(
+          value: extended ? 1 : 0,
+          child: leading,
+          builder: (context, value, leading) {
+            final expansion = value.clamp(0.0, 1.0);
+            return SizedBox(
+              width: 92 + 140 * expansion,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (leading != null)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 8, 12, 20),
+                      child: Align(
+                        alignment: AlignmentDirectional(-expansion, 0),
+                        child: leading,
+                      ),
+                    ),
+                  Expanded(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.only(bottom: 16),
+                      child: Column(
+                        spacing: 6,
+                        children: [
+                          for (
+                            var index = 0;
+                            index < destinations.length;
+                            index++
                           )
-                        else
-                          SizedBox(
-                            width: 84,
-                            child: _NavItem(
+                            _NavItem(
                               destination: destinations[index],
                               selected: index == selectedIndex,
+                              expansion: expansion,
                               onTap: () => onSelected(index),
                             ),
-                          ),
-                      ],
-                    ],
+                        ],
+                      ),
+                    ),
                   ),
-                ),
+                ],
               ),
-            ],
-          ),
+            );
+          },
         ),
       ),
     );
   }
 }
 
+/// A single icon, label and semantic target persist as the rail expands.
+/// At rest the collapsed indicator is 56 x 32, the extended pill 52 high.
 class _NavItem extends StatelessWidget {
   const _NavItem({
     required this.destination,
     required this.selected,
     required this.onTap,
     this.compact = false,
+    this.expansion = 0,
   });
 
   final ExpressiveDestination destination;
   final bool selected;
   final VoidCallback onTap;
   final bool compact;
-
-  static const double _indicatorWidth = 56;
-  static const double _indicatorHeight = 32;
+  final double expansion;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
     final enabled = destination.enabled;
-    final iconColor = selected
-        ? scheme.onSecondaryContainer
-        : scheme.onSurfaceVariant;
-    Widget icon = Icon(
-      selected ? destination.selectedIcon : destination.icon,
-      key: ValueKey<bool>(selected),
-      color: iconColor,
+    final glyph = selected ? destination.selectedIcon : destination.icon;
+    Widget icon = SpringBounce(
+      trigger: selected,
+      from: 0.7,
+      child: FadeScaleSwitch(
+        child: Icon(glyph, key: ValueKey(glyph), size: 24),
+      ),
     );
-    icon = SpringBounce(trigger: selected, from: 0.7, child: icon);
     if (destination.decorate != null) {
       icon = destination.decorate!(icon);
     }
@@ -218,190 +208,135 @@ class _NavItem extends StatelessWidget {
       label: destination.label,
       onTap: enabled ? onTap : null,
       excludeSemantics: true,
-      child: Opacity(
+      child: AnimatedOpacity(
         opacity: enabled ? 1 : 0.38,
-        child: InkResponse(
-          onTap: enabled ? onTap : null,
-          radius: 40,
-          highlightShape: BoxShape.rectangle,
-          customBorder: const StadiumBorder(),
-          child: Padding(
-            padding: compact
-                ? const EdgeInsets.fromLTRB(4, 10, 4, 12)
-                : const EdgeInsets.fromLTRB(4, 8, 4, 10),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                SizedBox(
-                  height: _indicatorHeight,
-                  width: _indicatorWidth + 16,
-                  child: Stack(
-                    alignment: Alignment.center,
-                    clipBehavior: Clip.none,
-                    children: <Widget>[
-                      SpringValue(
-                        value: selected ? 1 : 0,
-                        spring: SpringCurve.fastSpatial,
-                        builder: (context, open, child) => Opacity(
-                          opacity: open.clamp(0.0, 1.0),
-                          child: Container(
-                            width: _indicatorWidth * open.clamp(0.0, 1.25),
-                            height: _indicatorHeight,
-                            decoration: BoxDecoration(
-                              color: scheme.secondaryContainer,
-                              borderRadius: BorderRadius.circular(
-                                _indicatorHeight / 2,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                      icon,
-                    ],
-                  ),
+        duration: springDuration(context, SpringCurve.defaultEffects),
+        curve: SpringCurve.defaultEffects,
+        child: Padding(
+          padding: EdgeInsets.symmetric(
+            horizontal: compact ? 0 : 4 + 8 * expansion,
+          ),
+          child: InkResponse(
+            onTap: enabled ? onTap : null,
+            radius: 40,
+            containedInkWell: !compact,
+            highlightShape: BoxShape.rectangle,
+            customBorder: const StadiumBorder(),
+            child: LayoutBuilder(
+              builder: (context, constraints) => SpringValue(
+                value: selected ? 1 : 0,
+                spring: SpringCurve.defaultEffects,
+                child: icon,
+                builder: (context, value, child) => _contents(
+                  context,
+                  constraints.maxWidth,
+                  value.clamp(0.0, 1.0),
+                  child!,
                 ),
-                const SizedBox(height: 4),
-                AnimatedDefaultTextStyle(
-                  duration: springDuration(context, SpringCurve.defaultEffects),
-                  curve: SpringCurve.defaultEffects,
-                  style: (theme.textTheme.labelMedium ?? const TextStyle())
-                      .copyWith(
-                        color: selected
-                            ? scheme.onSurface
-                            : scheme.onSurfaceVariant,
-                        fontWeight: selected
-                            ? FontWeight.w700
-                            : FontWeight.w500,
-                      ),
-                  child: Text(
-                    destination.label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.center,
-                  ),
-                ),
-              ],
+              ),
             ),
           ),
         ),
       ),
     );
   }
-}
 
-class _ExtendedRailItem extends StatelessWidget {
-  const _ExtendedRailItem({
-    required this.destination,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final ExpressiveDestination destination;
-  final bool selected;
-  final VoidCallback onTap;
-
-  static const double _height = 52;
-
-  @override
-  Widget build(BuildContext context) {
+  Widget _contents(
+    BuildContext context,
+    double width,
+    double active,
+    Widget icon,
+  ) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final enabled = destination.enabled;
-    final iconColor = selected
-        ? scheme.onSecondaryContainer
-        : scheme.onSurfaceVariant;
-    Widget icon = Icon(
-      selected ? destination.selectedIcon : destination.icon,
-      key: ValueKey<bool>(selected),
-      color: iconColor,
-    );
-    icon = SpringBounce(trigger: selected, from: 0.7, child: icon);
-    if (destination.decorate != null) {
-      icon = destination.decorate!(icon);
-    }
+    final stacked = 1 - expansion;
+    final top = (compact ? 10 : 8) * stacked;
+    final indicatorHeight = 32 + 20 * expansion;
+    final indicatorWidth = 56 + (width - 56) * expansion;
+    final iconStart = (width - 24) / 2 * stacked + 16 * expansion;
 
-    return Semantics(
-      container: true,
-      button: true,
-      selected: selected,
-      enabled: enabled,
-      label: destination.label,
-      onTap: enabled ? onTap : null,
-      excludeSemantics: true,
-      child: Opacity(
-        opacity: enabled ? 1 : 0.38,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          child: Material(
-            type: MaterialType.transparency,
-            shape: const StadiumBorder(),
-            clipBehavior: Clip.antiAlias,
-            child: InkWell(
-              onTap: enabled ? onTap : null,
-              customBorder: const StadiumBorder(),
-              child: SizedBox(
-                height: _height,
-                child: LayoutBuilder(
-                  builder: (context, constraints) => Stack(
-                    alignment: Alignment.center,
-                    children: <Widget>[
-                      SpringValue(
-                        value: selected ? 1 : 0,
-                        spring: SpringCurve.fastSpatial,
-                        builder: (context, open, child) => Opacity(
-                          opacity: open.clamp(0.0, 1.0),
-                          child: Container(
-                            width:
-                                constraints.maxWidth * open.clamp(0.0, 1.04),
-                            height: _height,
-                            decoration: BoxDecoration(
-                              color: scheme.secondaryContainer,
-                              borderRadius: BorderRadius.circular(_height / 2),
-                            ),
-                          ),
-                        ),
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 16),
-                        child: Row(
-                          children: <Widget>[
-                            icon,
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: AnimatedDefaultTextStyle(
-                                duration: springDuration(
-                                  context,
-                                  SpringCurve.defaultEffects,
-                                ),
-                                curve: SpringCurve.defaultEffects,
-                                style:
-                                    (theme.textTheme.labelLarge ??
-                                            const TextStyle())
-                                        .copyWith(
-                                          color: selected
-                                              ? scheme.onSecondaryContainer
-                                              : scheme.onSurfaceVariant,
-                                          fontWeight: selected
-                                              ? FontWeight.w700
-                                              : FontWeight.w500,
-                                        ),
-                                child: Text(
-                                  destination.label,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
+    // Move the label past the icon before lifting it onto the same baseline.
+    final across = (expansion * 2).clamp(0.0, 1.0);
+    final below = (stacked * 2).clamp(0.0, 1.0);
+    final highlight = Color.lerp(
+      scheme.onSurface,
+      scheme.onSecondaryContainer,
+      expansion,
+    );
+    final style = TextStyle.lerp(
+      theme.textTheme.labelMedium,
+      theme.textTheme.labelLarge,
+      expansion,
+    );
+
+    return ConstrainedBox(
+      constraints: BoxConstraints(minHeight: 52 + (compact ? 22 : 18) * below),
+      child: Stack(
+        alignment: Alignment.center,
+        clipBehavior: Clip.none,
+        children: [
+          Positioned(
+            top: top,
+            left: 0,
+            right: 0,
+            child: Center(
+              child: SpringValue(
+                value: selected ? 1 : 0,
+                spring: SpringCurve.fastSpatial,
+                builder: (context, open, child) => Opacity(
+                  opacity: open.clamp(0.0, 1.0),
+                  child: Container(
+                    width: indicatorWidth * open.clamp(0.0, 1.25),
+                    height: indicatorHeight,
+                    decoration: ShapeDecoration(
+                      color: scheme.secondaryContainer,
+                      shape: const StadiumBorder(),
+                    ),
                   ),
                 ),
               ),
             ),
           ),
-        ),
+          PositionedDirectional(
+            start: iconStart,
+            top: top + (indicatorHeight - 24) / 2,
+            child: IconTheme.merge(
+              data: IconThemeData(
+                color: Color.lerp(
+                  scheme.onSurfaceVariant,
+                  scheme.onSecondaryContainer,
+                  active,
+                ),
+              ),
+              child: icon,
+            ),
+          ),
+          Padding(
+            padding: EdgeInsetsDirectional.fromSTEB(
+              4 + (iconStart + 32) * across,
+              (compact ? 46 : 44) * below,
+              4 + 12 * expansion,
+              (compact ? 12 : 10) * below,
+            ),
+            child: Align(
+              heightFactor: 1,
+              alignment: AlignmentDirectional(-across, 0),
+              child: Text(
+                destination.label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: style?.copyWith(
+                  color: Color.lerp(scheme.onSurfaceVariant, highlight, active),
+                  fontWeight: FontWeight.lerp(
+                    FontWeight.w500,
+                    FontWeight.w700,
+                    active,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -448,6 +383,7 @@ class ExpressiveFloatingToolbar extends StatelessWidget {
         : scheme.surfaceContainerHigh;
     return Material(
       color: background,
+      animationDuration: Duration.zero,
       elevation: 4,
       shadowColor: scheme.shadow,
       shape: StadiumBorder(
@@ -463,9 +399,13 @@ class ExpressiveFloatingToolbar extends StatelessWidget {
             children: <Widget>[
               for (var index = 0; index < actions.length; index++) ...<Widget>[
                 if (index > 0) const SizedBox(width: 4),
-                _ToolbarActionButton(
-                  action: actions[index],
-                  vibrant: vibrant,
+                // Keep icon targets at full size and let labels ellipsize.
+                Flexible(
+                  flex: actions[index].showLabel ? 1 : 0,
+                  child: _ToolbarActionButton(
+                    action: actions[index],
+                    vibrant: vibrant,
+                  ),
                 ),
               ],
               if (trailing != null) ...<Widget>[
@@ -507,11 +447,8 @@ class _ToolbarActionButtonState extends State<_ToolbarActionButton> {
       action.onPressed!();
     }
 
-    final background = !selected
-        ? Colors.transparent
-        : widget.vibrant
-        ? scheme.primary
-        : scheme.secondaryContainer;
+    final accent = widget.vibrant ? scheme.primary : scheme.secondaryContainer;
+    final background = selected ? accent : accent.withAlpha(0);
     final foreground = !enabled
         ? scheme.onSurface.withAlpha(97)
         : selected
@@ -519,6 +456,7 @@ class _ToolbarActionButtonState extends State<_ToolbarActionButton> {
         : (widget.vibrant
               ? scheme.onPrimaryContainer
               : scheme.onSurfaceVariant);
+    final glyph = selected ? (action.selectedIcon ?? action.icon) : action.icon;
 
     return Tooltip(
       message: action.label,
@@ -538,20 +476,27 @@ class _ToolbarActionButtonState extends State<_ToolbarActionButton> {
           child: SpringValue(
             value: _pressed ? 12.0 : 24.0,
             spring: SpringCurve.fastSpatial,
-            builder: (context, radius, child) => TweenAnimationBuilder<Color?>(
-              tween: ColorTween(end: background),
-              duration: springDuration(context, SpringCurve.defaultEffects),
-              curve: SpringCurve.defaultEffects,
-              builder: (context, color, child) => Material(
-                color: color,
+            builder: (context, radius, child) => AnimatedTones(
+              background: background,
+              foreground: foreground,
+              builder: (context, fill, ink) => Material(
+                color: fill,
                 animationDuration: Duration.zero,
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(radius.clamp(4.0, 24.0)),
                 ),
                 clipBehavior: Clip.antiAlias,
-                child: child,
+                child: IconTheme.merge(
+                  data: IconThemeData(color: ink),
+                  child: DefaultTextStyle.merge(
+                    style: theme.textTheme.labelLarge?.copyWith(
+                      color: ink,
+                      fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+                    ),
+                    child: child!,
+                  ),
+                ),
               ),
-              child: child,
             ),
             child: InkWell(
               onTap: enabled ? activate : null,
@@ -567,24 +512,17 @@ class _ToolbarActionButtonState extends State<_ToolbarActionButton> {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: <Widget>[
-                      Icon(
-                        selected
-                            ? (action.selectedIcon ?? action.icon)
-                            : action.icon,
-                        size: 20,
-                        color: foreground,
+                      FadeScaleSwitch(
+                        child: Icon(glyph, size: 20, key: ValueKey(glyph)),
                       ),
                       if (action.showLabel) ...<Widget>[
                         const SizedBox(width: 6),
-                        Text(
-                          action.label,
-                          maxLines: 1,
-                          softWrap: false,
-                          style: theme.textTheme.labelLarge?.copyWith(
-                            color: foreground,
-                            fontWeight: selected
-                                ? FontWeight.w700
-                                : FontWeight.w600,
+                        Flexible(
+                          child: Text(
+                            action.label,
+                            overflow: TextOverflow.ellipsis,
+                            maxLines: 1,
+                            softWrap: false,
                           ),
                         ),
                       ],
@@ -619,6 +557,7 @@ class ExpressiveFab extends StatefulWidget {
     this.extended = true,
     this.visible = true,
     this.showLabel = true,
+    this.rail = false,
     this.splitMenuItems,
   });
 
@@ -627,6 +566,10 @@ class ExpressiveFab extends StatefulWidget {
   final VoidCallback? onPressed;
   final bool extended;
   final bool visible;
+
+  /// A collapsed rail puts the label below the icon. Both share the button's
+  /// visibility motion and the same semantic action.
+  final bool rail;
 
   /// When false the label is never shown (icon-only button), but it remains
   /// the accessible name.
@@ -661,14 +604,17 @@ class _ExpressiveFabState extends State<ExpressiveFab> {
     final label = showLabel
         ? Padding(
             padding: const EdgeInsetsDirectional.only(start: 12),
-            child: Text(
-              widget.label,
-              maxLines: 1,
-              softWrap: false,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.titleMedium?.copyWith(
-                color: scheme.onPrimary,
-                fontWeight: FontWeight.w700,
+            child: FadeScaleSwitch(
+              child: Text(
+                widget.label,
+                key: ValueKey(widget.label),
+                maxLines: 1,
+                softWrap: false,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.titleMedium?.copyWith(
+                  color: scheme.onPrimary,
+                  fontWeight: FontWeight.w700,
+                ),
               ),
             ),
           )
@@ -687,6 +633,7 @@ class _ExpressiveFabState extends State<ExpressiveFab> {
           spring: SpringCurve.fastSpatial,
           builder: (context, innerRadius, child) => Material(
             color: scheme.primary,
+            animationDuration: Duration.zero,
             elevation: _pressed ? 1 : 3,
             shadowColor: scheme.shadow,
             shape: RoundedRectangleBorder(
@@ -707,13 +654,16 @@ class _ExpressiveFabState extends State<ExpressiveFab> {
           child: ConstrainedBox(
             constraints: const BoxConstraints(minWidth: 64, minHeight: 64),
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20),
+              padding: const EdgeInsets.symmetric(horizontal: 18),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
                   IconTheme.merge(
                     data: IconThemeData(color: scheme.onPrimary, size: 28),
-                    child: widget.icon,
+                    child: SizedBox.square(
+                      dimension: 28,
+                      child: Center(child: FadeScaleSwitch(child: widget.icon)),
+                    ),
                   ),
                   Flexible(
                     child: reduced
@@ -789,6 +739,7 @@ class _ExpressiveFabState extends State<ExpressiveFab> {
               spring: SpringCurve.fastSpatial,
               builder: (context, outerRadius, child) => Material(
                 color: scheme.primary,
+                animationDuration: Duration.zero,
                 elevation: _splitPressed ? 1 : 3,
                 shadowColor: scheme.shadow,
                 shape: RoundedRectangleBorder(
@@ -864,6 +815,59 @@ class _ExpressiveFabState extends State<ExpressiveFab> {
       ],
     );
 
+    final content = widget.rail
+        ? Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              button,
+              SpringValue(
+                value: widget.extended || !widget.showLabel ? 0 : 1,
+                spring: SpringCurve.defaultEffects,
+                builder: (context, amount, child) {
+                  if (amount <= 0) return const SizedBox.shrink();
+                  final progress = amount.clamp(0.0, 1.0);
+                  return ClipRect(
+                    child: Align(
+                      widthFactor: 1,
+                      heightFactor: progress,
+                      alignment: Alignment.topCenter,
+                      child: FadeTransition(
+                        opacity: AlwaysStoppedAnimation(progress),
+                        child: child,
+                      ),
+                    ),
+                  );
+                },
+                child: ExcludeSemantics(
+                  child: GestureDetector(
+                    onTap: enabled && !widget.extended
+                        ? widget.onPressed
+                        : null,
+                    child: SizedBox(
+                      width: 68,
+                      child: Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: FadeScaleSwitch(
+                          child: Text(
+                            widget.label,
+                            key: ValueKey(widget.label),
+                            textAlign: TextAlign.center,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.labelMedium?.copyWith(
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          )
+        : button;
+
     return ExcludeSemantics(
       excluding: !widget.visible,
       child: IgnorePointer(
@@ -888,7 +892,7 @@ class _ExpressiveFabState extends State<ExpressiveFab> {
               ),
             );
           },
-          child: button,
+          child: content,
         ),
       ),
     );
