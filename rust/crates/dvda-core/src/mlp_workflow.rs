@@ -176,7 +176,7 @@ pub fn execute(mut job: Job, caller: &mut dyn Callbacks) -> std::result::Result<
     let mut diagnostics = Vec::new();
     caller.progress(0, 100);
     let (pending, hits) = {
-        let mut progress = dvda_native::media::ProgressScope::new(caller, 0, 10);
+        let mut progress = dvda_native::media::ProgressScope::new(caller, 0, 3);
         check_tracks(
             &job,
             &mut cache_entries,
@@ -228,7 +228,7 @@ pub fn execute(mut job: Job, caller: &mut dyn Callbacks) -> std::result::Result<
                     })
                     .collect(),
             };
-            let mut encode_progress = dvda_native::media::ProgressScope::new(caller, 10, 85);
+            let mut encode_progress = dvda_native::media::ProgressScope::new(caller, 3, 97);
             encode_progress.emit(1, &format!("[MLP-FINALIZE] start {}", pending.len()));
             let cached_tracks = usize::try_from(hits)
                 .expect("successful cache checking returns a nonnegative hit count");
@@ -263,7 +263,7 @@ pub fn execute(mut job: Job, caller: &mut dyn Callbacks) -> std::result::Result<
             if let Some(failure) = outcome.failure {
                 return Err(failure.message);
             }
-            let mut finalize_progress = dvda_native::media::ProgressScope::new(caller, 85, 100);
+            let mut finalize_progress = dvda_native::media::ProgressScope::new(caller, 97, 100);
             for finalized in finalized {
                 if let Some(issue) = finalized.diagnostic {
                     diagnostics.push(issue);

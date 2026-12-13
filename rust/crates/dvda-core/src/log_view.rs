@@ -152,6 +152,7 @@ const ACTIVITY_PREFIXES: &[&str] = &[
     "[MLP-PROGRESS]",
     "[MLP-FINALIZE]",
     "[menu-cover]",
+    "[menu]",
     "[author]",
     "[verify]",
     "[LPCM]",
@@ -340,7 +341,7 @@ pub fn is_relevant_line(text: &str) -> bool {
             || text.starts_with('{'))
 }
 
-/// True when a line may replace the desktop activity line (task state only).
+/// True when a line may replace the desktop or mobile single-line activity summary.
 #[must_use]
 pub fn is_activity_relevant(text: &str) -> bool {
     let text = text.trim();
@@ -348,6 +349,15 @@ pub fn is_activity_relevant(text: &str) -> bool {
         .iter()
         .any(|prefix| text.starts_with(prefix))
         || text.starts_with('{')
+}
+
+/// Shared predicate for whether a raw log line should update the live single-line
+/// task summary on Windows and Android so summary text stays in sync with logs.
+#[must_use]
+pub fn should_update_activity(text: &str) -> bool {
+    let text = text.trim();
+    !is_hidden_activity(text)
+        && (activity_only(text) || is_activity_relevant(text) || problem(text))
 }
 
 /// True for the summary prefixes that stay readable in the desktop log pane.
@@ -1096,6 +1106,28 @@ mod tests {
         assert!(is_hidden_activity(truncated_task));
         assert!(is_hidden_activity(
             r#"[author] {"Kind":"Finalized","Track":0}"#
+        ));
+        for active in [
+            progress,
+            &valid_task,
+            "[MLP-CHECK] progress 3/10 Track",
+            "[MLP-PROGRESS] 4/10",
+            "[menu-cover] background 1/4 Album",
+            "[menu] Authoring 31 menu page(s)",
+            "[author] disc 1",
+            "[verify] complete 2 discs 149 tracks ok",
+            "[error] decoder failed",
+        ] {
+            assert!(
+                should_update_activity(active),
+                "expected activity: {active}"
+            );
+        }
+        assert!(!should_update_activity(finalized));
+        assert!(!should_update_activity(truncated_task));
+        assert!(!should_update_activity("out_time_us=1234"));
+        assert!(!should_update_activity(
+            "[space] /data: MLP 编码输出, required 100 B, available 200 B"
         ));
     }
 

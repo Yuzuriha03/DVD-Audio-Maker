@@ -64,6 +64,7 @@ class _HomeScreenState extends State<HomeScreen> {
   double _fabDownTravel = 0;
   double _fabUpTravel = 0;
 
+  final ScrollController _taskScrollController = ScrollController();
   TaskPhase _lastPhase = TaskPhase.idle;
 
   AppController get _controller => widget.controller;
@@ -85,6 +86,7 @@ class _HomeScreenState extends State<HomeScreen> {
         _menuFocusActive = false;
         _fabShown = true;
       });
+      _resetTaskScrollToTop();
     }
     _wasRunning = running;
     final phase = _controller.phase;
@@ -98,9 +100,30 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  void _resetTaskScrollToTop() {
+    PageStorage.maybeOf(context)?.writeState(
+      context,
+      0.0,
+      identifier: const PageStorageKey<int>(_taskIndex),
+    );
+    if (_taskScrollController.hasClients && _taskScrollController.offset > 0) {
+      _taskScrollController.jumpTo(0);
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _index != _taskIndex) {
+        return;
+      }
+      if (_taskScrollController.hasClients &&
+          _taskScrollController.offset > 0) {
+        _taskScrollController.jumpTo(0);
+      }
+    });
+  }
+
   @override
   void dispose() {
     _controller.removeListener(_onControllerChanged);
+    _taskScrollController.dispose();
     super.dispose();
   }
 
@@ -192,6 +215,7 @@ class _HomeScreenState extends State<HomeScreen> {
         },
         child: CustomScrollView(
           key: PageStorageKey<int>(_index),
+          controller: _index == _taskIndex ? _taskScrollController : null,
           slivers: <Widget>[
             PageHeader(
               background: background,

@@ -96,6 +96,9 @@ pub trait Callbacks {
     fn progress(&mut self, _completed: u64, _total: u64) {}
 }
 
+const PROGRESS_SCOPE_SCALE: u64 = 10_000;
+const PROGRESS_SCOPE_UNIT: u64 = 100;
+
 pub struct ProgressScope<'a> {
     callbacks: &'a mut dyn Callbacks,
     start: u64,
@@ -105,11 +108,13 @@ pub struct ProgressScope<'a> {
 
 impl<'a> ProgressScope<'a> {
     pub fn new(callbacks: &'a mut dyn Callbacks, start: u64, end: u64) -> Self {
+        let start = start.min(100) * PROGRESS_SCOPE_UNIT;
+        let end = end.min(100).max(start / PROGRESS_SCOPE_UNIT) * PROGRESS_SCOPE_UNIT;
         Self {
             callbacks,
-            start: start.min(100),
-            end: end.min(100).max(start.min(100)),
-            last: start.min(100),
+            start,
+            end,
+            last: start,
         }
     }
 }
@@ -124,16 +129,15 @@ impl Callbacks for ProgressScope<'_> {
     }
 
     fn progress(&mut self, completed: u64, total: u64) {
-        let portion = completed
-            .min(total)
-            .saturating_mul(100)
-            .checked_div(total)
-            .unwrap_or(100);
         let span = self.end - self.start;
-        self.last = self
-            .last
-            .max(self.start + span.saturating_mul(portion) / 100);
-        self.callbacks.progress(self.last, 100);
+        let delta = if total == 0 {
+            span
+        } else {
+            let scaled = u128::from(span) * u128::from(completed.min(total)) / u128::from(total);
+            u64::try_from(scaled).unwrap_or(span)
+        };
+        self.last = self.last.max(self.start + delta);
+        self.callbacks.progress(self.last, PROGRESS_SCOPE_SCALE);
     }
 }
 pub(crate) struct CallbackState<'a> {
@@ -389,10 +393,19 @@ mod tests {
         let mut events = Events::default();
         {
             let mut scope = ProgressScope::new(&mut events, 20, 80);
+            scope.progress(1, 400);
             scope.progress(1, 4);
             scope.progress(0, 4);
             scope.progress(4, 4);
         }
-        assert_eq!(events.0, [(35, 100), (35, 100), (80, 100)]);
+        assert_eq!(
+            events.0,
+            [
+                (2015, 10_000),
+                (3500, 10_000),
+                (3500, 10_000),
+                (8000, 10_000)
+            ]
+        );
     }
 }

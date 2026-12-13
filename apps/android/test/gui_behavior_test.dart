@@ -1602,4 +1602,51 @@ offer you this license, and
       );
     },
   );
+
+  testWidgets(
+    'starting a task switches to the task page and scrolls back to top',
+    (tester) async {
+      tester.view.physicalSize = const Size(393, 720);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      final settings = AppSettings();
+      settings.language = 'en';
+      settings.source = '/sdcard/Music';
+      final controller = FakeRunningController(
+        settings: settings,
+        store: await SettingsStore.open(),
+        platform: PlatformService(),
+      );
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        MaterialApp(home: HomeScreen(controller: controller)),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text(controller.strings.tabTask));
+      await tester.pumpAndSettle();
+      final taskScrollable = Scrollable.of(
+        tester.element(find.byType(TaskSection)),
+      );
+      taskScrollable.position.jumpTo(
+        taskScrollable.position.maxScrollExtent.clamp(0.0, 260.0),
+      );
+      await tester.pumpAndSettle();
+      expect(taskScrollable.position.pixels, greaterThan(0));
+
+      await tester.tap(find.text(controller.strings.tabSetup));
+      await tester.pumpAndSettle();
+      await controller.runAction('build');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+
+      expect(find.byType(TaskSection), findsOneWidget);
+      final resetScrollable = Scrollable.of(
+        tester.element(find.byType(TaskSection)),
+      );
+      expect(resetScrollable.position.pixels, 0.0);
+    },
+  );
 }

@@ -228,7 +228,7 @@ fn run(
     if matches!(mode, Mode::All | Mode::Timeline) {
         crate::task_log::emit(caller, "verify_timeline", 0, isos.len() as u64, "", "");
         let evidence = {
-            let mut progress = dvda_native::media::ProgressScope::new(caller, 0, 35);
+            let mut progress = dvda_native::media::ProgressScope::new(caller, 0, 20);
             timeline(
                 &isos,
                 index.as_ref(),
@@ -241,7 +241,7 @@ fn run(
                 &metadata,
             )?
         };
-        caller.progress(35, 100);
+        caller.progress(20, 100);
         if mode == Mode::All {
             diagnostics.extend(verification::manifest_issues(
                 job.manifest_path.as_deref(),
@@ -325,7 +325,7 @@ fn verify_menus(
     caller: &mut dyn Callbacks,
 ) -> Result<Vec<Value>, String> {
     let mut diagnostics = Vec::new();
-    let mut progress = dvda_native::media::ProgressScope::new(caller, 35, 40);
+    let mut progress = dvda_native::media::ProgressScope::new(caller, 20, 25);
     for (iso_index, iso) in isos.iter().enumerate() {
         check_cancel(&mut progress)?;
         crate::task_log::emit(
@@ -1275,7 +1275,7 @@ fn lossless_measured(
         .sum::<usize>()
         .max(1);
     let mut group_completed = 0usize;
-    let mut group_progress = dvda_native::media::ProgressScope::new(caller, 40, 55);
+    let mut group_progress = dvda_native::media::ProgressScope::new(caller, 20, 40);
     crate::task_log::emit(
         &mut group_progress,
         "verify_audio_files",
@@ -1409,12 +1409,13 @@ fn lossless_measured(
             }
             pcm_tracks.extend(tracks);
             group_completed += 1;
-            group_progress.progress(group_completed as u64, group_total as u64);
+            if total_chunks == 0 {
+                group_progress.progress(group_completed as u64, group_total as u64);
+            }
         }
     }
-    group_progress.progress(total_chunks, total_chunks);
-    group_progress.progress(group_total as u64, group_total as u64);
-    let mut track_progress = dvda_native::media::ProgressScope::new(caller, 55, 100);
+    group_progress.progress(total_chunks.max(1), total_chunks.max(1));
+    let mut track_progress = dvda_native::media::ProgressScope::new(caller, 40, 100);
     verify_tracks_parallel(job, pcm_tracks, diagnostics, &mut track_progress)
 }
 

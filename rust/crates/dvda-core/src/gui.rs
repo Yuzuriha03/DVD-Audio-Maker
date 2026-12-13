@@ -12,9 +12,13 @@ use crate::preparation::models::Issue;
 use dvda_native::media::Callbacks;
 
 /// Build runs preparation, production and verification in three stages.
-pub const BUILD_PREPARE_RANGE: (u64, u64) = (0, 15);
-pub const BUILD_RANGE: (u64, u64) = (15, 65);
-pub const BUILD_VERIFY_RANGE: (u64, u64) = (65, 99);
+/// Direct-delivery hosts (Windows) map onto `0..6 -> 6..82 -> 82..99 -> 100`.
+pub const BUILD_PREPARE_RANGE: (u64, u64) = (0, 6);
+pub const BUILD_RANGE: (u64, u64) = (6, 82);
+pub const BUILD_VERIFY_RANGE: (u64, u64) = (82, 99);
+/// Platform-delivery hosts (Android SAF) reserve `92..100` for export and finish.
+pub const PLATFORM_BUILD_RANGE: (u64, u64) = (6, 76);
+pub const PLATFORM_VERIFY_RANGE: (u64, u64) = (76, 92);
 
 /// Callbacks plus the progress-range adapter every GUI already owns.
 ///
@@ -153,7 +157,7 @@ pub fn run_command(base: &AppOptions, callbacks: &mut dyn GuiCallbacks) -> GuiOu
     run_build_sequence(base, callbacks)
 }
 
-/// Full task: prepare → build → verify → finish, with 0/15/65/100 staging.
+/// Full task: prepare → build → verify → finish, weighted by stage cost.
 #[must_use]
 pub fn run_build_sequence(base: &AppOptions, callbacks: &mut dyn GuiCallbacks) -> GuiOutcome {
     let options = match base.task_options() {
@@ -192,7 +196,17 @@ pub fn run_build_sequence(base: &AppOptions, callbacks: &mut dyn GuiCallbacks) -
             pending_delivery: false,
         };
     }
-    callbacks.set_progress_range(BUILD_RANGE.0, BUILD_RANGE.1);
+    let build_range = if platform_delivery {
+        PLATFORM_BUILD_RANGE
+    } else {
+        BUILD_RANGE
+    };
+    let verify_range = if platform_delivery {
+        PLATFORM_VERIFY_RANGE
+    } else {
+        BUILD_VERIFY_RANGE
+    };
+    callbacks.set_progress_range(build_range.0, build_range.1);
     let result = match app::run_build(&options, false, callbacks.as_callbacks()) {
         Ok(result) => result,
         Err(error) => {
@@ -212,7 +226,7 @@ pub fn run_build_sequence(base: &AppOptions, callbacks: &mut dyn GuiCallbacks) -
     let mut diagnostics = result.diagnostics;
     let mut succeeded = result.succeeded;
     if succeeded {
-        callbacks.set_progress_range(BUILD_VERIFY_RANGE.0, BUILD_VERIFY_RANGE.1);
+        callbacks.set_progress_range(verify_range.0, verify_range.1);
         match app::run_verify(&options, callbacks.as_callbacks()) {
             Ok(verification) => {
                 diagnostics.extend(verification.diagnostics);

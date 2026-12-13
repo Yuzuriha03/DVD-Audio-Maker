@@ -102,18 +102,12 @@ impl WorkerCallbacks {
         if total == 0 {
             return None;
         }
-        let portion = u16::try_from(
-            completed
-                .min(total)
-                .saturating_mul(100)
-                .checked_div(total)
-                .unwrap_or(100),
-        )
-        .ok()?;
         let (start, end) = self.range;
-        let value = (start + end.saturating_sub(start).saturating_mul(portion) / 100)
-            .min(99)
-            .max(self.last_progress);
+        let span = end.saturating_sub(start);
+        let delta =
+            u16::try_from(u128::from(span) * u128::from(completed.min(total)) / u128::from(total))
+                .ok()?;
+        let value = start.saturating_add(delta).min(99).max(self.last_progress);
         if value == self.last_progress {
             return None;
         }
@@ -259,12 +253,13 @@ mod tests {
         let (sender, _receiver) = channel();
         let sender = WorkerEventSender::new(sender);
         let mut callbacks = WorkerCallbacks::new(sender.clone(), Arc::new(AtomicBool::new(false)));
-        callbacks.set_progress_range(15, 65);
-        callbacks.progress(50, 100);
-        callbacks.progress(100, 100);
+        callbacks.set_progress_range(6, 82);
+        callbacks.progress(1, 10_000);
+        callbacks.progress(5000, 10_000);
+        callbacks.progress(10_000, 10_000);
         assert_eq!(callbacks.map_progress(0, 100), None);
         assert!(callbacks.map_progress(100, 0).is_none());
-        assert_eq!(sender.take_progress(), Ok(65));
+        assert_eq!(sender.take_progress(), Ok(82));
         assert_eq!(sender.take_progress(), Err(TryRecvError::Empty));
     }
 }

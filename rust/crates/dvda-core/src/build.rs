@@ -224,7 +224,7 @@ fn run(job: &Job, caller: &mut dyn Callbacks) -> Result<Outcome, String> {
         0,
         caller,
         |_, caller| {
-            let mut progress = dvda_native::media::ProgressScope::new(caller, 0, 65);
+            let mut progress = dvda_native::media::ProgressScope::new(caller, 0, 50);
             acquire(job, &source_root, &tracks_value, &mut progress)
         },
         Result::is_ok,
@@ -294,13 +294,17 @@ fn run(job: &Job, caller: &mut dyn Callbacks) -> Result<Outcome, String> {
     };
     let mut resume = can_resume.then(|| crate::resume::Store::load(&staging, caller));
     let mut staged = Vec::new();
-    caller.progress(65, 100);
+    let disc_ranges = disc_progress_ranges(&plan.discs, 50_000, 97_000);
+    caller.progress(50_000, 100_000);
     let menu_stop = AtomicBool::new(false);
     let author_loop = std::thread::scope(|scope| -> Result<(), String> {
         let _stop_menus = StopMenus(&menu_stop);
         let job = &job;
+        let disc_ranges = &disc_ranges;
         let schedule_menu = |index: usize| {
             let disc = &plan.discs[index];
+            let (disc_start, disc_end) = disc_ranges[index];
+            let menu_end = disc_menu_end(disc_start, disc_end, job.menu_enabled);
             let (send, receive) = mpsc::sync_channel(64);
             let stop = &menu_stop;
             let _worker = scope.spawn(move || {
@@ -315,7 +319,7 @@ fn run(job: &Job, caller: &mut dyn Callbacks) -> Result<Outcome, String> {
                     diagnostics,
                 }));
             });
-            MenuChannel::new(receive, disc.number, plan.discs.len())
+            MenuChannel::new(receive, disc_start, menu_end)
         };
         let mut next_menu = if job.menu_enabled && !plan.discs.is_empty() {
             Some(schedule_menu(0))
@@ -358,10 +362,13 @@ fn run(job: &Job, caller: &mut dyn Callbacks) -> Result<Outcome, String> {
                         crate::verification::still_picture_count(audit_log),
                     )?;
                 }
+                let (disc_start, disc_end) = disc_ranges[disc_index];
                 let mut callbacks = AuthorCallbacks {
                     parent: caller,
                     disc: disc.number as u64,
                     total: plan.discs.len() as u64,
+                    progress_start: disc_start,
+                    progress_end: disc_end,
                     oversized: 0,
                     coordinate_warnings: 0,
                     phase: "",
@@ -373,7 +380,7 @@ fn run(job: &Job, caller: &mut dyn Callbacks) -> Result<Outcome, String> {
                 }
                 callbacks.finish();
                 staged.push((staged_iso, job.iso_name(disc.number)));
-                caller.progress(65 + ((disc_index + 1) * 30 / plan.discs.len()) as u64, 100);
+                caller.progress(disc_end, 100_000);
                 continue;
             }
             if let Some(store) = resume.as_mut() {
@@ -452,10 +459,15 @@ fn run(job: &Job, caller: &mut dyn Callbacks) -> Result<Outcome, String> {
             caller.emit(1, &author_command);
             let arguments_for_menu = arguments.clone();
             let result = {
+                let (disc_start, disc_end) = disc_ranges[disc_index];
+                let author_start = disc_menu_end(disc_start, disc_end, job.menu_enabled);
+                let author_end = disc_author_end(disc_start, disc_end);
                 let mut author_callbacks = AuthorCallbacks {
                     parent: caller,
                     disc: disc.number as u64,
                     total: plan.discs.len() as u64,
+                    progress_start: author_start,
+                    progress_end: author_end,
                     oversized: 0,
                     coordinate_warnings: 0,
                     phase: "",
@@ -590,7 +602,7 @@ fn run(job: &Job, caller: &mut dyn Callbacks) -> Result<Outcome, String> {
                 diagnostics.push(warning("RESUME_WRITE_FAILED", message));
             }
             staged.push((staged_iso, job.iso_name(disc.number)));
-            caller.progress(65 + ((disc_index + 1) * 30 / plan.discs.len()) as u64, 100);
+            caller.progress(disc_ranges[disc_index].1, 100_000);
             caller.emit(1, &format!("[build] staged disc {}", disc.number));
             if !job.keep_temporary {
                 cleanup_directory(&temporary, &mut diagnostics, "TEMP_CLEANUP_FAILED");
@@ -1060,6 +1072,57 @@ fn update_still_expectation(index: &Path, disc: usize, count: usize) -> Result<(
     crate::preparation::state::write_json(index, &value).map_err(|e| e.message)
 }
 
+fn disc_progress_ranges(discs: &[disc::Disc], start: u64, end: u64) -> Vec<(u64, u64)> {
+    if discs.is_empty() {
+        return Vec::new();
+    }
+    let weights: Vec<u64> = discs
+        .iter()
+        .map(|disc| {
+            u64::try_from(disc.estimated_aob_bytes.max(disc.mlp_bytes))
+                .ok()
+                .filter(|&bytes| bytes > 0)
+                .unwrap_or(1)
+        })
+        .collect();
+    let total_weight = weights
+        .iter()
+        .copied()
+        .fold(0_u128, |acc, weight| acc + u128::from(weight))
+        .max(1);
+    let span = end.saturating_sub(start);
+    let mut cumulative = 0_u128;
+    let mut cursor = start;
+    let mut ranges = Vec::with_capacity(discs.len());
+    for (index, weight) in weights.into_iter().enumerate() {
+        cumulative += u128::from(weight);
+        let next = if index + 1 == discs.len() {
+            end
+        } else {
+            let scaled = u128::from(span) * cumulative / total_weight;
+            start
+                .saturating_add(u64::try_from(scaled).unwrap_or(span))
+                .clamp(cursor, end)
+        };
+        ranges.push((cursor, next));
+        cursor = next;
+    }
+    ranges
+}
+
+fn disc_menu_end(disc_start: u64, disc_end: u64, menu_enabled: bool) -> u64 {
+    if !menu_enabled {
+        return disc_start;
+    }
+    let span = disc_end.saturating_sub(disc_start);
+    disc_start.saturating_add(span * 12 / 100).min(disc_end)
+}
+
+fn disc_author_end(disc_start: u64, disc_end: u64) -> u64 {
+    let span = disc_end.saturating_sub(disc_start);
+    disc_start.saturating_add(span * 98 / 100).min(disc_end)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1129,7 +1192,7 @@ mod tests {
             }
         }
         let (send, receive) = mpsc::sync_channel(64);
-        let channel = MenuChannel::new(receive, 2, 4);
+        let channel = MenuChannel::new(receive, 70_000, 72_400);
         let stop = AtomicBool::new(false);
         {
             let mut worker = MenuWorkerCallbacks {
@@ -1139,10 +1202,10 @@ mod tests {
             worker.emit(1, "[menu-cover] background 1/4 Album");
             worker.progress(1, 4);
         }
+        channel.drain_prefetch();
         let mut events = Events::default();
-        channel.drain(&mut events);
-        assert_eq!(events.logs, ["[menu-cover] background 1/4 Album"]);
-        assert_eq!(events.progress, [(74375, 100_000)]);
+        assert!(events.logs.is_empty());
+        assert!(events.progress.is_empty());
         assert!(channel.assets.borrow().is_none());
         send.send(MenuEvent::Finished(MenuAssets {
             result: Ok(vec!["ready".into()]),
@@ -1151,6 +1214,28 @@ mod tests {
         .unwrap();
         let assets = receive_menu(&channel, &mut events, &stop).unwrap();
         assert_eq!(assets.result.unwrap(), ["ready"]);
+        assert_eq!(events.logs, ["[menu-cover] background 1/4 Album"]);
+        assert_eq!(events.progress, [(72_400, 100_000)]);
+    }
+
+    #[test]
+    fn disc_progress_ranges_weight_discs_and_separate_menu_and_author() {
+        let make_disc = |number: usize, aob_bytes: i64| disc::Disc {
+            number,
+            albums: Vec::new(),
+            groups: Vec::new(),
+            tracks: Vec::new(),
+            mlp_bytes: aob_bytes,
+            estimated_aob_bytes: aob_bytes,
+        };
+        let discs = [make_disc(1, 6_000), make_disc(2, 4_000)];
+        let ranges = disc_progress_ranges(&discs, 50_000, 97_000);
+        assert_eq!(ranges, [(50_000, 78_200), (78_200, 97_000)]);
+        let (s1, e1) = ranges[0];
+        let menu_end = disc_menu_end(s1, e1, true);
+        let author_end = disc_author_end(s1, e1);
+        assert!(s1 < menu_end && menu_end < author_end && author_end < e1);
+        assert_eq!(disc_menu_end(s1, e1, false), s1);
     }
 
     #[cfg(windows)]

@@ -105,10 +105,7 @@ impl LogStore {
                 self.file = None;
             }
             self.problem_count += usize::from(problem);
-            if (force_summary
-                || dvda_core::log_view::activity_only(raw)
-                || dvda_core::log_view::is_activity_relevant(raw)
-                || problem)
+            if (force_summary || problem || dvda_core::log_view::should_update_activity(raw))
                 && !dvda_core::log_view::is_hidden_activity(raw)
             {
                 raw.clone_into(&mut self.activity);
@@ -182,6 +179,10 @@ impl LogStore {
     }
 
     pub(crate) fn activity_text(&self, lang: Lang) -> String {
+        let rendered = dvda_core::log_view::render_line(lang.code(), &self.activity);
+        if !rendered.is_empty() {
+            return rendered;
+        }
         localized_detail(lang, &self.activity)
     }
 
@@ -441,6 +442,17 @@ mod tests {
         assert_eq!(
             logs.activity_text(Lang::Zh),
             "正在准备音频：song.flac（42%）"
+        );
+        logs.push("[menu] Authoring 31 menu page(s)");
+        assert_eq!(
+            logs.activity_text(Lang::Zh),
+            dvda_core::log_view::render_line(Lang::Zh.code(), "[menu] Authoring 31 menu page(s)")
+        );
+        let task_line = r#"[TASK] {"Action":"pcm_ok","Current":2,"Total":5,"Name":"Track A","Detail":"/proc/self/fd/357","Warning":false}"#;
+        logs.push(task_line);
+        assert_eq!(
+            logs.activity_text(Lang::Zh),
+            dvda_core::log_view::render_line(Lang::Zh.code(), task_line)
         );
         assert_eq!(logs.problem_count, 0);
         assert_eq!(

@@ -27,10 +27,12 @@ static DONE: AtomicU64 = AtomicU64::new(0);
 static TOTAL: AtomicU64 = AtomicU64::new(PROGRESS_TOTAL);
 static TEXT: Mutex<String> = Mutex::new(String::new());
 
-/// Progress is a single percentage scale on the Flutter side.
-const PROGRESS_TOTAL: u64 = 100;
-/// Build verification is done, but the SAF export has not delivered yet.
-const DELIVERY_PENDING_PROGRESS: u64 = 99;
+/// Progress uses a per-mille (0.1%) scale on the Flutter side for smooth movement.
+const PROGRESS_TOTAL: u64 = 1000;
+/// Build verification is done (92%), awaiting SAF export (92% -> 99%).
+const DELIVERY_PENDING_PROGRESS: u64 = 920;
+/// SAF export succeeded, awaiting final workspace cleanup (99% -> 100%).
+const CLEANUP_PENDING_PROGRESS: u64 = 990;
 
 struct ProfileRun {
     is_build: bool,
@@ -212,11 +214,9 @@ impl Callbacks for Forward {
         if trimmed.is_empty() {
             return;
         }
-        // Only renderable structured events drive the progress line; raw tool
-        // output and internal control payloads must not overwrite the status.
-        if (trimmed.starts_with("[TASK]") || trimmed.starts_with('{'))
-            && !dvda_core::log_view::is_hidden_activity(trimmed)
-        {
+        // Share the exact activity filter with the desktop shell so the live
+        // single-line summary stays synchronized with rendered log stages.
+        if dvda_core::log_view::should_update_activity(trimmed) {
             set_text(trimmed);
         }
         // Structured events also belong to the detailed log; the GUI renders
@@ -251,9 +251,14 @@ impl gui::GuiCallbacks for Forward {
     }
 
     fn set_progress_range(&mut self, start: u64, end: u64) {
-        self.start = start;
-        self.end = end;
-        self.last = start;
+        let scale = PROGRESS_TOTAL / 100;
+        let scaled_start = start.min(100).saturating_mul(scale);
+        let scaled_end = end.min(100).saturating_mul(scale).max(scaled_start);
+        self.start = scaled_start;
+        self.end = scaled_end;
+        self.last = self.last.max(scaled_start);
+        DONE.store(self.last, Ordering::Relaxed);
+        TOTAL.store(PROGRESS_TOTAL, Ordering::Relaxed);
     }
 
     fn as_callbacks(&mut self) -> &mut dyn Callbacks {
@@ -617,7 +622,7 @@ fn execute_admitted_action(
                 if outcome.finished {
                     PROGRESS_TOTAL
                 } else {
-                    DELIVERY_PENDING_PROGRESS
+                    CLEANUP_PENDING_PROGRESS
                 },
                 Ordering::Relaxed,
             );
@@ -1106,6 +1111,22 @@ mod tests {
         assert!(!snapshot.log.contains("PcmProgress"), "{}", snapshot.log);
         assert!(!snapshot.log.contains("Finalized"), "{}", snapshot.log);
         assert_eq!(snapshot.text, progress);
+
+        forward.emit(1, "[menu-cover] background 2/4 Album");
+        assert_eq!(
+            progress_snapshot(0).text,
+            "[menu-cover] background 2/4 Album"
+        );
+        forward.emit(1, "[menu] Authoring 31 menu page(s)");
+        assert_eq!(
+            progress_snapshot(0).text,
+            "[menu] Authoring 31 menu page(s)"
+        );
+        forward.emit(1, "out_time_us=500000");
+        assert_eq!(
+            progress_snapshot(0).text,
+            "[menu] Authoring 31 menu page(s)"
+        );
     }
 
     #[test]

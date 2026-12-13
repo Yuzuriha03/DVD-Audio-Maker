@@ -189,8 +189,8 @@ class _Bridge {
         'Cancelled': false,
         'Message': 'done',
         'Log': buildLog,
-        'ProgressDone': 99,
-        'ProgressTotal': 100,
+        'ProgressDone': 920,
+        'ProgressTotal': 1000,
         'FinalDirectory': _delivery,
       });
     }
@@ -204,8 +204,8 @@ class _Bridge {
         'Ok': finishOk,
         'Message': finishMessage,
         'Log': '',
-        'ProgressDone': finishOk ? 100 : 99,
-        'ProgressTotal': 100,
+        'ProgressDone': finishOk ? 1000 : 990,
+        'ProgressTotal': 1000,
       });
     }
     if (action == 'discard') {
@@ -292,9 +292,13 @@ void main() {
     addTearDown(controller.dispose);
 
     platform.onExport = () {
-      // The SAF export is pending: the bar stays at 99 until Rust finishes.
-      expect(controller.progressPercent, 99);
+      // SAF export starts at 92% and advances toward 99% as files copy out.
+      expect(controller.progressPercent, 92);
       expect(controller.phase, TaskPhase.running);
+      platform.onProgress?.call(
+        const TaskIoProgress(kind: 'export', done: 1, total: 2),
+      );
+      expect(controller.progressPercent, 96);
     };
 
     final outcome = await controller.runAction('build_restart');
@@ -347,7 +351,7 @@ void main() {
     expect(bridge.calls, isNot(contains('finish_delivery')));
     expect(bridge.calls, isNot(contains('discard')));
     expect(controller.deliveryCleanupPending, isFalse);
-    expect(controller.progressPercent, 99);
+    expect(controller.progressPercent, 92);
   });
 
   test('export adapter exception is a failure, never a success', () async {

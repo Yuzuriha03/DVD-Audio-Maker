@@ -289,6 +289,9 @@ class AppController extends ChangeNotifier {
   final TaskProgressReader _bridgeProgress;
 
   static const String _safDescriptorPath = 'saf-descriptors';
+  static const int _progressTotal = 1000;
+  static const int _exportStart = 920;
+  static const int _exportEnd = 990;
   final List<SafDocumentCollection> _documentCollections = [];
 
   TaskPhase _phase = TaskPhase.idle;
@@ -913,10 +916,10 @@ class AppController extends ChangeNotifier {
         final delivery = outcome.deliveryDirectory;
         if (delivery != null) {
           // The shared sequence owns the final 100%; while the SAF adapter
-          // exports, the bar shows the pending 99 and never 100.
+          // exports, progress moves across 92% -> 99% and never reaches 100%.
           _stopPolling();
-          _done = 99;
-          _total = 100;
+          _done = _exportStart;
+          _total = _progressTotal;
           _progressText = strings.exportingOutput;
           _notify();
           if (_cancelRequested) {
@@ -934,6 +937,9 @@ class AppController extends ChangeNotifier {
               // their stale paths so the next task rebuilds them from the grant.
               settings.sourceStagingPath = '';
               settings.externalStagingPath = '';
+              _done = _exportEnd;
+              _total = _progressTotal;
+              _notify();
               // Only a verified export may finish the shared task. A null, failed
               // or throwing finish is a cleanup failure: never success, keep the
               // resumable workspace and allow a retry.
@@ -1270,8 +1276,8 @@ class AppController extends ChangeNotifier {
     _phase = TaskPhase.running;
     _activeAction = 'finish_delivery';
     _cancelRequested = false;
-    _done = 99;
-    _total = 100;
+    _done = _exportEnd;
+    _total = _progressTotal;
     _progressText = strings.cleanupRetrying;
     _message = '';
     _notify();
@@ -1530,10 +1536,13 @@ class AppController extends ChangeNotifier {
             progressText != _progressText ||
             progressLog != _logText ||
             elapsed != _elapsedSeconds;
-        if (progress.done >= _done) {
+        final monotonic = _total <= 0
+            ? progress.done >= _done
+            : progress.done * _total >= _done * progress.total;
+        if (monotonic) {
           _done = progress.done;
+          _total = progress.total;
         }
-        _total = progress.total;
         _progressText = progressText;
         _logText = progressLog;
         _elapsedSeconds = elapsed;
@@ -1612,10 +1621,23 @@ class AppController extends ChangeNotifier {
       return;
     }
     final text = strings.exportProgress(progress.done, progress.total);
-    if (text == _progressText) {
+    var nextDone = _done;
+    var nextTotal = _total;
+    if (progress.kind == 'export' && progress.total > 0) {
+      final span = _exportEnd - _exportStart;
+      final clamped = progress.done.clamp(0, progress.total);
+      final mapped = _exportStart + (clamped * span) ~/ progress.total;
+      nextTotal = _progressTotal;
+      if (mapped > nextDone) {
+        nextDone = mapped;
+      }
+    }
+    if (text == _progressText && nextDone == _done && nextTotal == _total) {
       return;
     }
     _progressText = text;
+    _done = nextDone;
+    _total = nextTotal;
     _notify();
   }
 

@@ -125,8 +125,8 @@ fn author_groups(
                         break;
                     };
                     worker_callbacks.emit(1, &format!("[INF] Creating ATS_{:02} audio", index + 1));
-                    let start = scaled_progress(starts[index], total_bytes, 600);
-                    let end = scaled_progress(starts[index] + group_bytes[index], total_bytes, 600);
+                    let start = scaled_progress(starts[index], total_bytes, 450);
+                    let end = scaled_progress(starts[index] + group_bytes[index], total_bytes, 450);
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         let mut progress = StageProgress::new(&mut worker_callbacks, start, end);
                         let number = u8::try_from(index + 1).expect("at most nine groups");
@@ -601,7 +601,7 @@ pub fn author(
         })
         .collect();
     let menu_output = {
-        let mut progress = StageProgress::new(callbacks, 600, 750);
+        let mut progress = StageProgress::new(callbacks, 450, 750);
         let result = menu::author(
             &audio_ts,
             &request.temporary,
@@ -798,8 +798,8 @@ pub fn author(
             }
         };
         callbacks.emit(1, "[INF] Writing ISO image (Rust writer)");
-        callbacks.progress(800, 1000);
-        let mut progress = StageProgress::new(callbacks, 800, 990);
+        callbacks.progress(750, 1000);
+        let mut progress = StageProgress::new(callbacks, 750, 990);
         io(iso::write_with_callbacks(
             &stage.0,
             &path.0,
