@@ -82,6 +82,8 @@ class _ExpressiveAppLogoState extends State<ExpressiveAppLogo> {
     if (widget.semanticLabel != null && widget.semanticLabel!.isNotEmpty) {
       logo = Semantics(
         image: true,
+        button: widget.interactive,
+        onTap: widget.interactive ? _handleTap : null,
         label: widget.semanticLabel,
         excludeSemantics: true,
         child: logo,

@@ -105,6 +105,72 @@ void main() {
   group(
     '250ms incremental polling avoids duplicate work and log corruption',
     () {
+      testWidgets(
+        'appended logs format only new lines until a reset or locale change',
+        (tester) async {
+          SharedPreferences.setMockInitialValues(<String, Object>{});
+          final settings = AppSettings()
+            ..language = 'en'
+            ..appFilesDir = '/data/user/0/com.dvda.maker/files'
+            ..appWorkDir = '/data/user/0/com.dvda.maker/files/build'
+            ..sourceStagingPath =
+                '/data/user/0/com.dvda.maker/files/saf-mirror/src'
+            ..finalTreeUri = 'content://output/tree';
+          final running = Completer<String>();
+          final formatted = <String>[];
+          var revision = 0;
+          var snapshot = 'start\n!first';
+          final controller = AppController(
+            settings: settings,
+            store: await SettingsStore.open(),
+            platform: _TrackingPlatform(),
+            bridgeValidateProfile: (_, _) => const [],
+            bridgeRunProfile: (_, _) => running.future,
+            bridgeProgress: ({required int lastRevision}) => BridgeProgress(
+              done: 1,
+              total: 100,
+              text: '',
+              log: snapshot,
+              logRevision: ++revision,
+            ),
+            logFormatter: (language, raw) {
+              formatted.add(raw);
+              final lines = raw.split('\n').where((line) => line != 'hidden');
+              final problems = lines.where((line) => line.startsWith('!'));
+              return FormattedLogView(
+                text: lines.join('\n'),
+                problemText: problems.join('\n'),
+                problems: problems.length,
+              );
+            },
+          );
+          addTearDown(controller.dispose);
+          final task = controller.runAction('build');
+          await tester.pump();
+          const tick = Duration(milliseconds: 250);
+          await tester.pump(tick);
+          expect(controller.logText, snapshot);
+          snapshot += '\nhidden';
+          await tester.pump(tick);
+          expect(controller.logText, 'start\n!first');
+          snapshot += '\n!second\nend';
+          await tester.pump(tick);
+          expect(controller.problemLogText, '!first\n!second');
+          expect(controller.logText, 'start\n!first\n!second\nend');
+          expect(controller.problemCount, 2);
+          expect(formatted, ['start\n!first', 'hidden', '!second\nend']);
+          settings.language = 'zh-CN';
+          expect(controller.problemCount, 2);
+          expect(formatted.last, snapshot);
+          snapshot = 'reset';
+          await tester.pump(tick);
+          expect(controller.logText, 'reset');
+          expect(controller.problemCount, 0);
+          running.complete(jsonEncode({'Ok': true, 'Log': snapshot}));
+          await task;
+        },
+      );
+
       test('passes lastRevision, replaces snapshot cleanly, caches line formatting, and deduplicates notifications', () async {
         SharedPreferences.setMockInitialValues(<String, Object>{});
         final platform = _TrackingPlatform();

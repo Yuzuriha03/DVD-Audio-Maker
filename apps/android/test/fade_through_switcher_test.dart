@@ -1,6 +1,8 @@
 import 'dart:math' as math;
 
 import 'package:dvda_maker/src/ui/widgets/motion.dart';
+import 'package:flutter/foundation.dart'
+    show FlutterMemoryAllocations, ObjectCreated, ObjectDisposed, ObjectEvent;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -172,6 +174,90 @@ void main() {
     expect(mounts['page 1'], 1);
   });
 
+  testWidgets('a late hand-off advances the incoming page and its groups', (
+    tester,
+  ) async {
+    Widget staggered(int index) => Directionality(
+      textDirection: TextDirection.ltr,
+      child: FadeThroughSwitcher(
+        child: StaggeredEntrance(
+          key: ValueKey(index),
+          children: [Text('group $index')],
+        ),
+      ),
+    );
+
+    await tester.pumpWidget(staggered(0));
+    await tester.pumpAndSettle();
+    for (final gap in [50, 190, 400]) {
+      await tester.pumpWidget(staggered(gap));
+      await tester.pump(Duration(milliseconds: gap));
+      final layers = tester.widgetList<Opacity>(
+        find.ancestor(
+          of: find.text('group $gap'),
+          matching: find.byType(Opacity),
+        ),
+      );
+      expect(layers, hasLength(2));
+      for (final layer in layers) {
+        expect(layer.opacity, greaterThan(0.1), reason: 'gap $gap ms');
+      }
+      await tester.pumpAndSettle();
+    }
+  });
+
+  testWidgets('a bounce restarts without remounting its child', (tester) async {
+    var mounts = 0;
+    Widget bounce(int trigger) => Directionality(
+      textDirection: TextDirection.ltr,
+      child: SpringBounce(
+        trigger: trigger,
+        child: _MountProbe(label: 'shape', onMount: () => mounts++),
+      ),
+    );
+    await tester.pumpWidget(bounce(0));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(bounce(1));
+    expect(mounts, 1);
+    expect(
+      tester.widget<Transform>(find.byType(Transform)).transform.entry(0, 0),
+      lessThan(1),
+    );
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('rebuilt groups do not accumulate entrance listeners', (
+    tester,
+  ) async {
+    Widget groups(int progress) => Directionality(
+      textDirection: TextDirection.ltr,
+      child: StaggeredEntrance(children: [Text('$progress%'), const Text('Log')]),
+    );
+    await tester.pumpWidget(groups(0));
+    await tester.pumpAndSettle();
+    final clock = tester
+        .widget<AnimatedBuilder>(find.byType(AnimatedBuilder).first)
+        .animation;
+    var balance = 0;
+    void count(ObjectEvent event) {
+      final animation = event.object;
+      if (animation is CurvedAnimation && identical(animation.parent, clock)) {
+        if (event is ObjectCreated) balance++;
+        if (event is ObjectDisposed) balance--;
+      }
+    }
+
+    FlutterMemoryAllocations.instance.addListener(count);
+    try {
+      for (var i = 1; i <= 10; i++) {
+        await tester.pumpWidget(groups(i));
+      }
+      expect(balance, 0);
+    } finally {
+      FlutterMemoryAllocations.instance.removeListener(count);
+    }
+  });
+
   testWidgets('reduced motion swaps pages at once', (tester) async {
     await tester.pumpWidget(host(disableAnimations: true));
     expect(_pageOpacity(tester, 'page 0'), 1.0);
@@ -215,6 +301,22 @@ void main() {
         ),
       ),
     );
+
+    testWidgets('interrupting an entrance continues from its visible opacity', (
+      tester,
+    ) async {
+      await tester.pumpWidget(swapHost());
+      switchPage(() => index = 1);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      final partial = _pageOpacity(tester, 'item 1')!;
+      expect(partial, inExclusiveRange(0.0, 0.5));
+      switchPage(() => index = 2);
+      await tester.pump();
+      expect(_pageOpacity(tester, 'item 1'), closeTo(partial, 1e-6));
+      await tester.pumpAndSettle();
+      expect(_pageOpacity(tester, 'item 2'), 1.0);
+    });
 
     testWidgets('outgoing exits completely before incoming enters', (
       tester,

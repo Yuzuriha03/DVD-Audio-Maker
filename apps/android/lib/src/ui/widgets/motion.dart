@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/rendering.dart' show OverflowBoxFit;
 import 'package:flutter/scheduler.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -15,7 +16,7 @@ Duration springDuration(BuildContext context, SpringCurve spring) =>
 
 /// Plays a spatial-spring scale "pop" whenever [trigger] changes, such as a
 /// selection or a state change. Skipped when motion is reduced.
-class SpringBounce extends StatelessWidget {
+class SpringBounce extends StatefulWidget {
   const SpringBounce({
     super.key,
     required this.trigger,
@@ -28,18 +29,60 @@ class SpringBounce extends StatelessWidget {
   final double from;
 
   @override
-  Widget build(BuildContext context) {
-    if (reduceMotion(context) || from == 1.0) {
-      return child;
+  State<SpringBounce> createState() => _SpringBounceState();
+}
+
+class _SpringBounceState extends State<SpringBounce>
+    with SingleTickerProviderStateMixin {
+  late final _controller = AnimationController(
+    vsync: this,
+    duration: SpringCurve.fastSpatial.duration * 1.6,
+  );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (reduceMotion(context)) {
+      _controller.value = 1;
+    } else if (_controller.isDismissed) {
+      _bounce();
     }
-    return TweenAnimationBuilder<double>(
-      key: ValueKey<Object?>(trigger),
-      tween: Tween<double>(begin: from, end: 1),
-      duration: SpringCurve.fastSpatial.duration * 1.6,
-      curve: SpringCurve.fastSpatial,
-      builder: (context, scale, child) =>
-          Transform.scale(scale: scale, child: child),
-      child: child,
+  }
+
+  @override
+  void didUpdateWidget(SpringBounce oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.trigger != oldWidget.trigger || widget.from != oldWidget.from) {
+      _bounce();
+    }
+  }
+
+  void _bounce() {
+    if (widget.from == 1 || reduceMotion(context)) {
+      _controller.value = 1;
+    } else {
+      _controller.forward(from: 0);
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, child) {
+        final t = SpringCurve.fastSpatial.transform(_controller.value);
+        return Transform.scale(
+          scale: widget.from + (1 - widget.from) * t,
+          child: child,
+        );
+      },
+      child: widget.child,
     );
   }
 }
@@ -87,12 +130,14 @@ class StaggeredEntrance extends StatefulWidget {
     this.step = const Duration(milliseconds: 45),
     this.distance = 36,
     this.maxStaggered = 7,
+    this.layoutBuilder,
   });
 
   final List<Widget> children;
   final Duration step;
   final double distance;
   final int maxStaggered;
+  final Widget Function(List<Widget> children)? layoutBuilder;
 
   @override
   State<StaggeredEntrance> createState() => _StaggeredEntranceState();
@@ -115,13 +160,11 @@ class _StaggeredEntranceState extends State<StaggeredEntrance>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (_controller.isAnimating || _controller.isCompleted) {
-      return;
-    }
     if (reduceMotion(context)) {
       _controller.value = 1;
-    } else {
-      _controller.forward();
+    } else if (_controller.isDismissed) {
+      final entrance = context.getInheritedWidgetOfExactType<_PageEntrance>();
+      _controller.forward(from: entrance?.progress(_controller.duration!));
     }
   }
 
@@ -153,37 +196,32 @@ class _StaggeredEntranceState extends State<StaggeredEntrance>
         .max(start + 0.001, math.min(1.0, start + 0.45 * (end - start)))
         .clamp(0.0, 1.0)
         .toDouble();
-    final move = CurvedAnimation(
-      parent: _controller,
-      curve: Interval(start, end, curve: SpringCurve.slowSpatial),
-    );
-    final fade = CurvedAnimation(
-      parent: _controller,
-      curve: Interval(start, fadeEnd, curve: SpringCurve.defaultEffects),
-    );
+    final move = Interval(start, end, curve: SpringCurve.slowSpatial);
+    final fade = Interval(start, fadeEnd, curve: SpringCurve.defaultEffects);
     return AnimatedBuilder(
       animation: _controller,
-      builder: (context, child) => Opacity(
-        opacity: fade.value.clamp(0.0, 1.0),
-        child: Transform.translate(
-          offset: Offset(0, widget.distance * (1 - move.value)),
-          child: child,
-        ),
-      ),
+      builder: (context, child) {
+        final t = _controller.value;
+        return Opacity(
+          opacity: fade.transform(t).clamp(0.0, 1.0),
+          child: Transform.translate(
+            offset: Offset(0, widget.distance * (1 - move.transform(t))),
+            child: child,
+          ),
+        );
+      },
       child: child,
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    final children = widget.children;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        for (var index = 0; index < children.length; index++)
-          _item(index, children[index]),
-      ],
-    );
+    final items = <Widget>[
+      for (var i = 0; i < widget.children.length; i++)
+        _item(i, widget.children[i]),
+    ];
+    return widget.layoutBuilder?.call(items) ??
+        Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: items);
   }
 }
 
@@ -203,9 +241,8 @@ class _StaggeredEntranceState extends State<StaggeredEntrance>
 /// already spans the whole timeline with an [Interval] compresses the exit
 /// into the last few frames, which reads as the previous page popping out.
 ///
-/// The incoming page is mounted only when it starts to appear, so its own
-/// entrance ([StaggeredEntrance]) is played in full. With reduced motion both
-/// halves are skipped and pages swap instantly.
+/// The page and its staggered groups share the switch timestamp. A frame
+/// that misses the overlap can still paint the new content immediately.
 class FadeThroughSwitcher extends StatefulWidget {
   const FadeThroughSwitcher({
     super.key,
@@ -248,6 +285,7 @@ class _FadeThroughSwitcherState extends State<FadeThroughSwitcher>
   /// Pages that left the tree and wait for their controllers to be disposed.
   final List<_PageEntry> _spent = <_PageEntry>[];
   Widget? _pending;
+  Duration? _switchTime;
   int _entryNumber = 0;
   bool _reducedMotion = false;
   bool _updateScheduled = false;
@@ -263,14 +301,25 @@ class _FadeThroughSwitcherState extends State<FadeThroughSwitcher>
   void didChangeDependencies() {
     super.didChangeDependencies();
     _reducedMotion = reduceMotion(context);
+    if (_reducedMotion) {
+      for (final entry in _outgoing) {
+        entry.exit.value = 1;
+      }
+      _settle();
+      _current?.enter.value = 1;
+    }
   }
 
   @override
   void didUpdateWidget(covariant FadeThroughSwitcher oldWidget) {
     super.didUpdateWidget(oldWidget);
     final current = _current;
-    if (current != null && Widget.canUpdate(widget.child, current.child)) {
-      current.child = widget.child;
+    if (current != null &&
+        Widget.canUpdate(widget.child, current.entrance.child)) {
+      current.entrance = _PageEntrance(
+        start: current.entrance.start,
+        child: widget.child,
+      );
       return;
     }
     final pending = _pending;
@@ -286,6 +335,7 @@ class _FadeThroughSwitcherState extends State<FadeThroughSwitcher>
       _outgoing.add(current);
       _startExit(current);
     }
+    _switchTime ??= SchedulerBinding.instance.currentFrameTimeStamp;
     _pending = widget.child;
     // A zero-length exit (reduced motion) completes synchronously, so settle
     // right away instead of leaving a blank frame behind.
@@ -310,9 +360,8 @@ class _FadeThroughSwitcherState extends State<FadeThroughSwitcher>
   Duration _exitDuration(SpringCurve spring) =>
       _reducedMotion ? Duration.zero : spring.duration;
 
-  Duration _enterDuration(SpringCurve spring) => _reducedMotion
-      ? Duration.zero
-      : spring.duration * widget.enterStretch;
+  Duration _enterDuration(SpringCurve spring) =>
+      _reducedMotion ? Duration.zero : spring.duration * widget.enterStretch;
 
   _PageEntry _newEntry(Widget child, {required bool animate}) {
     final exitSpring = _exitSpring;
@@ -325,17 +374,18 @@ class _FadeThroughSwitcherState extends State<FadeThroughSwitcher>
       vsync: this,
       duration: _exitDuration(exitSpring),
     );
+    final entrance = _PageEntrance(start: _switchTime, child: child);
     final entry = _PageEntry(
       key: ValueKey<int>(_entryNumber++),
-      child: child,
+      entrance: entrance,
       enter: enter,
       exit: exit,
-      enterCurve: _StretchedCurve(enterSpring, widget.enterStretch),
+      enterCurve: enterSpring,
       exitSpring: exitSpring,
     );
     exit.addListener(_onExitProgress);
     if (animate) {
-      enter.forward();
+      enter.forward(from: entrance.progress(enter.duration!));
     } else {
       enter.value = 1;
     }
@@ -348,7 +398,7 @@ class _FadeThroughSwitcherState extends State<FadeThroughSwitcher>
   }
 
   double _opacityOf(_PageEntry entry) {
-    final exiting = entry.exitCurve.transform(entry.exit.value);
+    final exiting = entry.exitSpring.transform(entry.exit.value);
     return (entry.enterCurve.transform(entry.enter.value) * (1 - exiting))
         .clamp(0.0, 1.0);
   }
@@ -415,6 +465,7 @@ class _FadeThroughSwitcherState extends State<FadeThroughSwitcher>
     if (pending != null && _outgoing.every(_isGone)) {
       _pending = null;
       _current = _newEntry(pending, animate: true);
+      _switchTime = null;
     }
   }
 
@@ -435,14 +486,17 @@ class _FadeThroughSwitcherState extends State<FadeThroughSwitcher>
       animation: entry.animation,
       builder: (context, child) =>
           Opacity(opacity: _opacityOf(entry), child: child),
-      child: entry.child,
+      child: entry.entrance,
     );
     // The wrapper keeps the same shape for a page's whole life: swapping in a
     // different widget when it starts to leave would rebuild the page's
     // subtree and replay its entrance, so the outgoing content would jump.
     return KeyedSubtree(
       key: entry.key,
-      child: IgnorePointer(ignoring: ignoring, child: page),
+      child: ExcludeSemantics(
+        excluding: ignoring,
+        child: IgnorePointer(ignoring: ignoring, child: page),
+      ),
     );
   }
 }
@@ -517,70 +571,111 @@ class _FadeThroughSwapState extends State<FadeThroughSwap>
     with SingleTickerProviderStateMixin {
   static const Duration _exitDuration = Duration(milliseconds: 90);
   static const Duration _enterDuration = Duration(milliseconds: 220);
-  static const Duration _totalDuration = Duration(milliseconds: 310);
-
   static final double _split =
-      _exitDuration.inMicroseconds / _totalDuration.inMicroseconds;
+      _exitDuration.inMicroseconds /
+      (_exitDuration + _enterDuration).inMicroseconds;
 
-  late final AnimationController _controller = AnimationController(
+  late final _controller = AnimationController(
     vsync: this,
     duration: _exitDuration + _enterDuration,
-    value: 1.0,
-  );
-  late Widget _outgoingChild;
-  late Widget _incomingChild;
-  bool _swapping = false;
+    value: 1,
+  )..addStatusListener(_handleStatus);
 
-  @override
-  void initState() {
-    super.initState();
-    _outgoingChild = widget.child;
-    _incomingChild = widget.child;
-    _controller.addStatusListener(_handleStatus);
-  }
+  Widget? _outgoing;
+  int _generation = 0;
+  var _exitFrom = (opacity: 1.0, offset: Offset.zero, scale: 1.0);
 
   void _handleStatus(AnimationStatus status) {
-    if (status == AnimationStatus.completed && mounted) {
-      setState(() {
-        _swapping = false;
-        _outgoingChild = _incomingChild;
-      });
+    if (status == AnimationStatus.completed) {
+      _outgoing = null;
     }
   }
 
   @override
-  void didUpdateWidget(covariant FadeThroughSwap oldWidget) {
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (reduceMotion(context) && !_controller.isCompleted) {
+      _controller.value = 1;
+    }
+  }
+
+  @override
+  void didUpdateWidget(FadeThroughSwap oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (Widget.canUpdate(oldWidget.child, widget.child)) {
-      _incomingChild = widget.child;
-      if (!_swapping) {
-        _outgoingChild = widget.child;
-      }
-      return;
-    }
+    if (Widget.canUpdate(oldWidget.child, widget.child)) return;
     if (reduceMotion(context)) {
-      _controller.stop();
-      _controller.value = 1.0;
-      _swapping = false;
-      _outgoingChild = widget.child;
-      _incomingChild = widget.child;
+      _controller.value = 1;
       return;
     }
-    if (_swapping && _controller.value < _split) {
-      _incomingChild = widget.child;
-      return;
-    }
-    _outgoingChild = _incomingChild;
-    _incomingChild = widget.child;
-    _swapping = true;
+    // During exit the target is still invisible. Just replace that target.
+    if (_controller.value < _split) return;
+    _exitFrom = _enterPose(oldWidget);
+    _outgoing = oldWidget.child;
+    _generation++;
     _controller.forward(from: 0);
   }
 
   @override
   void dispose() {
-    _controller.removeStatusListener(_handleStatus);
     _controller.dispose();
     super.dispose();
+  }
+
+  ({double opacity, Offset offset, double scale}) _enterPose(
+    FadeThroughSwap swap,
+  ) {
+    final t = ((_controller.value - _split) / (1 - _split)).clamp(0.0, 1.0);
+    final spatial = SpringCurve.fastSpatial.transform(t);
+    return (
+      opacity: SpringCurve.defaultEffects.transform(t).clamp(0.0, 1.0),
+      offset: swap.enterOffset * (1 - spatial),
+      scale: swap.enterScale + (1 - swap.enterScale) * spatial,
+    );
+  }
+
+  Widget _layer(Widget child, {required bool exiting}) {
+    final pose = exiting ? _exitFrom : _enterPose(widget);
+    final exit = exiting
+        ? SpringCurve.fastEffects
+              .transform(_controller.value / _split)
+              .clamp(0.0, 1.0)
+        : 0.0;
+    final opacity = pose.opacity * (1 - exit);
+    final scale = pose.scale + (widget.exitScale - pose.scale) * exit;
+    // Keep the exact same keyed path while measuring, entering, resting and
+    // leaving. Only the incoming layer determines the AnimatedSize target.
+    final overlay = exiting && widget.animateSize;
+    final edge = overlay ? 0.0 : null;
+    return Positioned(
+      key: ValueKey(exiting ? _generation - 1 : _generation),
+      left: edge,
+      top: edge,
+      right: edge,
+      bottom: edge,
+      child: OverflowBox(
+        fit: OverflowBoxFit.deferToChild,
+        alignment: widget.alignment,
+        minWidth: edge,
+        minHeight: edge,
+        maxHeight: overlay ? double.infinity : null,
+        child: ExcludeSemantics(
+          excluding: exiting,
+          child: IgnorePointer(
+            ignoring: exiting || opacity == 0,
+            child: Opacity(
+              opacity: opacity,
+              child: Transform.translate(
+                offset: pose.offset,
+                child: Transform.scale(
+                  scale: math.max(0.0, scale),
+                  child: child,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   @override
@@ -588,77 +683,23 @@ class _FadeThroughSwapState extends State<FadeThroughSwap>
     final content = AnimatedBuilder(
       animation: _controller,
       builder: (context, _) {
-        if (!_swapping || _controller.value >= 1.0) {
-          return _incomingChild;
-        }
-        final t = _controller.value;
-        if (t < _split) {
-          final u = (t / _split).clamp(0.0, 1.0);
-          final exit = SpringCurve.fastEffects.transform(u).clamp(0.0, 1.0);
-          final opacity = (1.0 - exit).clamp(0.0, 1.0);
-          Widget outgoing = IgnorePointer(
-            child: Opacity(opacity: opacity, child: _outgoingChild),
-          );
-          if (widget.exitScale != 1.0) {
-            final scale = math.max(
-              0.0,
-              1.0 + (widget.exitScale - 1.0) * exit,
-            );
-            outgoing = Transform.scale(scale: scale, child: outgoing);
-          }
-          if (!widget.animateSize) {
-            return outgoing;
-          }
-          // Keep the incoming child invisible during exit so AnimatedSize
-          // starts tracking the target height immediately without text ghosting,
-          // while keeping the exiting child aligned to widget.alignment.
-          return Stack(
-            clipBehavior: widget.clipBehavior,
-            alignment: widget.alignment,
-            children: <Widget>[
-              IgnorePointer(
-                child: Opacity(opacity: 0.0, child: _incomingChild),
-              ),
-              Positioned.fill(
-                child: OverflowBox(
-                  minWidth: 0,
-                  minHeight: 0,
-                  maxHeight: double.infinity,
-                  alignment: widget.alignment,
-                  child: outgoing,
-                ),
-              ),
-            ],
-          );
-        }
-        final u = ((t - _split) / (1.0 - _split)).clamp(0.0, 1.0);
-        final fade = SpringCurve.defaultEffects.transform(u).clamp(0.0, 1.0);
-        final spatial = SpringCurve.fastSpatial.transform(u);
-        Widget child = Opacity(opacity: fade, child: _incomingChild);
-        if (widget.enterOffset != Offset.zero) {
-          child = Transform.translate(
-            offset: Offset(
-              widget.enterOffset.dx * (1.0 - spatial),
-              widget.enterOffset.dy * (1.0 - spatial),
-            ),
-            child: child,
-          );
-        }
-        if (widget.enterScale != 1.0) {
-          final scale = math.max(
-            0.0,
-            widget.enterScale + (1.0 - widget.enterScale) * spatial,
-          );
-          child = Transform.scale(scale: scale, child: child);
-        }
-        return child;
+        final outgoing = _outgoing;
+        final exiting = outgoing != null && _controller.value < _split;
+        return Stack(
+          fit: StackFit.passthrough,
+          alignment: widget.alignment,
+          clipBehavior: widget.clipBehavior,
+          children: [
+            if (!exiting || widget.animateSize)
+              _layer(widget.child, exiting: false),
+            if (exiting) _layer(outgoing, exiting: true),
+          ],
+        );
       },
     );
-    if (!widget.animateSize) {
-      return content;
-    }
+    if (!widget.animateSize || reduceMotion(context)) return content;
     return AnimatedSize(
-      duration: springDuration(context, SpringCurve.defaultSpatial),
+      duration: SpringCurve.defaultSpatial.duration,
       curve: SpringCurve.defaultSpatial,
       alignment: widget.alignment,
       clipBehavior: widget.clipBehavior,
@@ -670,22 +711,20 @@ class _FadeThroughSwapState extends State<FadeThroughSwap>
 class _PageEntry {
   _PageEntry({
     required this.key,
-    required this.child,
+    required this.entrance,
     required this.enter,
     required this.exit,
     required this.enterCurve,
     required this.exitSpring,
-  }) : animation = Listenable.merge(<Listenable>[enter, exit]),
-       exitCurve = exitSpring;
+  }) : animation = Listenable.merge(<Listenable>[enter, exit]);
 
   final ValueKey<int> key;
-  Widget child;
+  _PageEntrance entrance;
   final AnimationController enter;
   final AnimationController exit;
   final Curve enterCurve;
   final SpringCurve exitSpring;
   final Listenable animation;
-  final Curve exitCurve;
   bool _disposed = false;
 
   void dispose() {
@@ -698,17 +737,24 @@ class _PageEntry {
   }
 }
 
-/// Plays [curve] over [stretch] times its natural length, so a spring that
-/// settles early in the timeline keeps its own shape.
-class _StretchedCurve extends Curve {
-  const _StretchedCurve(this.curve, this.stretch);
+/// Carry the time spent waiting for the outgoing page through the first
+/// layout. The page and its sections must not both start fully transparent
+/// if the previous frame already exhausted the exit animation.
+class _PageEntrance extends InheritedWidget {
+  const _PageEntrance({required this.start, required super.child});
 
-  final Curve curve;
-  final double stretch;
+  final Duration? start;
+
+  double progress(Duration duration) {
+    final began = start;
+    if (began == null) return 0;
+    if (duration == Duration.zero) return 1;
+    final elapsed = SchedulerBinding.instance.currentFrameTimeStamp - began;
+    return (elapsed.inMicroseconds / duration.inMicroseconds).clamp(0.0, 1.0);
+  }
 
   @override
-  double transformInternal(double t) =>
-      curve.transform((t * stretch).clamp(0.0, 1.0));
+  bool updateShouldNotify(_PageEntrance oldWidget) => false;
 }
 
 /// Smoothly reveals or collapses [child] vertically and fades it in/out using
@@ -812,8 +858,9 @@ class _AnimatedRevealState extends State<AnimatedReveal>
         }
         final sizeFactor = _sizeAnimation.value.clamp(0.0, 1.0);
         final fadeFactor = _fadeAnimation.value.clamp(0.0, 1.0);
-        final activeChild =
-            widget.visible ? widget.child : (_cachedChild ?? widget.child);
+        final activeChild = widget.visible
+            ? widget.child
+            : (_cachedChild ?? widget.child);
         return ClipRect(
           child: Align(
             alignment: widget.alignment,
@@ -896,8 +943,10 @@ class _HighlightPulseState extends State<HighlightPulse>
     if (totalMicros <= 0) {
       return 0;
     }
-    final delayRatio =
-        (widget.delay.inMicroseconds / totalMicros).clamp(0.0, 0.9);
+    final delayRatio = (widget.delay.inMicroseconds / totalMicros).clamp(
+      0.0,
+      0.9,
+    );
     final activeSpan = 1.0 - delayRatio;
     final t = _controller.value;
     if (t <= delayRatio || activeSpan <= 0) {
@@ -910,8 +959,10 @@ class _HighlightPulseState extends State<HighlightPulse>
     if (u < 0.42) {
       return 1.0;
     }
-    return (1.0 - Curves.easeOutCubic.transform((u - 0.42) / 0.58))
-        .clamp(0.0, 1.0);
+    return (1.0 - Curves.easeOutCubic.transform((u - 0.42) / 0.58)).clamp(
+      0.0,
+      1.0,
+    );
   }
 
   @override

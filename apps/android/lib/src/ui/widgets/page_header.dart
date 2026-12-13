@@ -193,11 +193,14 @@ class _HeaderMetrics {
   final bool hasSubtitle;
   final bool hasLeading;
 
-  double get minExtent => topPadding + toolbar;
+  double get toolbarHeight =>
+      math.max(toolbar, largeHeight * collapsedScale + 8);
+
+  double get minExtent => topPadding + toolbarHeight;
 
   double get maxExtent {
     final subtitlePart = hasSubtitle ? gap + subtitleHeight : 0.0;
-    final leadingOrTop = hasLeading ? toolbar + 2 : top;
+    final leadingOrTop = hasLeading ? toolbarHeight + 2 : top;
     return math.max(
       minExtent,
       topPadding + leadingOrTop + largeHeight + subtitlePart + bottom,
@@ -210,8 +213,15 @@ class _HeaderMetrics {
 
   /// Scroll distance for the whole title morph. A pinned header reports
   /// shrink offsets up to [maxExtent], which bounds the distance.
-  double get morphDistance =>
-      math.min(maxExtent, maxExtent - minExtent + morphTail);
+  double get morphDistance {
+    // A second-row title must reach the toolbar before the sliver pins.
+    // Only a title that already fits there can keep scaling after pinning.
+    final shrink = maxExtent - minExtent;
+    if (hasLeading || top + largeHeight > toolbarHeight) {
+      return shrink;
+    }
+    return math.min(maxExtent, shrink + morphTail);
+  }
 
   /// Scale of the title when fully collapsed (small size / large size).
   double get collapsedScale {
@@ -284,18 +294,18 @@ class _PageHeaderDelegate extends SliverPersistentHeaderDelegate {
     final distance = metrics.morphDistance;
     final t = distance <= 0 ? 1.0 : (shrinkOffset / distance).clamp(0.0, 1.0);
     // Ease the scroll fraction so the morph starts and lands softly.
-    final eased = Curves.easeInOutCubic.transform(t);
+    final eased = Curves.easeInOut.transform(t);
 
     final scale = lerpDouble(1, metrics.collapsedScale, eased)!;
     final top = metrics.topPadding;
     final expandedTitleTop = metrics.hasLeading
-        ? top + _HeaderMetrics.toolbar + 2
+        ? top + metrics.toolbarHeight + 2
         : top + _HeaderMetrics.top;
     final collapsedTitleTop =
-        top + (_HeaderMetrics.toolbar - metrics.largeHeight * scale) / 2;
+        top + (metrics.toolbarHeight - metrics.largeHeight * scale) / 2;
     final titleTop = lerpDouble(expandedTitleTop, collapsedTitleTop, eased)!;
     final titleLeft = metrics.hasLeading
-        ? lerpDouble(_left, _collapsedLeadingLeft, eased)!
+        ? lerpDouble(_left, _collapsedLeadingLeft, Curves.easeOut.transform(t))!
         : _left;
     final subtitleTop =
         titleTop + metrics.largeHeight * scale + _HeaderMetrics.gap;
@@ -304,10 +314,10 @@ class _PageHeaderDelegate extends SliverPersistentHeaderDelegate {
     final subtitleOpacity = (1 - t / 0.45).clamp(0.0, 1.0);
 
     final actionsCenter = metrics.hasLeading
-        ? top + _HeaderMetrics.toolbar / 2
+        ? top + metrics.toolbarHeight / 2
         : lerpDouble(
             top + _HeaderMetrics.top + metrics.largeHeight / 2,
-            top + _HeaderMetrics.toolbar / 2,
+            top + metrics.toolbarHeight / 2,
             eased,
           )!;
     final currentStyle = TextStyle.lerp(
@@ -344,7 +354,7 @@ class _PageHeaderDelegate extends SliverPersistentHeaderDelegate {
                 if (leading != null)
                   PositionedDirectional(
                     start: 4,
-                    top: top + (_HeaderMetrics.toolbar - 48) / 2,
+                    top: top + (metrics.toolbarHeight - 48) / 2,
                     width: 48,
                     height: 48,
                     child: Center(child: leading),

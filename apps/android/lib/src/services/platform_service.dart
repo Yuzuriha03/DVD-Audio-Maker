@@ -95,19 +95,23 @@ class PlatformBridgeException implements Exception {
   String toString() => message;
 }
 
-/// One progress event emitted by the SAF I/O adapters while exporting or while
-/// exporting ISOs. [kind] identifies the adapter event.
+/// File counters are used in the label. Byte counters cover both writing the
+/// temporary ISOs and reading them back for verification.
 class TaskIoProgress {
   const TaskIoProgress({
     required this.kind,
     required this.done,
     required this.total,
+    this.bytesDone,
+    this.totalBytes,
     this.name = '',
   });
 
   final String kind;
   final int done;
   final int total;
+  final int? bytesDone;
+  final int? totalBytes;
   final String name;
 }
 
@@ -275,7 +279,7 @@ class DirectorySelection {
 ///   (`ok`, `cancelled`, `failureCode`, `failureFile`, `exported`); the adapter
 ///   verifies temporary SAF documents before replacing the visible ISO and
 ///   releases the task's app-private mirrors after success.
-/// * `cancelExport` — no args, aborts the running transactional export.
+/// * `cancelExport` — no args, cancels an active mirror or transactional export.
 /// * `ensureRuntimeFonts` — no args, installs the APK font asset under
 ///   app-private runtime storage and returns `{path, installed}`.
 /// * `cleanupInternalCaches` — no args, removes known rebuildable caches from
@@ -346,8 +350,18 @@ class PlatformService {
         ? arguments['name']! as String
         : '';
     if (call.method == 'exportProgress') {
+      final bytesDone = arguments['bytesDone'];
+      final totalBytes = arguments['totalBytes'];
+      final hasBytes = bytesDone is int && totalBytes is int && totalBytes > 0;
       handler(
-        TaskIoProgress(kind: 'export', done: done, total: total, name: name),
+        TaskIoProgress(
+          kind: 'export',
+          done: done,
+          total: total,
+          name: name,
+          bytesDone: hasBytes ? bytesDone : null,
+          totalBytes: hasBytes ? totalBytes : null,
+        ),
       );
     }
     return null;
@@ -426,7 +440,11 @@ class PlatformService {
     return ExportResult.fromMap(result);
   }
 
-  /// Aborts a running transactional export between copy chunks.
+  Future<void> cancelTaskIo() async {
+    await Future.wait<void>([_safDocuments.cancel(), cancelExport()]);
+  }
+
+  /// The shell shares a cancellation signal for input mirrors and exports.
   Future<void> cancelExport() async {
     await _invoke<Object?>('cancelExport');
   }

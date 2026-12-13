@@ -216,18 +216,12 @@ class _NavItem extends StatelessWidget {
       selected: selected,
       enabled: enabled,
       label: destination.label,
+      onTap: enabled ? onTap : null,
       excludeSemantics: true,
       child: Opacity(
         opacity: enabled ? 1 : 0.38,
         child: InkResponse(
-          onTap: enabled
-              ? () {
-                  if (!selected) {
-                    HapticFeedback.selectionClick();
-                  }
-                  onTap();
-                }
-              : null,
+          onTap: enabled ? onTap : null,
           radius: 40,
           highlightShape: BoxShape.rectangle,
           customBorder: const StadiumBorder(),
@@ -332,6 +326,7 @@ class _ExtendedRailItem extends StatelessWidget {
       selected: selected,
       enabled: enabled,
       label: destination.label,
+      onTap: enabled ? onTap : null,
       excludeSemantics: true,
       child: Opacity(
         opacity: enabled ? 1 : 0.38,
@@ -342,14 +337,7 @@ class _ExtendedRailItem extends StatelessWidget {
             shape: const StadiumBorder(),
             clipBehavior: Clip.antiAlias,
             child: InkWell(
-              onTap: enabled
-                  ? () {
-                      if (!selected) {
-                        HapticFeedback.selectionClick();
-                      }
-                      onTap();
-                    }
-                  : null,
+              onTap: enabled ? onTap : null,
               customBorder: const StadiumBorder(),
               child: SizedBox(
                 height: _height,
@@ -514,6 +502,11 @@ class _ToolbarActionButtonState extends State<_ToolbarActionButton> {
     final selected = action.selected;
     final reduced = reduceMotion(context);
 
+    void activate() {
+      HapticFeedback.selectionClick();
+      action.onPressed!();
+    }
+
     final background = !selected
         ? Colors.transparent
         : widget.vibrant
@@ -530,10 +523,12 @@ class _ToolbarActionButtonState extends State<_ToolbarActionButton> {
     return Tooltip(
       message: action.label,
       child: Semantics(
+        container: true,
         button: true,
         selected: selected,
         enabled: enabled,
         label: action.label,
+        onTap: enabled ? activate : null,
         excludeSemantics: true,
         child: SpringValue(
           value: _pressed && !reduced ? 0.94 : 1.0,
@@ -559,12 +554,7 @@ class _ToolbarActionButtonState extends State<_ToolbarActionButton> {
               child: child,
             ),
             child: InkWell(
-              onTap: enabled
-                  ? () {
-                      HapticFeedback.selectionClick();
-                      action.onPressed!();
-                    }
-                  : null,
+              onTap: enabled ? activate : null,
               onHighlightChanged: enabled
                   ? (value) => setState(() => _pressed = value)
                   : null,
@@ -662,9 +652,27 @@ class _ExpressiveFabState extends State<ExpressiveFab> {
     final scheme = theme.colorScheme;
     final enabled = widget.onPressed != null && widget.visible;
     final showLabel = widget.showLabel && widget.extended;
-    final splitItems = widget.splitMenuItems;
-    final hasSplit = showLabel && splitItems != null && splitItems.isNotEmpty;
+    final splitItems =
+        widget.splitMenuItems ?? const <ExpressiveSplitMenuItem>[];
+    final hasSplit = showLabel && splitItems.isNotEmpty;
+    final menuEnabled = enabled && hasSplit;
     final reduced = reduceMotion(context);
+
+    final label = showLabel
+        ? Padding(
+            padding: const EdgeInsetsDirectional.only(start: 12),
+            child: Text(
+              widget.label,
+              maxLines: 1,
+              softWrap: false,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.titleMedium?.copyWith(
+                color: scheme.onPrimary,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          )
+        : const SizedBox.shrink();
 
     final primarySegment = SpringValue(
       value: _pressed && !reduced ? 0.94 : 1.0,
@@ -682,12 +690,10 @@ class _ExpressiveFabState extends State<ExpressiveFab> {
             elevation: _pressed ? 1 : 3,
             shadowColor: scheme.shadow,
             shape: RoundedRectangleBorder(
-              borderRadius: hasSplit
-                  ? BorderRadiusDirectional.horizontal(
-                      start: Radius.circular(outerRadius.clamp(4.0, 32.0)),
-                      end: Radius.circular(innerRadius.clamp(4.0, 32.0)),
-                    )
-                  : BorderRadius.circular(outerRadius.clamp(4.0, 32.0)),
+              borderRadius: BorderRadiusDirectional.horizontal(
+                start: Radius.circular(outerRadius.clamp(4.0, 32.0)),
+                end: Radius.circular(innerRadius.clamp(4.0, 32.0)),
+              ),
             ),
             clipBehavior: Clip.antiAlias,
             child: child,
@@ -701,7 +707,7 @@ class _ExpressiveFabState extends State<ExpressiveFab> {
           child: ConstrainedBox(
             constraints: const BoxConstraints(minWidth: 64, minHeight: 64),
             child: Padding(
-              padding: EdgeInsets.symmetric(horizontal: showLabel ? 20 : 20),
+              padding: const EdgeInsets.symmetric(horizontal: 20),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
@@ -709,29 +715,15 @@ class _ExpressiveFabState extends State<ExpressiveFab> {
                     data: IconThemeData(color: scheme.onPrimary, size: 28),
                     child: widget.icon,
                   ),
-                  AnimatedSize(
-                    duration: springDuration(
-                      context,
-                      SpringCurve.defaultSpatial,
-                    ),
-                    curve: SpringCurve.defaultSpatial,
-                    alignment: AlignmentDirectional.centerStart,
-                    child: showLabel
-                        ? Padding(
-                            padding: const EdgeInsetsDirectional.only(
-                              start: 12,
-                            ),
-                            child: Text(
-                              widget.label,
-                              maxLines: 1,
-                              softWrap: false,
-                              style: theme.textTheme.titleMedium?.copyWith(
-                                color: scheme.onPrimary,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          )
-                        : const SizedBox.shrink(),
+                  Flexible(
+                    child: reduced
+                        ? label
+                        : AnimatedSize(
+                            duration: SpringCurve.defaultSpatial.duration,
+                            curve: SpringCurve.defaultSpatial,
+                            alignment: AlignmentDirectional.centerStart,
+                            child: label,
+                          ),
                   ),
                 ],
               ),
@@ -741,97 +733,94 @@ class _ExpressiveFabState extends State<ExpressiveFab> {
       ),
     );
 
-    final Widget button;
-    if (!hasSplit) {
-      button = primarySegment;
-    } else {
-      final splitTrigger = MenuAnchor(
-        controller: _menuController,
-        onOpen: () => setState(() => _menuOpen = true),
-        onClose: () => setState(() => _menuOpen = false),
-        menuChildren: <Widget>[
-          for (final item in splitItems)
-            MenuItemButton(
-              leadingIcon: item.icon == null
-                  ? null
-                  : Icon(
-                      item.icon,
-                      color: item.destructive
-                          ? scheme.error
-                          : scheme.onSurfaceVariant,
-                    ),
-              onPressed: () {
-                HapticFeedback.selectionClick();
-                item.onSelected();
-              },
-              child: Text(
-                item.label,
-                style: item.destructive
-                    ? theme.textTheme.bodyLarge?.copyWith(color: scheme.error)
-                    : null,
-              ),
-            ),
-        ],
-        builder: (context, controller, child) => Semantics(
-          button: true,
-          enabled: enabled,
-          label: MaterialLocalizations.of(context).showMenuTooltip,
-          excludeSemantics: true,
-          child: SpringValue(
-            value: _splitPressed && !reduced ? 0.94 : 1.0,
-            spring: SpringCurve.fastSpatial,
-            builder: (context, squish, child) =>
-                Transform.scale(scale: squish, child: child),
-            child: SpringValue(
-              value: _menuOpen ? 20.0 : (_splitPressed ? 4.0 : 6.0),
-              spring: SpringCurve.fastSpatial,
-              builder: (context, innerRadius, child) => SpringValue(
-                value: _menuOpen ? 20.0 : (_splitPressed ? 12.0 : 20.0),
-                spring: SpringCurve.fastSpatial,
-                builder: (context, outerRadius, child) => Material(
-                  color: scheme.primary,
-                  elevation: _splitPressed ? 1 : 3,
-                  shadowColor: scheme.shadow,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadiusDirectional.horizontal(
-                      start: Radius.circular(innerRadius.clamp(4.0, 32.0)),
-                      end: Radius.circular(outerRadius.clamp(4.0, 32.0)),
-                    ),
+    final primaryButton = Semantics(
+      container: true,
+      button: true,
+      enabled: enabled,
+      label: widget.label,
+      onTap: enabled ? widget.onPressed : null,
+      excludeSemantics: true,
+      child: primarySegment,
+    );
+    final splitTrigger = MenuAnchor(
+      controller: _menuController,
+      onOpen: () => setState(() => _menuOpen = true),
+      onClose: () => setState(() => _menuOpen = false),
+      menuChildren: <Widget>[
+        for (final item in splitItems)
+          MenuItemButton(
+            leadingIcon: item.icon == null
+                ? null
+                : Icon(
+                    item.icon,
+                    color: item.destructive
+                        ? scheme.error
+                        : scheme.onSurfaceVariant,
                   ),
-                  clipBehavior: Clip.antiAlias,
-                  child: child,
+            onPressed: () {
+              HapticFeedback.selectionClick();
+              item.onSelected();
+            },
+            child: Text(
+              item.label,
+              style: item.destructive
+                  ? theme.textTheme.bodyLarge?.copyWith(color: scheme.error)
+                  : null,
+            ),
+          ),
+      ],
+      builder: (context, controller, child) => Semantics(
+        container: true,
+        button: true,
+        enabled: menuEnabled,
+        label: MaterialLocalizations.of(context).showMenuTooltip,
+        onTap: menuEnabled ? () => toggleSplitMenu(controller) : null,
+        excludeSemantics: true,
+        child: SpringValue(
+          value: _splitPressed && !reduced ? 0.94 : 1.0,
+          spring: SpringCurve.fastSpatial,
+          builder: (context, squish, child) =>
+              Transform.scale(scale: squish, child: child),
+          child: SpringValue(
+            value: _menuOpen ? 20.0 : (_splitPressed ? 4.0 : 6.0),
+            spring: SpringCurve.fastSpatial,
+            builder: (context, innerRadius, child) => SpringValue(
+              value: _menuOpen ? 20.0 : (_splitPressed ? 12.0 : 20.0),
+              spring: SpringCurve.fastSpatial,
+              builder: (context, outerRadius, child) => Material(
+                color: scheme.primary,
+                elevation: _splitPressed ? 1 : 3,
+                shadowColor: scheme.shadow,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadiusDirectional.horizontal(
+                    start: Radius.circular(innerRadius.clamp(4.0, 32.0)),
+                    end: Radius.circular(outerRadius.clamp(4.0, 32.0)),
+                  ),
                 ),
+                clipBehavior: Clip.antiAlias,
                 child: child,
               ),
-              child: InkWell(
-                onTap: enabled
-                    ? () {
-                        HapticFeedback.selectionClick();
-                        if (controller.isOpen) {
-                          controller.close();
-                        } else {
-                          controller.open();
-                        }
-                      }
-                    : null,
-                onHighlightChanged: (value) =>
-                    setState(() => _splitPressed = enabled && value),
-                child: SizedBox(
-                  width: 48,
-                  height: 64,
-                  child: Center(
-                    child: SpringValue(
-                      value: _menuOpen ? 0.5 : 0.0,
-                      spring: SpringCurve.fastSpatial,
-                      builder: (context, turns, icon) => Transform.rotate(
-                        angle: turns * 2 * math.pi,
-                        child: icon,
-                      ),
-                      child: Icon(
-                        Icons.keyboard_arrow_down_rounded,
-                        size: 24,
-                        color: scheme.onPrimary,
-                      ),
+              child: child,
+            ),
+            child: InkWell(
+              onTap: menuEnabled ? () => toggleSplitMenu(controller) : null,
+              onHighlightChanged: (value) =>
+                  setState(() => _splitPressed = menuEnabled && value),
+              child: SizedBox(
+                width: 48,
+                height: 64,
+                child: Center(
+                  child: SpringValue(
+                    value: _menuOpen ? 0.5 : 0.0,
+                    spring: SpringCurve.fastSpatial,
+                    builder: (context, turns, icon) => Transform.rotate(
+                      angle: turns * 2 * math.pi,
+                      child: icon,
+                    ),
+                    child: Icon(
+                      Icons.keyboard_arrow_down_rounded,
+                      size: 24,
+                      color: scheme.onPrimary,
                     ),
                   ),
                 ),
@@ -839,23 +828,44 @@ class _ExpressiveFabState extends State<ExpressiveFab> {
             ),
           ),
         ),
-      );
+      ),
+    );
 
-      button = Row(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          primarySegment,
-          const SizedBox(width: 2),
-          splitTrigger,
-        ],
-      );
-    }
+    // Keep the primary segment mounted while the menu grows or retracts.
+    final button = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        Flexible(child: primaryButton),
+        SpringValue(
+          value: hasSplit ? 1 : 0,
+          spring: hasSplit
+              ? SpringCurve.defaultSpatial
+              : SpringCurve.defaultEffects,
+          builder: (context, amount, child) {
+            if (amount <= 0) return const SizedBox.shrink();
+            return ClipRect(
+              clipBehavior: amount < 1 ? Clip.hardEdge : Clip.none,
+              child: Align(
+                widthFactor: amount.clamp(0.0, 1.0),
+                heightFactor: 1,
+                alignment: AlignmentDirectional.centerStart,
+                child: child,
+              ),
+            );
+          },
+          child: ExcludeSemantics(
+            excluding: !hasSplit,
+            child: Padding(
+              padding: const EdgeInsetsDirectional.only(start: 2),
+              child: splitTrigger,
+            ),
+          ),
+        ),
+      ],
+    );
 
-    return Semantics(
-      button: true,
-      enabled: enabled,
-      label: widget.label,
-      excludeSemantics: !showLabel,
+    return ExcludeSemantics(
+      excluding: !widget.visible,
       child: IgnorePointer(
         ignoring: !widget.visible,
         child: SpringValue(

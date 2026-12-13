@@ -54,7 +54,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   /// Phones: the floating build button hides while scrolling down so it
   /// never covers a control, and returns on scroll up or at either end.
-  bool _fabShown = true;
+  final _fabShown = ValueNotifier<bool>(true);
 
   /// Travel the page has to build up in a direction before the button
   /// reacts: leaving takes a real scroll, coming back needs less, so a shaky
@@ -64,6 +64,9 @@ class _HomeScreenState extends State<HomeScreen> {
   double _fabDownTravel = 0;
   double _fabUpTravel = 0;
 
+  // A page that is fading out can still send ballistic scroll notifications.
+  // Each visit gets its own key, even for a quick A → B → A switch.
+  GlobalKey _pageContentKey = GlobalKey();
   int _taskScrollEpoch = 0;
   TaskPhase _lastPhase = TaskPhase.idle;
 
@@ -72,23 +75,40 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    _listenToController();
+  }
+
+  @override
+  void didUpdateWidget(HomeScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != _controller) {
+      oldWidget.controller.removeListener(_onControllerChanged);
+      _listenToController();
+    }
+  }
+
+  void _listenToController() {
     _lastPhase = _controller.phase;
+    _wasRunning = _controller.isRunning;
+    if (_wasRunning) {
+      _showRunningTask();
+    }
     _controller.addListener(_onControllerChanged);
     unawaited(_controller.refreshUnfinishedProgress());
   }
 
   void _onControllerChanged() {
     final running = _controller.isRunning;
-    if (running && !_wasRunning && mounted) {
+    // Progress ticks only affect the task section. The navigation badge,
+    // locks and build button change at the start and end of the run.
+    if (!running || !_wasRunning) {
       setState(() {
-        _index = _taskIndex;
-        _taskScrollEpoch++;
-        _audioFocusTarget = null;
-        _menuFocusActive = false;
-        _fabShown = true;
+        _wasRunning = running;
+        if (running) {
+          _showRunningTask();
+        }
       });
     }
-    _wasRunning = running;
     final phase = _controller.phase;
     if (phase != _lastPhase) {
       if (phase == TaskPhase.success) {
@@ -100,63 +120,99 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  void _showRunningTask() {
+    final content = _index == _taskIndex
+        ? _pageContentKey.currentContext
+        : null;
+    if (content == null) {
+      // Start a fresh visit without restoring an earlier task's offset.
+      _taskScrollEpoch++;
+      _changeTab(_taskIndex);
+      return;
+    }
+    // Keep the mounted status hero so it can animate into the running state.
+    _resetFab();
+    final position = Scrollable.of(content).position;
+    if (position.pixels == 0 && !position.isScrollingNotifier.value) {
+      return;
+    }
+    final duration = springDuration(context, SpringCurve.defaultEffects);
+    if (duration == Duration.zero || position.pixels == 0) {
+      position.jumpTo(0);
+    } else {
+      unawaited(
+        position.animateTo(
+          0,
+          duration: duration,
+          curve: SpringCurve.defaultEffects,
+        ),
+      );
+    }
+  }
+
   @override
   void dispose() {
     _controller.removeListener(_onControllerChanged);
+    _fabShown.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: _controller,
-      builder: (context, _) {
-        final strings = _controller.strings;
-        return LayoutBuilder(
-          builder: (context, constraints) {
-            final useRail = constraints.maxWidth >= 600;
-            final extendedRail = constraints.maxWidth >= 1200;
-            final scheme = Theme.of(context).colorScheme;
-            // Phones: pages sit on the container tone. Large screens: the
-            // rail and window take one tone higher so the rounded content
-            // pane stands out.
-            final window = useRail
-                ? scheme.surfaceContainerHigh
-                : scheme.surfaceContainer;
-            final page = _buildPage(
-              strings,
-              compact: !useRail,
-              background: scheme.surfaceContainer,
-            );
-            return PopScope(
-              canPop: !_controller.isRunning,
-              onPopInvokedWithResult: (didPop, result) {
-                if (!didPop) {
-                  _confirmExit();
-                }
-              },
-              child: Scaffold(
-                backgroundColor: window,
-                body: useRail
-                    ? SafeArea(
-                        right: false,
-                        child: Row(
-                          children: <Widget>[
-                            _buildRail(
-                              strings,
-                              extended: extendedRail,
-                              background: window,
-                            ),
-                            Expanded(child: _RoundedContent(child: page)),
-                          ],
-                        ),
-                      )
-                    : page,
-                floatingActionButton: useRail ? null : _buildFab(strings),
-                bottomNavigationBar: useRail ? null : _buildBar(strings),
-              ),
-            );
+    final strings = _controller.strings;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final useRail = constraints.maxWidth >= 600;
+        final extendedRail = constraints.maxWidth >= 1200;
+        final scheme = Theme.of(context).colorScheme;
+        // Phones: pages sit on the container tone. Large screens: the
+        // rail and window take one tone higher so the rounded content
+        // pane stands out.
+        final window = useRail
+            ? scheme.surfaceContainerHigh
+            : scheme.surfaceContainer;
+        final page = _buildPage(
+          strings,
+          compact: !useRail,
+          background: scheme.surfaceContainer,
+        );
+        return PopScope(
+          canPop: !_controller.isRunning,
+          onPopInvokedWithResult: (didPop, result) {
+            if (!didPop) {
+              _confirmExit();
+            }
           },
+          child: Scaffold(
+            backgroundColor: window,
+            body: SafeArea(
+              left: useRail,
+              top: useRail,
+              right: false,
+              bottom: useRail,
+              child: Row(
+                children: <Widget>[
+                  if (useRail)
+                    _buildRail(
+                      strings,
+                      extended: extendedRail,
+                      background: window,
+                    ),
+                  Expanded(
+                    child: _PageSurface(rounded: useRail, child: page),
+                  ),
+                ],
+              ),
+            ),
+            floatingActionButton: useRail
+                ? null
+                : ValueListenableBuilder<bool>(
+                    valueListenable: _fabShown,
+                    builder: (context, shown, _) =>
+                        _buildFab(strings, shown: shown),
+                  ),
+            bottomNavigationBar: useRail ? null : _buildBar(strings),
+          ),
         );
       },
     );
@@ -185,37 +241,45 @@ class _HomeScreenState extends State<HomeScreen> {
     // Room below the content so the floating action button never covers the
     // last control on phones (Scaffold already reserves the navigation bar).
     final bottom = compact ? 112.0 : 36.0;
-    final scroll = NotificationListener<ScrollUpdateNotification>(
-      onNotification: _trackFabVisibility,
-      child: NotificationListener<ScrollEndNotification>(
-        onNotification: (notification) {
+    final pageKey = _pageContentKey;
+    final scroll = NotificationListener<ScrollNotification>(
+      onNotification: (notification) {
+        if (pageKey != _pageContentKey) {
+          return false;
+        }
+        if (notification is ScrollEndNotification) {
           _revealFabAtEdges(notification);
           return PageHeader.snapScrollEnd(context, notification);
-        },
-        child: CustomScrollView(
-          key: _index == _taskIndex
-              ? PageStorageKey<String>('task-$_taskScrollEpoch')
-              : PageStorageKey<int>(_index),
-          slivers: <Widget>[
-            PageHeader(
-              background: background,
-              title: _pageTitle(strings),
-              subtitle: _pageSubtitle(strings),
-              actions: <Widget>[
-                IconButton(
-                  tooltip: strings.settings,
-                  icon: const Icon(Icons.settings_outlined),
-                  onPressed: _openSettings,
-                ),
-                const SizedBox(width: 4),
-              ],
-            ),
-            SliverPadding(
-              padding: EdgeInsets.fromLTRB(horizontal, 4, horizontal, bottom),
-              sliver: SliverToBoxAdapter(child: _buildSection()),
-            ),
-          ],
-        ),
+        }
+        if (compact && notification is ScrollUpdateNotification) {
+          return _trackFabVisibility(notification);
+        }
+        return false;
+      },
+      child: CustomScrollView(
+        key: _index == _taskIndex
+            ? PageStorageKey<String>('task-$_taskScrollEpoch')
+            : PageStorageKey<int>(_index),
+        slivers: <Widget>[
+          PageHeader(
+            background: background,
+            title: _pageTitle(strings),
+            subtitle: _pageSubtitle(strings),
+            actions: <Widget>[
+              IconButton(
+                tooltip: strings.settings,
+                icon: const Icon(Icons.settings_outlined),
+                onPressed: _openSettings,
+              ),
+              const SizedBox(width: 4),
+            ],
+          ),
+          SliverPadding(
+            key: pageKey,
+            padding: EdgeInsets.fromLTRB(horizontal, 4, horizontal, bottom),
+            sliver: SliverToBoxAdapter(child: _buildSection()),
+          ),
+        ],
       ),
     );
     // Expressive tab change: the old page fades out on a fast effects spring
@@ -230,16 +294,16 @@ class _HomeScreenState extends State<HomeScreen> {
   /// keeps bottom padding for it), so bring it back.
   void _revealFabAtEdges(ScrollEndNotification notification) {
     final metrics = notification.metrics;
-    if (notification.depth != 0 || metrics.axis != Axis.vertical || _fabShown) {
+    if (notification.depth != 0 ||
+        metrics.axis != Axis.vertical ||
+        _fabShown.value) {
       return;
     }
     final atEdge =
         metrics.pixels <= metrics.minScrollExtent + 1 ||
         metrics.pixels >= metrics.maxScrollExtent - 1;
     if (atEdge) {
-      _fabDownTravel = 0;
-      _fabUpTravel = 0;
-      _showFab();
+      _resetFab();
     }
   }
 
@@ -261,7 +325,7 @@ class _HomeScreenState extends State<HomeScreen> {
     }
     // Nothing can slide under the button while the page does not scroll.
     if (metrics.maxScrollExtent - metrics.minScrollExtent <= 1) {
-      _showFab();
+      _resetFab();
       return false;
     }
     if (delta > 0) {
@@ -270,9 +334,9 @@ class _HomeScreenState extends State<HomeScreen> {
       }
       _fabUpTravel = 0;
       _fabDownTravel += delta;
-      if (_fabShown && _fabDownTravel >= _fabHideTravel) {
+      if (_fabShown.value && _fabDownTravel >= _fabHideTravel) {
         _fabDownTravel = 0;
-        setState(() => _fabShown = false);
+        _fabShown.value = false;
       }
       return false;
     }
@@ -281,18 +345,24 @@ class _HomeScreenState extends State<HomeScreen> {
     }
     _fabDownTravel = 0;
     _fabUpTravel -= delta;
-    if (!_fabShown && _fabUpTravel >= _fabShowTravel) {
-      _fabUpTravel = 0;
-      _showFab();
+    if (!_fabShown.value && _fabUpTravel >= _fabShowTravel) {
+      _resetFab();
     }
     return false;
   }
 
-  void _showFab() {
-    if (_fabShown) {
-      return;
-    }
-    setState(() => _fabShown = true);
+  void _resetFab() {
+    _fabShown.value = true;
+    _fabDownTravel = 0;
+    _fabUpTravel = 0;
+  }
+
+  void _changeTab(int index) {
+    _pageContentKey = GlobalKey();
+    _index = index;
+    _audioFocusTarget = null;
+    _menuFocusActive = false;
+    _resetFab();
   }
 
   void _selectTab(int index) {
@@ -300,14 +370,7 @@ class _HomeScreenState extends State<HomeScreen> {
       return;
     }
     HapticFeedback.selectionClick();
-    setState(() {
-      _index = index;
-      _audioFocusTarget = null;
-      _menuFocusActive = false;
-      _fabShown = true;
-      _fabDownTravel = 0;
-      _fabUpTravel = 0;
-    });
+    setState(() => _changeTab(index));
   }
 
   void _openAudioTarget(AudioFocusTarget target) {
@@ -315,13 +378,9 @@ class _HomeScreenState extends State<HomeScreen> {
       return;
     }
     setState(() {
-      _index = 1;
+      _changeTab(1);
       _audioFocusTarget = target;
       _audioFocusToken++;
-      _menuFocusActive = false;
-      _fabShown = true;
-      _fabDownTravel = 0;
-      _fabUpTravel = 0;
     });
   }
 
@@ -330,22 +389,21 @@ class _HomeScreenState extends State<HomeScreen> {
       return;
     }
     setState(() {
-      _index = 2;
-      _audioFocusTarget = null;
+      _changeTab(2);
       _menuFocusActive = true;
       _menuFocusToken++;
-      _fabShown = true;
-      _fabDownTravel = 0;
-      _fabUpTravel = 0;
     });
   }
 
   Widget _buildSection() {
     if (_index == _taskIndex) {
-      return TaskSection(
-        controller: _controller,
-        onResumeBuild: () => _runBuildFlow(forcedAction: 'build_continue'),
-        onRestartBuild: () => _runBuildFlow(forcedAction: 'build_restart'),
+      return AnimatedBuilder(
+        animation: _controller,
+        builder: (context, _) => TaskSection(
+          controller: _controller,
+          onResumeBuild: () => _runBuildFlow(forcedAction: 'build_continue'),
+          onRestartBuild: () => _runBuildFlow(forcedAction: 'build_restart'),
+        ),
       );
     }
     final running = _controller.isRunning;
@@ -456,10 +514,11 @@ class _HomeScreenState extends State<HomeScreen> {
     AppStrings strings, {
     bool rail = false,
     bool extended = true,
+    bool shown = true,
   }) {
     final running = _controller.isRunning;
     final busy = _buildFlow;
-    final hasUnfinished = _controller.hasUnfinishedProgress && !running;
+    final hasUnfinished = _controller.hasUnfinishedProgress;
     final icon = _checkingUnfinished
         ? const SizedBox.square(
             dimension: 24,
@@ -523,7 +582,7 @@ class _HomeScreenState extends State<HomeScreen> {
       icon: icon,
       label: label,
       onPressed: onPressed,
-      visible: !running && (rail || _fabShown),
+      visible: !running && shown,
       splitMenuItems: splitMenuItems,
     );
   }
@@ -830,18 +889,21 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 }
 
-/// Content pane next to the navigation rail: a rounded surface on the
-/// container-colored window background, as in large-screen Material 3 apps.
-class _RoundedContent extends StatelessWidget {
-  const _RoundedContent({required this.child});
+/// The page stays mounted when the navigation rail appears or disappears.
+class _PageSurface extends StatelessWidget {
+  const _PageSurface({required this.rounded, required this.child});
 
+  final bool rounded;
   final Widget child;
 
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(0, 8, 8, 8),
+      padding: rounded
+          ? const EdgeInsets.fromLTRB(0, 8, 8, 8)
+          : EdgeInsets.zero,
       child: ClipRRect(
+        clipBehavior: rounded ? Clip.antiAlias : Clip.none,
         borderRadius: BorderRadius.circular(28),
         child: ColoredBox(
           color: Theme.of(context).colorScheme.surfaceContainer,

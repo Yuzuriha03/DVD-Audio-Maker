@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:dvda_maker/bridge.dart';
@@ -9,6 +10,7 @@ import 'package:dvda_maker/src/services/settings_store.dart';
 import 'package:dvda_maker/src/services/saf_documents.dart';
 import 'package:dvda_maker/src/ui/home_screen.dart';
 import 'package:dvda_maker/src/ui/sections/task_section.dart';
+import 'package:flutter/services.dart' show MethodCall, StandardMethodCodec;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:saf/saf.dart';
@@ -40,6 +42,8 @@ class _FakePlatform extends PlatformService {
   List<String> exportCachePaths = const <String>[];
   String? savedText;
   void Function()? onExport;
+  Completer<void>? exportGate;
+  Completer<void>? sourceGate;
 
   PlatformBridgeException? sourceLinkError;
   int sourceLinkCalls = 0;
@@ -67,6 +71,7 @@ class _FakePlatform extends PlatformService {
   @override
   Future<DirectorySelection?> ensureSourceLink(String treeUri) async {
     sourceLinkCalls++;
+    await sourceGate?.future;
     if (sourceLinkError != null) {
       throw sourceLinkError!;
     }
@@ -87,6 +92,7 @@ class _FakePlatform extends PlatformService {
     exportCalled = true;
     exportCachePaths = cachePaths;
     onExport?.call();
+    await exportGate?.future;
     if (throwOnExport) {
       throw PlatformBridgeException('provider failed', code: 'SAF_MIRROR');
     }
@@ -104,7 +110,9 @@ class _FakePlatform extends PlatformService {
   }
 
   @override
-  Future<void> cancelExport() async {}
+  Future<void> cancelExport() async {
+    sourceGate?.complete();
+  }
 
   @override
   Future<CleanupResult> cleanupInternalCaches() async {
@@ -285,6 +293,69 @@ void main() {
 
   setUpAll(() => ProfileCatalog.install(testCatalog()));
 
+  testWidgets('cancelling source preparation skips external MLP and Rust', (
+    tester,
+  ) async {
+    final platform = _FakePlatform()..sourceGate = Completer<void>();
+    final bridge = _Bridge();
+    final controller = await _controller(platform, bridge);
+    addTearDown(controller.dispose);
+    controller.settings
+      ..audioMode = 'external'
+      ..externalTreeUri = 'content://tree/external';
+    final task = controller.runAction('build_restart');
+    await tester.pump();
+    expect(platform.sourceLinkCalls, 1);
+    controller.cancel();
+    await tester.pump();
+    expect(controller.phase, TaskPhase.cancelled);
+    expect(await task, isNull);
+    expect(platform.sourceLinkCalls, 1);
+    expect(bridge.calls, isEmpty);
+    expect(controller.progressText, isEmpty);
+  });
+
+  testWidgets('elapsed time and byte progress cover preparation and export', (
+    tester,
+  ) async {
+    final platform = _FakePlatform()
+      ..sourceGate = Completer<void>()
+      ..exportGate = Completer<void>();
+    final controller = await _controller(platform, _Bridge());
+    addTearDown(controller.dispose);
+    final task = controller.runAction('build_restart');
+    await tester.pump(const Duration(seconds: 2));
+    expect(controller.elapsedSeconds, 2);
+    expect(platform.exportCalled, isFalse);
+
+    platform.sourceGate!.complete();
+    await tester.pump();
+    expect(platform.exportCalled, isTrue);
+    expect(controller.progressPercent, 92);
+    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+      'dvda/platform',
+      const StandardMethodCodec().encodeMethodCall(
+        const MethodCall('exportProgress', {
+          'done': 1,
+          'total': 1,
+          'bytesDone': 4294967296,
+          'totalBytes': 8589934592,
+        }),
+      ),
+      null,
+    );
+    expect(controller.progressFraction, 0.955);
+    expect(controller.progressText, controller.strings.exportProgress(1, 1));
+    await tester.pump(const Duration(seconds: 3));
+    expect(controller.elapsedSeconds, 5);
+    platform.exportGate!.complete();
+    await tester.pump();
+    expect((await task)?.ok, isTrue);
+    await tester.pump(const Duration(seconds: 2));
+    expect(controller.elapsedSeconds, 5);
+    expect(controller.progressPercent, 100);
+  });
+
   test('successful export finishes the shared task at 100', () async {
     final platform = _FakePlatform();
     final bridge = _Bridge();
@@ -348,6 +419,7 @@ void main() {
     expect(outcome?.ok, isFalse);
     expect(controller.phase, TaskPhase.failure);
     expect(outcome?.message, controller.strings.exportFailed);
+    expect(controller.progressText, isEmpty);
     expect(bridge.calls, isNot(contains('finish_delivery')));
     expect(bridge.calls, isNot(contains('discard')));
     expect(controller.deliveryCleanupPending, isFalse);
@@ -379,6 +451,7 @@ void main() {
 
     expect(outcome?.ok, isFalse);
     expect(controller.phase, TaskPhase.cancelled);
+    expect(controller.progressText, isEmpty);
     expect(bridge.calls, isNot(contains('finish_delivery')));
   });
 

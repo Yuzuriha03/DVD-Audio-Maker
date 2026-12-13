@@ -12,8 +12,11 @@ import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.CancellationSignal
 import android.os.Environment
+import android.os.OperationCanceledException
 import android.os.StatFs
+import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.system.ErrnoException
@@ -21,12 +24,12 @@ import android.system.Os
 import android.system.OsConstants
 import android.util.AtomicFile
 import android.view.Surface
+import android.view.SurfaceHolder
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.android.FlutterSurfaceView
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
-import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -37,14 +40,10 @@ import java.security.DigestOutputStream
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONArray
 import org.json.JSONObject
-
-/// Raised when the user cancels the SAF export adapter.
-private class SafOperationCancelled : Exception("Cancelled by the user")
 
 /// One clean failure of the SAF export transaction; exported files are named
 /// by the code so the Dart layer only localizes the generic message.
@@ -80,14 +79,13 @@ class MainActivity : FlutterActivity() {
     private var pendingNotification: NotificationPayload? = null
     private var notificationPermissionRequested = false
     private var methodChannel: MethodChannel? = null
-    private val activeExportCancellation = AtomicReference<AtomicBoolean?>(null)
+    private val activeIoCancellation = AtomicReference<CancellationSignal?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             createNotificationChannel()
         }
-        applyAdaptiveFrameRate()
     }
 
     override fun onRequestPermissionsResult(
@@ -108,6 +106,11 @@ class MainActivity : FlutterActivity() {
     override fun onFlutterSurfaceViewCreated(flutterSurfaceView: FlutterSurfaceView) {
         super.onFlutterSurfaceViewCreated(flutterSurfaceView)
         this.flutterSurfaceView = flutterSurfaceView
+        flutterSurfaceView.holder.addCallback(object : SurfaceHolder.Callback {
+            override fun surfaceCreated(holder: SurfaceHolder) = applyAdaptiveFrameRate()
+            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
+            override fun surfaceDestroyed(holder: SurfaceHolder) {}
+        })
         applyAdaptiveFrameRate()
     }
 
@@ -119,6 +122,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        applyAdaptiveFrameRate()
         notifySystemPaletteChanged()
     }
 
@@ -130,23 +134,26 @@ class MainActivity : FlutterActivity() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             return
         }
+        val surface = flutterSurfaceView?.holder?.surface ?: return
+        if (!surface.isValid) return
         val modes = display?.supportedModes ?: return
         val peak = modes.maxOfOrNull { it.refreshRate } ?: return
         runCatching {
-            val surface = flutterSurfaceView?.holder?.surface ?: return
-            if (surface.isValid) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 surface.setFrameRate(
                     peak,
                     Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
                     Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS,
                 )
+            } else {
+                surface.setFrameRate(peak, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
             }
         }
     }
 
     private data class PendingTextSave(val result: MethodChannel.Result, val content: String)
 
-    private class SafMirrorState {
+    private class SafMirrorState(val cancellation: CancellationSignal) {
         var entries: Int = 0
         var truncated: Boolean = false
         var failure: String? = null
@@ -205,11 +212,21 @@ class MainActivity : FlutterActivity() {
                 val rebuild = call.method == "linkDirectory"
                 val treeUri = arguments?.get("treeUri") as? String
                     ?: return result.error("INVALID_ARGUMENTS", "treeUri must be a string", null)
+                val cancellation = CancellationSignal()
+                if (!activeIoCancellation.compareAndSet(null, cancellation)) {
+                    return result.error("SAF_BUSY", "Another SAF operation is pending", null)
+                }
                 safExecutor.execute {
                     val selection = runCatching {
-                        if (treeUri.isEmpty()) null else linkDirectory(treeUri, rebuild)
+                        try {
+                            cancellation.throwIfCanceled()
+                            if (treeUri.isEmpty()) null else linkDirectory(treeUri, rebuild, cancellation)
+                        } finally {
+                            activeIoCancellation.compareAndSet(cancellation, null)
+                        }
                     }.getOrElse {
                         when (it) {
+                            is OperationCanceledException -> result.error("SAF_CANCELLED", it.message, null)
                             is InsufficientSpaceException -> result.error(
                                 "SAF_NO_SPACE",
                                 it.message ?: "Not enough app-private space for the folder mirror",
@@ -236,13 +253,13 @@ class MainActivity : FlutterActivity() {
                     return result.error("INVALID_ARGUMENTS", "cachePaths must be a list of strings", null)
                 }
                 val cachePaths = (paths as? List<*>)?.filterIsInstance<String>().orEmpty()
-                val cancellation = AtomicBoolean(false)
-                if (!activeExportCancellation.compareAndSet(null, cancellation)) {
+                val cancellation = CancellationSignal()
+                if (!activeIoCancellation.compareAndSet(null, cancellation)) {
                     return result.error("EXPORT_BUSY", "An export is already pending", null)
                 }
                 safExecutor.execute {
                     val exported = try {
-                        if (cancellation.get()) {
+                        if (cancellation.isCanceled) {
                             exportCancelledResult()
                         } else if (sourcePath.isEmpty() || treeUri.isEmpty()) {
                             exportFailure("SOURCE_MISSING", "")
@@ -250,13 +267,13 @@ class MainActivity : FlutterActivity() {
                             exportDirectory(sourcePath, treeUri, cachePaths, cancellation)
                         }
                     } finally {
-                        activeExportCancellation.compareAndSet(cancellation, null)
+                        activeIoCancellation.compareAndSet(cancellation, null)
                     }
                     result.success(exported)
                 }
             }
             "cancelExport" -> {
-                activeExportCancellation.get()?.set(true)
+                activeIoCancellation.get()?.cancel()
                 result.success(null)
             }
             "ensureRuntimeFonts" -> {
@@ -483,7 +500,11 @@ class MainActivity : FlutterActivity() {
     private fun mirrorMarker(key: String): File =
         File(File(filesDir, SAF_MIRROR_DIRECTORY), "$key.complete")
 
-    private fun linkDirectory(treeUriText: String, rebuild: Boolean): Map<String, String>? {
+    private fun linkDirectory(
+        treeUriText: String,
+        rebuild: Boolean,
+        cancellation: CancellationSignal,
+    ): Map<String, String>? {
         val uri = contentUri(treeUriText) ?: return null
         val key = treeKey(uri)
         val mirrorDirectory = privateChildDirectory(filesDir.canonicalFile, SAF_MIRROR_DIRECTORY)
@@ -492,17 +513,18 @@ class MainActivity : FlutterActivity() {
             return selectionOf(uri, root.canonicalPath)
         }
         persistTreePermission(uri)
-        return selectionOf(uri, mirrorTree(uri, root, key))
+        return selectionOf(uri, mirrorTree(uri, root, key, cancellation))
     }
 
-    private fun mirrorTree(treeUri: Uri, root: File, key: String): String {
+    private fun mirrorTree(treeUri: Uri, root: File, key: String, cancellation: CancellationSignal): String {
+        cancellation.throwIfCanceled()
         deleteTree(mirrorMarker(key))
         deleteTree(root)
         if (!root.mkdirs() && !root.isDirectory) {
             error("Cannot create the app-private folder mirror: $root")
         }
         val staging = privateChildDirectory(filesDir.canonicalFile, MIRROR_STAGING_DIRECTORY)
-        val state = SafMirrorState()
+        val state = SafMirrorState(cancellation)
         try {
             val rootId = DocumentsContract.getTreeDocumentId(treeUri)
             if (!walkTree(treeUri, rootId, root, 0, staging, state)) {
@@ -511,6 +533,7 @@ class MainActivity : FlutterActivity() {
             if (state.truncated) {
                 error(state.failure ?: "The selected folder is too large to mirror")
             }
+            cancellation.throwIfCanceled()
             mirrorMarker(key).writeText("v1")
             return root.canonicalPath
         } catch (failure: Throwable) {
@@ -527,6 +550,7 @@ class MainActivity : FlutterActivity() {
         staging: File,
         state: SafMirrorState,
     ): Boolean {
+        state.cancellation.throwIfCanceled()
         if (depth > MAX_SAF_DEPTH) {
             state.truncated = true
             state.failure = "The selected folder is nested deeper than $MAX_SAF_DEPTH levels"
@@ -544,6 +568,7 @@ class MainActivity : FlutterActivity() {
             null,
             null,
             null,
+            state.cancellation,
         )
         if (cursor == null) {
             state.truncated = true
@@ -552,6 +577,7 @@ class MainActivity : FlutterActivity() {
         }
         cursor.use {
             while (it.moveToNext()) {
+                state.cancellation.throwIfCanceled()
                 if (state.entries >= MAX_SAF_ENTRIES) {
                     state.truncated = true
                     state.failure =
@@ -576,7 +602,7 @@ class MainActivity : FlutterActivity() {
                             state.failure = "Cannot create the folder ${target.name}"
                             return false
                         }
-                    } else if (!copyDocument(childUri, target, staging, reportedSize)) {
+                    } else if (!copyDocument(childUri, target, staging, reportedSize, state.cancellation)) {
                         state.truncated = true
                         state.failure = "Cannot read the file ${target.name}"
                         return false
@@ -626,6 +652,7 @@ class MainActivity : FlutterActivity() {
         target: File,
         staging: File,
         knownSize: Long?,
+        cancellation: CancellationSignal,
     ): Boolean {
         // Keep the app-private space margin before copying each mirror file.
         ensureMirrorSpace(uri, knownSize)
@@ -635,18 +662,22 @@ class MainActivity : FlutterActivity() {
                 temporary = File(staging, UUID.randomUUID().toString())
             } while (!temporary.createNewFile())
             try {
-                val input = contentResolver.openInputStream(uri) ?: return@runCatching false
-                BufferedInputStream(input, COPY_BUFFER_BYTES).use { source ->
-                    BufferedOutputStream(temporary.outputStream(), COPY_BUFFER_BYTES).use { sink ->
-                        source.copyTo(sink, COPY_BUFFER_BYTES)
+                val asset = contentResolver.openAssetFileDescriptor(uri, "r", cancellation)
+                    ?: return@runCatching false
+                asset.use {
+                    it.createInputStream().use { source ->
+                        temporary.outputStream().use { sink ->
+                            readChunks(source, cancellation) { buffer, size -> sink.write(buffer, 0, size) }
+                        }
                     }
                 }
+                cancellation.throwIfCanceled()
                 temporary.renameTo(target)
             } finally {
                 deleteTree(temporary)
             }
         }.getOrElse { failure ->
-            if (failure is InsufficientSpaceException) throw failure
+            if (failure is OperationCanceledException || failure is InsufficientSpaceException) throw failure
             if (isNoSpaceFailure(failure)) {
                 val available = runCatching { StatFs(filesDir.path).availableBytes }.getOrDefault(0L)
                 throw InsufficientSpaceException(knownSize ?: documentSize(uri) ?: 0L, available)
@@ -811,7 +842,7 @@ class MainActivity : FlutterActivity() {
         sourcePath: String,
         treeUriText: String,
         cachePaths: List<String>,
-        cancellation: AtomicBoolean,
+        cancellation: CancellationSignal,
     ): Map<String, Any?> {
         val source = privateSource(sourcePath) ?: return exportFailure("SOURCE_MISSING", "")
         if (!source.isDirectory) return exportFailure("SOURCE_MISSING", "")
@@ -860,21 +891,37 @@ class MainActivity : FlutterActivity() {
                 }
             }
             journal.save()
+            // Each ISO is written once and then read back to verify its digest.
+            val totalBytes = children.sumOf { it.length() } * 2L
+            var bytesDone = 0L
+            var lastProgressAt = 0L
             for ((index, entry) in journal.entries.withIndex()) {
-                if (cancellation.get()) throw SafOperationCancelled()
+                cancellation.throwIfCanceled()
                 val temporaryName = exportTemporaryName(entry.name, token, index)
                 val temporary = createDocument(parent, mimeTypeFor(temporaryName), temporaryName)
                     ?: throw ExportFailure("CREATE_TEMPORARY", entry.name)
                 entry.productId = DocumentsContract.getDocumentId(temporary)
                 journal.save()
-                copyExportTemporary(children[index], entry.name, temporary, cancellation)
-                postIoProgress(
-                    "exportProgress",
-                    mapOf("done" to index + 1, "total" to children.size, "name" to entry.name),
-                )
+                copyExportTemporary(children[index], entry.name, temporary, cancellation) { size ->
+                    bytesDone += size
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - lastProgressAt >= PROGRESS_INTERVAL_MS || bytesDone == totalBytes) {
+                        lastProgressAt = now
+                        postIoProgress(
+                            "exportProgress",
+                            mapOf(
+                                "done" to index + 1,
+                                "total" to children.size,
+                                "name" to entry.name,
+                                "bytesDone" to bytesDone,
+                                "totalBytes" to totalBytes,
+                            ),
+                        )
+                    }
+                }
             }
             for ((index, entry) in journal.entries.withIndex()) {
-                if (cancellation.get()) throw SafOperationCancelled()
+                cancellation.throwIfCanceled()
                 previous[index]?.let { old ->
                     entry.originalName = old.name
                     entry.backupId = DocumentsContract.getDocumentId(old.uri)
@@ -908,7 +955,7 @@ class MainActivity : FlutterActivity() {
                 return recoveryFailure(recovery)
             }
             when (failure) {
-                is SafOperationCancelled -> exportCancelledResult()
+                is OperationCanceledException -> exportCancelledResult()
                 is ExportFailure -> exportFailure(failure.code, failure.file)
                 else -> exportFailure("EXPORT_FAILED", "")
             }
@@ -919,21 +966,28 @@ class MainActivity : FlutterActivity() {
         if (failure is ExportFailure) exportFailure(failure.code, failure.file)
         else exportFailure("ROLLBACK_FAILED", "")
 
-    private inline fun readExportChunks(
+    private inline fun readChunks(
         input: InputStream,
-        cancellation: AtomicBoolean,
+        cancellation: CancellationSignal,
         consume: (ByteArray, Int) -> Unit,
     ) {
         val buffer = ByteArray(COPY_BUFFER_BYTES)
         while (true) {
-            if (cancellation.get()) throw SafOperationCancelled()
+            cancellation.throwIfCanceled()
             val size = input.read(buffer)
             if (size < 0) return
+            cancellation.throwIfCanceled()
             consume(buffer, size)
         }
     }
 
-    private fun copyExportTemporary(source: File, name: String, temporary: Uri, cancellation: AtomicBoolean) {
+    private fun copyExportTemporary(
+        source: File,
+        name: String,
+        temporary: Uri,
+        cancellation: CancellationSignal,
+        onBytes: (Int) -> Unit,
+    ) {
         val expectedSize = source.length()
         val digest = MessageDigest.getInstance("SHA-256")
         var written = 0L
@@ -942,9 +996,10 @@ class MainActivity : FlutterActivity() {
             ?: throw ExportFailure("OPEN_TEMPORARY", name)
         DigestOutputStream(BufferedOutputStream(stream, COPY_BUFFER_BYTES), digest).use { output ->
             source.inputStream().use { input ->
-                readExportChunks(input, cancellation) { buffer, size ->
+                readChunks(input, cancellation) { buffer, size ->
                     output.write(buffer, 0, size)
                     written += size
+                    onBytes(size)
                 }
             }
         }
@@ -953,7 +1008,7 @@ class MainActivity : FlutterActivity() {
         if (reportedSize != null && reportedSize != expectedSize) {
             throw ExportFailure("SIZE_MISMATCH", name)
         }
-        val stored = documentDigest(temporary, cancellation)
+        val stored = documentDigest(temporary, cancellation, onBytes)
         if (stored == null || !stored.contentEquals(digest.digest())) {
             throw ExportFailure("HASH_MISMATCH", name)
         }
@@ -1170,15 +1225,18 @@ class MainActivity : FlutterActivity() {
         }
     }.getOrNull()
 
-    private fun documentDigest(uri: Uri, cancellation: AtomicBoolean): ByteArray? {
+    private fun documentDigest(uri: Uri, cancellation: CancellationSignal, onBytes: (Int) -> Unit): ByteArray? {
         val digest = MessageDigest.getInstance("SHA-256")
         val input = runCatching { contentResolver.openInputStream(uri) }.getOrNull()
             ?: return null
         try {
             input.use { stream ->
-                readExportChunks(stream, cancellation) { buffer, size -> digest.update(buffer, 0, size) }
+                readChunks(stream, cancellation) { buffer, size ->
+                    digest.update(buffer, 0, size)
+                    onBytes(size)
+                }
             }
-        } catch (failure: SafOperationCancelled) {
+        } catch (failure: OperationCanceledException) {
             throw failure
         } catch (_: Throwable) {
             return null
@@ -1233,7 +1291,7 @@ class MainActivity : FlutterActivity() {
             deleted.add(name)
         }
         val buildUnfinished = File(File(filesRoot, "build"), "unfinished-task").exists()
-        if (activeExportCancellation.get() == null && !buildUnfinished) {
+        if (activeIoCancellation.get() == null && !buildUnfinished) {
             val journals = File(filesRoot, EXPORT_JOURNAL_DIRECTORY)
             if (isSymlink(journals)) {
                 deleteTree(journals)
@@ -1794,6 +1852,7 @@ class MainActivity : FlutterActivity() {
         private const val FONT_ASSET = "fonts/DvdaNotoCJK-Regular.ttc.xz"
         private const val RUNTIME_FONT_NAME = "DvdaNotoCJK-Regular.ttc"
         private const val COPY_BUFFER_BYTES = 512 * 1024
+        private const val PROGRESS_INTERVAL_MS = 150L
         private const val MIRROR_SPACE_MARGIN_BYTES = 64L * 1024 * 1024
         private const val EXPORT_JOURNAL_DIRECTORY = "saf-export-journals"
         private const val MIRROR_STAGING_DIRECTORY = "saf-mirror-staging"

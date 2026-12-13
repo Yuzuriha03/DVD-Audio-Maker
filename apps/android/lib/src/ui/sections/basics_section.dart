@@ -5,6 +5,7 @@ import '../../services/app_controller.dart';
 import '../../services/platform_service.dart';
 import '../../theme/app_theme.dart';
 import '../formatting.dart';
+import '../widgets/adaptive_page_columns.dart';
 import '../widgets/common.dart';
 import '../widgets/expressive.dart';
 import '../widgets/motion.dart';
@@ -305,59 +306,10 @@ class _BasicsSectionState extends State<BasicsSection> {
                   ),
           );
 
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        if (constraints.maxWidth >= 860) {
-          return Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 1200),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Expanded(
-                    flex: 5,
-                    child: StaggeredEntrance(
-                      children: <Widget>[
-                        readinessCard,
-                        if (!settings.advanced) ...<Widget>[
-                          const SizedBox(height: 16),
-                          advancedGroup,
-                        ],
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 24),
-                  Expanded(
-                    flex: 6,
-                    child: StaggeredEntrance(
-                      children: <Widget>[
-                        foldersGroup,
-                        groupGap,
-                        discGroup,
-                        if (settings.advanced) ...<Widget>[
-                          groupGap,
-                          advancedGroup,
-                        ],
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          );
-        }
-        return PageColumn(
-          children: <Widget>[
-            readinessCard,
-            groupGap,
-            foldersGroup,
-            groupGap,
-            discGroup,
-            groupGap,
-            advancedGroup,
-          ],
-        );
-      },
+    return AdaptivePageColumns(
+      secondLeadingIndex: settings.advanced ? null : 3,
+      leadingSpacing: 16,
+      children: <Widget>[readinessCard, foldersGroup, discGroup, advancedGroup],
     );
   }
 }

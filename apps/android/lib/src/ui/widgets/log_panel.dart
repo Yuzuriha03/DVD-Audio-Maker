@@ -36,7 +36,7 @@ class _LogPanelState extends State<LogPanel> {
 
   static List<String> _splitLines(String raw) {
     final trimmed = raw.trim();
-    return trimmed.isEmpty ? const <String>[] : trimmed.split('\n');
+    return trimmed.isEmpty ? <String>[] : trimmed.split('\n');
   }
 
   @override
@@ -69,7 +69,19 @@ class _LogPanelState extends State<LogPanel> {
   void didUpdateWidget(covariant LogPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.text != oldWidget.text) {
-      _lines = _splitLines(widget.text);
+      final previous = oldWidget.text;
+      if (_lines.isNotEmpty &&
+          widget.text.length > previous.length &&
+          widget.text.startsWith('\n', previous.length) &&
+          widget.text.startsWith(previous) &&
+          previous.trimRight().length == previous.length) {
+        final appended = widget.text.substring(previous.length + 1).trimRight();
+        if (appended.isNotEmpty) {
+          _lines.addAll(appended.split('\n'));
+        }
+      } else {
+        _lines = _splitLines(widget.text);
+      }
       if (_lines.isNotEmpty) {
         if (_scroll.hasClients) {
           final position = _scroll.position;

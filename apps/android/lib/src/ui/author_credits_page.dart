@@ -4,9 +4,9 @@ import 'package:material_ui/material_ui.dart';
 import '../localization/app_strings.dart';
 import '../services/platform_service.dart';
 import '../services/update_service.dart';
+import 'widgets/adaptive_page_columns.dart';
 import 'widgets/app_logo.dart';
 import 'widgets/expressive.dart';
-import 'widgets/motion.dart';
 import 'widgets/page_header.dart';
 
 /// Visible name of a bundled license file: the file name without its
@@ -431,53 +431,14 @@ class _AuthorCreditsPageState extends State<AuthorCreditsPage> {
                 28 + MediaQuery.paddingOf(context).bottom,
               ),
               sliver: SliverToBoxAdapter(
-                child: LayoutBuilder(
-                  builder: (context, constraints) {
-                    if (constraints.maxWidth >= 860) {
-                      return Center(
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 1200),
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: <Widget>[
-                              Expanded(
-                                flex: 5,
-                                child: StaggeredEntrance(
-                                  children: <Widget>[
-                                    heroCard,
-                                    groupGap,
-                                    appInfoGroup,
-                                  ],
-                                ),
-                              ),
-                              const SizedBox(width: 24),
-                              Expanded(
-                                flex: 6,
-                                child: StaggeredEntrance(
-                                  children: <Widget>[
-                                    developerGroup,
-                                    groupGap,
-                                    licensesGroup,
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      );
-                    }
-                    return PageColumn(
-                      children: <Widget>[
-                        heroCard,
-                        groupGap,
-                        developerGroup,
-                        groupGap,
-                        appInfoGroup,
-                        groupGap,
-                        licensesGroup,
-                      ],
-                    );
-                  },
+                child: AdaptivePageColumns(
+                  secondLeadingIndex: 2,
+                  children: <Widget>[
+                    heroCard,
+                    developerGroup,
+                    appInfoGroup,
+                    licensesGroup,
+                  ],
                 ),
               ),
             ),

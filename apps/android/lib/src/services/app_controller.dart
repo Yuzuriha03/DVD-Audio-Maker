@@ -203,6 +203,20 @@ class FormattedLogView {
   final String text;
   final String problemText;
   final int problems;
+
+  FormattedLogView _append(FormattedLogView additional) {
+    String join(String previous, String next) {
+      if (previous.isEmpty) return next;
+      if (next.isEmpty) return previous;
+      return '$previous\n$next';
+    }
+
+    return FormattedLogView(
+      text: join(text, additional.text),
+      problemText: join(problemText, additional.problemText),
+      problems: problems + additional.problems,
+    );
+  }
 }
 
 typedef LogFormatter = FormattedLogView Function(String language, String log);
@@ -309,7 +323,8 @@ class AppController extends ChangeNotifier {
   String? _initError;
   Timer? _pollTimer;
   Timer? _saveTimer;
-  DateTime? _startedAt;
+  Timer? _elapsedTimer;
+  bool _exporting = false;
   int _elapsedSeconds = 0;
   bool _disposed = false;
   bool _runtimePathsReady = true;
@@ -348,23 +363,31 @@ class AppController extends ChangeNotifier {
   }
 
   void _ensureLogFormatted() {
+    final language = settings.language;
+    final previous = _formattedLogSource;
+    final sameLanguage = _formattedLogLanguage == language;
+    if (sameLanguage && previous == _logText) return;
+
     if (_logText.isEmpty) {
-      _formattedLogLanguage = settings.language;
-      _formattedLogSource = '';
       _formattedLog = const FormattedLogView(
         text: '',
         problemText: '',
         problems: 0,
       );
-      return;
+    } else if (sameLanguage &&
+        previous.isNotEmpty &&
+        _logText.length > previous.length &&
+        _logText.startsWith('\n', previous.length) &&
+        _logText.startsWith(previous)) {
+      // The bridge supplies complete snapshots. Rust classifies each line
+      // independently, so only send newly appended lines back for formatting.
+      final appended = _logText.substring(previous.length + 1);
+      _formattedLog = _formattedLog._append(logFormatter(language, appended));
+    } else {
+      _formattedLog = logFormatter(language, _logText);
     }
-    if (_formattedLogLanguage == settings.language &&
-        _formattedLogSource == _logText) {
-      return;
-    }
-    _formattedLogLanguage = settings.language;
+    _formattedLogLanguage = language;
     _formattedLogSource = _logText;
-    _formattedLog = logFormatter(settings.language, _logText);
   }
 
   String get message => _message;
@@ -844,6 +867,7 @@ class AppController extends ChangeNotifier {
     final validationError = _validateAction(action);
     if (validationError != null) {
       _phase = TaskPhase.failure;
+      _progressText = '';
       _message = validationError;
       _logText = validationError;
       _notify();
@@ -875,28 +899,24 @@ class AppController extends ChangeNotifier {
       return null;
     }
     try {
+      String? inputError;
+      if (!_cancelRequested) {
+        inputError = await _ensureSourceReady();
+      }
+      if (!_stopPreparing &&
+          inputError == null &&
+          settings.audioMode == 'external') {
+        inputError = await _ensureExternalReady();
+      }
+      if (_disposed) {
+        return null;
+      }
       if (_cancelRequested) {
         _applyOutcome(action, TaskOutcome.failure(''), cancelled: true);
         return null;
       }
-      if (action != 'status' && action != 'discard') {
-        final sourceError = await _ensureSourceReady();
-        if (sourceError != null) {
-          return _failBeforeTask(sourceError);
-        }
-        if (settings.audioMode == 'external') {
-          final externalError = await _ensureExternalReady();
-          if (externalError != null) {
-            return _failBeforeTask(externalError);
-          }
-        }
-        if (_cancelRequested) {
-          _applyOutcome(action, TaskOutcome.failure(''), cancelled: true);
-          return null;
-        }
-      }
-      if (_disposed) {
-        return null;
+      if (inputError != null) {
+        return _failBeforeTask(inputError);
       }
       _startPolling();
 
@@ -1007,7 +1027,7 @@ class AppController extends ChangeNotifier {
 
   Future<void> _cancelPlatformIo() async {
     try {
-      await platform.cancelExport();
+      await platform.cancelTaskIo();
     } catch (_) {
       // The next adapter call reports a real failure.
     }
@@ -1062,6 +1082,7 @@ class AppController extends ChangeNotifier {
       if (settings.sourceStagingPath.isNotEmpty) settings.sourceStagingPath,
       if (settings.externalStagingPath.isNotEmpty) settings.externalStagingPath,
     ];
+    _exporting = true;
     try {
       return await platform.exportDirectory(
         sourcePath,
@@ -1070,6 +1091,8 @@ class AppController extends ChangeNotifier {
       );
     } catch (error) {
       return ExportResult.failure('EXPORT_EXCEPTION: $error');
+    } finally {
+      _exporting = false;
     }
   }
 
@@ -1111,14 +1134,25 @@ class AppController extends ChangeNotifier {
     _logText = '';
     _message = '';
     _diagnostics = const <AppDiagnostic>[];
-    _startedAt = DateTime.now();
-    _elapsedSeconds = 0;
+    _startElapsedTimer();
     _notify();
+  }
+
+  // The Rust poller only runs between input preparation and SAF delivery.
+  // Timer.tick includes missed ticks when Android resumes a suspended app.
+  void _startElapsedTimer() {
+    _elapsedTimer?.cancel();
+    _elapsedSeconds = 0;
+    _elapsedTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      _elapsedSeconds = timer.tick;
+      _notify();
+    });
   }
 
   TaskOutcome _failBeforeTask(String message) {
     _stopPolling();
-    _startedAt = null;
+    _elapsedTimer?.cancel();
+    _progressText = '';
     _cancelRequested = false;
     _phase = TaskPhase.failure;
     _message = message;
@@ -1136,6 +1170,8 @@ class AppController extends ChangeNotifier {
         path.startsWith('$root/saf-mirror/') &&
         !path.contains('/saf-links/');
   }
+
+  bool get _stopPreparing => _cancelRequested || _disposed;
 
   Future<String?> _ensureSourceReady() => _ensureNativeInput(
     treeUri: settings.sourceTreeUri,
@@ -1195,7 +1231,7 @@ class AppController extends ChangeNotifier {
           displayRoot,
           treeUri,
         );
-        if (collection.documents.isNotEmpty) {
+        if (!_stopPreparing && collection.documents.isNotEmpty) {
           _documentCollections.add(collection);
           apply(_safDescriptorPath);
           markClean();
@@ -1206,22 +1242,27 @@ class AppController extends ChangeNotifier {
         // Descriptor-less providers use the bounded mirror fallback below.
       }
     }
+    if (_stopPreparing) {
+      return null;
+    }
     DirectorySelection? linked;
     try {
       linked = force
           ? await platform.linkDirectory(treeUri)
           : await platform.ensureSourceLink(treeUri);
-    } on PlatformBridgeException catch (error) {
+    } catch (error) {
+      if (_stopPreparing) {
+        return null;
+      }
       apply('');
       markClean();
-      if (error.code == 'SAF_NO_SPACE') {
+      if (error is PlatformBridgeException && error.code == 'SAF_NO_SPACE') {
         return strings.sourceSpaceInsufficient;
       }
-      return error.message;
-    } catch (error) {
-      apply('');
-      markClean();
       return error.toString();
+    }
+    if (_stopPreparing) {
+      return null;
     }
     final path = linked?.nativePath ?? '';
     markClean();
@@ -1280,6 +1321,7 @@ class AppController extends ChangeNotifier {
     _total = _progressTotal;
     _progressText = strings.cleanupRetrying;
     _message = '';
+    _startElapsedTimer();
     _notify();
     try {
       final finished = await finishDeliveredTask();
@@ -1446,7 +1488,9 @@ class AppController extends ChangeNotifier {
   /// shared "failed" status. The shared Rust log formatter owns problem
   /// classification, so the dialog and task page use identical wording.
   String failureDetail(TaskOutcome outcome) {
-    final problems = outcome.log.trim().isEmpty
+    final problems = outcome.log == _logText
+        ? problemLogText.trim()
+        : outcome.log.trim().isEmpty
         ? ''
         : logFormatter(settings.language, outcome.log).problemText.trim();
     if (problems.isNotEmpty) {
@@ -1481,15 +1525,10 @@ class AppController extends ChangeNotifier {
       _failureAction = '';
     }
     _activeAction = action;
-    if (_startedAt != null) {
-      _elapsedSeconds = DateTime.now().difference(_startedAt!).inSeconds;
-      _startedAt = null;
-    }
+    _elapsedTimer?.cancel();
     _cancelRequested = false;
     _message = outcome.message;
-    if (_phase == TaskPhase.success) {
-      _progressText = '';
-    }
+    _progressText = '';
     _diagnostics = outcome.diagnostics;
     if (outcome.done > 0) {
       _done = outcome.done;
@@ -1511,9 +1550,6 @@ class AppController extends ChangeNotifier {
       }
       try {
         final progress = _bridgeProgress(lastRevision: _logRevision);
-        final elapsed = _startedAt == null
-            ? _elapsedSeconds
-            : DateTime.now().difference(_startedAt!).inSeconds;
         final String progressText;
         if (_rawProgressLanguage == settings.language &&
             _rawProgressSource == progress.text) {
@@ -1534,8 +1570,7 @@ class AppController extends ChangeNotifier {
             progress.done != _done ||
             progress.total != _total ||
             progressText != _progressText ||
-            progressLog != _logText ||
-            elapsed != _elapsedSeconds;
+            progressLog != _logText;
         final monotonic = _total <= 0
             ? progress.done >= _done
             : progress.done * _total >= _done * progress.total;
@@ -1545,7 +1580,6 @@ class AppController extends ChangeNotifier {
         }
         _progressText = progressText;
         _logText = progressLog;
-        _elapsedSeconds = elapsed;
         if (changed) {
           _notify();
         }
@@ -1617,16 +1651,21 @@ class AppController extends ChangeNotifier {
   ///
   /// The shared Rust progress still owns the final 100 after finish reports it.
   void _handleIoProgress(TaskIoProgress progress) {
-    if (!isRunning) {
+    if (!isRunning ||
+        !_exporting ||
+        _cancelRequested ||
+        progress.kind != 'export') {
       return;
     }
     final text = strings.exportProgress(progress.done, progress.total);
     var nextDone = _done;
     var nextTotal = _total;
-    if (progress.kind == 'export' && progress.total > 0) {
+    final total = progress.totalBytes ?? progress.total;
+    final done = progress.bytesDone ?? progress.done;
+    if (total > 0) {
       final span = _exportEnd - _exportStart;
-      final clamped = progress.done.clamp(0, progress.total);
-      final mapped = _exportStart + (clamped * span) ~/ progress.total;
+      final clamped = done.clamp(0, total);
+      final mapped = _exportStart + (clamped * span) ~/ total;
       nextTotal = _progressTotal;
       if (mapped > nextDone) {
         nextDone = mapped;
@@ -1701,6 +1740,7 @@ class AppController extends ChangeNotifier {
     platform.onProgress = null;
     platform.onSystemPaletteChanged = null;
     _stopPolling();
+    _elapsedTimer?.cancel();
     _saveTimer?.cancel();
     _saveTimer = null;
     super.dispose();

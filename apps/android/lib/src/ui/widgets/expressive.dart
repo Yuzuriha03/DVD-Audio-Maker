@@ -569,6 +569,9 @@ class _ConnectedButtonGroupState<T> extends State<ConnectedButtonGroup<T>>
   }
 
   void _startExit(_SegmentEntry<T> entry) {
+    if (entry.exiting) {
+      return;
+    }
     entry.exiting = true;
     entry.controller.reverseDuration = _reducedMotion
         ? Duration.zero
@@ -610,7 +613,7 @@ class _ConnectedButtonGroupState<T> extends State<ConnectedButtonGroup<T>>
     for (final entry in _entries) {
       if (nextSet.contains(entry.value)) {
         anchor = entry.value;
-      } else if (!_reducedMotion) {
+      } else if (!_reducedMotion && entry.controller.value > 0) {
         afterRemoved
             .putIfAbsent(anchor, () => <_SegmentEntry<T>>[])
             .add(entry);
@@ -638,7 +641,8 @@ class _ConnectedButtonGroupState<T> extends State<ConnectedButtonGroup<T>>
         existing.controller.duration = _reducedMotion
             ? Duration.zero
             : SpringCurve.fastSpatial.duration;
-        if (!existing.controller.isCompleted) {
+        if (existing.controller.status != AnimationStatus.forward &&
+            !existing.controller.isCompleted) {
           existing.controller.forward();
         }
         entry = existing;
@@ -736,45 +740,6 @@ class _ConnectedButtonGroupState<T> extends State<ConnectedButtonGroup<T>>
     final minWidth = widget.minSegmentWidth;
     return LayoutBuilder(
       builder: (context, constraints) {
-        final fits =
-            !constraints.hasBoundedWidth ||
-            constraints.maxWidth >=
-                activeCount * minWidth + math.max(0, activeCount - 1) * 2;
-        if (!fits) {
-          // Even grid of standalone pills, so long option lists such as the
-          // six sample rates stay compact on phones.
-          final perRow = math.max(
-            1,
-            ((constraints.maxWidth + 8) / (minWidth + 8)).floor(),
-          );
-          return Column(
-            children: <Widget>[
-              for (
-                var start = 0;
-                start < activeCount;
-                start += perRow
-              ) ...<Widget>[
-                if (start > 0) const SizedBox(height: 8),
-                Row(
-                  children: <Widget>[
-                    for (var column = 0; column < perRow; column++) ...<Widget>[
-                      if (column > 0) const SizedBox(width: 8),
-                      Expanded(
-                        child: start + column < activeCount
-                            ? _segment(
-                                activeEntries[start + column],
-                                _SegmentPosition.alone,
-                              )
-                            : const SizedBox.shrink(),
-                      ),
-                    ],
-                  ],
-                ),
-              ],
-            ],
-          );
-        }
-
         if (!constraints.hasBoundedWidth) {
           return SizedBox(
             height: _SegmentState.height,
@@ -790,104 +755,128 @@ class _ConnectedButtonGroupState<T> extends State<ConnectedButtonGroup<T>>
           );
         }
 
+        final width = constraints.maxWidth;
+        bool fits(int count) =>
+            width >= count * minWidth + math.max(0, count - 1) * 2;
+
+        // A grid reflows whole rows. Fade between the two layouts and animate
+        // their height instead of squeezing a departing grid item into the row.
+        final entries = fits(_entries.length) ? _entries : activeEntries;
+        final grid = !fits(activeCount)
+            ? _buildGrid(activeEntries, width)
+            : null;
         return AnimatedBuilder(
           animation: Listenable.merge(<Listenable>[
-            for (final entry in _entries) entry.controller,
+            if (grid == null)
+              for (final entry in entries) entry.controller,
           ]),
           builder: (context, _) => SpringValue(
             value: _pressedValue == null ? 0.0 : 1.0,
             spring: SpringCurve.fastSpatial,
-            builder: (context, press, _) {
-              final count = _entries.length;
-              if (count == 0) {
-                return const SizedBox(height: _SegmentState.height);
-              }
-              final presences = <double>[
-                for (final entry in _entries)
-                  entry.presence.value.clamp(0.0, 1.3),
-              ];
-              final gaps = <double>[
-                for (var i = 0; i < count; i++)
-                  i == 0
-                      ? 0.0
-                      : 2.0 * math.min(presences[i - 1], presences[i]).clamp(0.0, 1.0),
-              ];
-              var totalGap = 0.0;
-              for (final gap in gaps) {
-                totalGap += gap;
-              }
-              final availableWidth = math.max(
-                0.0,
-                constraints.maxWidth - totalGap,
-              );
-              final weights = <double>[];
-              var totalWeight = 0.0;
-              for (var i = 0; i < count; i++) {
-                final entry = _entries[i];
-                final double pressWeight;
-                if (entry.exiting ||
-                    _lastPressedValue == null ||
-                    activeCount <= 1) {
-                  pressWeight = 1.0;
-                } else if (entry.value == _lastPressedValue) {
-                  pressWeight = 1.0 + _pressGrowth * (activeCount - 1) * press;
-                } else {
-                  pressWeight = 1.0 - _pressGrowth * press;
-                }
-                final w = math.max(0.0, presences[i] * pressWeight);
-                weights.add(w);
-                totalWeight += w;
-              }
-
-              final widths = <double>[
-                for (final w in weights)
-                  totalWeight > 0 ? availableWidth * (w / totalWeight) : 0.0,
-              ];
-              var expandIndex = count - 1;
-              for (var i = count - 1; i >= 0; i--) {
-                if (!_entries[i].exiting && widths[i] > 0) {
-                  expandIndex = i;
-                  break;
-                }
-              }
-
-              return SizedBox(
-                height: _SegmentState.height,
-                child: Row(
-                  children: <Widget>[
-                    for (var i = 0; i < count; i++) ...<Widget>[
-                      if (gaps[i] > 0) SizedBox(width: gaps[i]),
-                      if (i == expandIndex && !_entries[i].exiting)
-                        Expanded(
-                          child: _buildSegmentCell(
-                            _entries[i],
-                            _positionFor(i, count),
-                            availableWidth,
-                            activeCount,
-                            expand: true,
-                            targetWidth: widths[i],
-                          ),
-                        )
-                      else
-                        SizedBox(
-                          width: widths[i],
-                          child: _buildSegmentCell(
-                            _entries[i],
-                            _positionFor(i, count),
-                            availableWidth,
-                            activeCount,
-                            expand: false,
-                            targetWidth: widths[i],
-                          ),
-                        ),
-                    ],
-                  ],
-                ),
-              );
-            },
+            builder: (context, press, _) => FadeThroughSwap(
+              animateSize: true,
+              enterOffset: Offset.zero,
+              child: grid ?? _buildRow(entries, activeCount, width, press),
+            ),
           ),
         );
       },
+    );
+  }
+
+  Widget _buildGrid(List<_SegmentEntry<T>> entries, double width) {
+    final perRow = math.max(
+      1,
+      ((width + 8) / (widget.minSegmentWidth + 8)).floor(),
+    );
+    return Column(
+      key: ValueKey((perRow, entries.length)),
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        for (
+          var start = 0;
+          start < entries.length;
+          start += perRow
+        ) ...<Widget>[
+          if (start > 0) const SizedBox(height: 8),
+          Row(
+            children: <Widget>[
+              for (var column = 0; column < perRow; column++) ...<Widget>[
+                if (column > 0) const SizedBox(width: 8),
+                Expanded(
+                  child: start + column < entries.length
+                      ? _segment(
+                          entries[start + column],
+                          _SegmentPosition.alone,
+                        )
+                      : const SizedBox.shrink(),
+                ),
+              ],
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildRow(
+    List<_SegmentEntry<T>> entries,
+    int activeCount,
+    double width,
+    double press,
+  ) {
+    final count = entries.length;
+    if (count == 0) {
+      return const SizedBox(height: _SegmentState.height);
+    }
+    final presences = <double>[
+      for (final entry in entries) entry.presence.value.clamp(0.0, 1.3),
+    ];
+    final gaps = <double>[
+      for (var i = 0; i < count; i++)
+        i == 0
+            ? 0.0
+            : 2.0 * math.min(presences[i - 1], presences[i]).clamp(0.0, 1.0),
+    ];
+    var totalGap = 0.0;
+    for (final gap in gaps) {
+      totalGap += gap;
+    }
+    final availableWidth = math.max(0.0, width - totalGap);
+    // Relative widths let the fading row obey the new constraints even if a
+    // window resize makes it considerably narrower in a single frame.
+    final flexes = <int>[];
+    for (var i = 0; i < count; i++) {
+      final entry = entries[i];
+      final double pressWeight;
+      if (entry.exiting || _lastPressedValue == null || activeCount <= 1) {
+        pressWeight = 1.0;
+      } else if (entry.value == _lastPressedValue) {
+        pressWeight = 1.0 + _pressGrowth * (activeCount - 1) * press;
+      } else {
+        pressWeight = 1.0 - _pressGrowth * press;
+      }
+      flexes.add(math.max(1, (presences[i] * pressWeight * 10000).round()));
+    }
+
+    return SizedBox(
+      height: _SegmentState.height,
+      child: Row(
+        children: <Widget>[
+          for (var i = 0; i < count; i++) ...<Widget>[
+            if (gaps[i] > 0) SizedBox(width: gaps[i]),
+            Expanded(
+              flex: flexes[i],
+              child: _buildSegmentCell(
+                entries[i],
+                _positionFor(i, count),
+                availableWidth,
+                activeCount,
+              ),
+            ),
+          ],
+        ],
+      ),
     );
   }
 
@@ -895,10 +884,8 @@ class _ConnectedButtonGroupState<T> extends State<ConnectedButtonGroup<T>>
     _SegmentEntry<T> entry,
     _SegmentPosition position,
     double availableWidth,
-    int activeCount, {
-    required bool expand,
-    required double targetWidth,
-  }) {
+    int activeCount,
+  ) {
     final segment = _segment(entry, position);
     final animatingPresence =
         entry.exiting ||
@@ -967,6 +954,9 @@ class _SegmentState extends State<_Segment> {
     if (widget.selected) {
       return _full;
     }
+    if (widget.position == _SegmentPosition.alone) {
+      return widget.pressed ? 14 : _full;
+    }
     return widget.pressed ? 4 : 8;
   }
 
@@ -982,10 +972,8 @@ class _SegmentState extends State<_Segment> {
         left: corner,
         right: full,
       ),
-      _SegmentPosition.middle => BorderRadius.all(corner),
-      _SegmentPosition.alone => BorderRadius.all(
-        Radius.circular(widget.pressed && !widget.selected ? 14 : _full),
-      ),
+      _SegmentPosition.middle ||
+      _SegmentPosition.alone => BorderRadius.all(corner),
     };
   }
 
@@ -1004,11 +992,13 @@ class _SegmentState extends State<_Segment> {
       foreground = scheme.onSurface.withAlpha(97);
     }
     return Semantics(
+      container: true,
       button: true,
       selected: selected,
       enabled: enabled,
       inMutuallyExclusiveGroup: true,
       label: widget.label,
+      onTap: widget.onPressed,
       excludeSemantics: true,
       child: SpringValue(
         value: _innerTarget,
@@ -1046,11 +1036,7 @@ class _SegmentState extends State<_Segment> {
                 } else if (widget.icon != null && constraints.maxWidth >= 96) {
                   leadingIcon = Padding(
                     padding: const EdgeInsets.only(right: 6),
-                    child: Icon(
-                      widget.icon,
-                      size: 18,
-                      color: foreground,
-                    ),
+                    child: Icon(widget.icon, size: 18, color: foreground),
                   );
                 } else {
                   leadingIcon = const SizedBox.shrink();
@@ -1060,14 +1046,14 @@ class _SegmentState extends State<_Segment> {
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: <Widget>[
-                      AnimatedSize(
-                        duration: springDuration(
-                          context,
-                          SpringCurve.fastSpatial,
+                      if (reduceMotion(context))
+                        leadingIcon
+                      else
+                        AnimatedSize(
+                          duration: SpringCurve.fastSpatial.duration,
+                          curve: SpringCurve.fastSpatial,
+                          child: leadingIcon,
                         ),
-                        curve: SpringCurve.fastSpatial,
-                        child: leadingIcon,
-                      ),
                       Flexible(
                         child: AnimatedDefaultTextStyle(
                           duration: springDuration(
@@ -1541,6 +1527,16 @@ class ExpressiveSplitMenuItem {
   final bool destructive;
 }
 
+/// Handles both touch and accessibility activation on split buttons and FABs.
+void toggleSplitMenu(MenuController controller) {
+  HapticFeedback.selectionClick();
+  if (controller.isOpen) {
+    controller.close();
+  } else {
+    controller.open();
+  }
+}
+
 /// Material 3 Expressive split button: primary capsule + 2dp gap + morphing
 /// trailing dropdown trigger with rotating chevron.
 class ExpressiveSplitButton extends StatefulWidget {
@@ -1600,10 +1596,17 @@ class _ExpressiveSplitButtonState extends State<ExpressiveSplitButton> {
         ? fullRadius
         : (_trailingPressed ? 12.0 : fullRadius);
 
+    void activate() {
+      HapticFeedback.mediumImpact();
+      widget.onPressed!();
+    }
+
     final leadingButton = Semantics(
+      container: true,
       button: true,
       enabled: enabled,
       label: widget.label,
+      onTap: enabled ? activate : null,
       excludeSemantics: true,
       child: SpringValue(
         value: _leadingPressed && !reduced ? 0.97 : 1.0,
@@ -1631,12 +1634,7 @@ class _ExpressiveSplitButtonState extends State<ExpressiveSplitButton> {
             child: child,
           ),
           child: InkWell(
-            onTap: enabled
-                ? () {
-                    HapticFeedback.mediumImpact();
-                    widget.onPressed!();
-                  }
-                : null,
+            onTap: enabled ? activate : null,
             onHighlightChanged: enabled
                 ? (value) => setState(() => _leadingPressed = value)
                 : null,
@@ -1707,9 +1705,11 @@ class _ExpressiveSplitButtonState extends State<ExpressiveSplitButton> {
           ),
       ],
       builder: (context, controller, child) => Semantics(
+        container: true,
         button: true,
         enabled: menuEnabled,
         label: MaterialLocalizations.of(context).showMenuTooltip,
+        onTap: menuEnabled ? () => toggleSplitMenu(controller) : null,
         excludeSemantics: true,
         child: SpringValue(
           value: trailingInner,
@@ -1732,16 +1732,7 @@ class _ExpressiveSplitButtonState extends State<ExpressiveSplitButton> {
             child: child,
           ),
           child: InkWell(
-            onTap: menuEnabled
-                ? () {
-                    HapticFeedback.selectionClick();
-                    if (controller.isOpen) {
-                      controller.close();
-                    } else {
-                      controller.open();
-                    }
-                  }
-                : null,
+            onTap: menuEnabled ? () => toggleSplitMenu(controller) : null,
             onHighlightChanged: menuEnabled
                 ? (value) => setState(() => _trailingPressed = value)
                 : null,

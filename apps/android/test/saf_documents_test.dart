@@ -1,7 +1,75 @@
+import 'dart:async';
+
 import 'package:dvda_maker/src/services/saf_documents.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:saf/saf.dart';
+
+class _PendingSaf extends Saf {
+  final entries = StreamController<SafWalkEntry>();
+  final opening = Completer<void>();
+  final secondFile = Completer<SafOpenFd>();
+  final closed = <int>[];
+
+  @override
+  Stream<SafWalkEntry> walk(String dirUri) => entries.stream;
+
+  @override
+  Future<SafOpenFd> openFileDescriptor(String uri, String mode) async {
+    if (uri.endsWith('1.flac')) {
+      return const SafOpenFd(fd: 1, path: '/proc/self/fd/1');
+    }
+    opening.complete();
+    return secondFile.future;
+  }
+
+  @override
+  Future<void> closeFileDescriptor(int fd) async {
+    closed.add(fd);
+  }
+}
 
 void main() {
+  test('cancellation ends a scan while waiting for the next entry', () async {
+    final saf = _PendingSaf();
+    addTearDown(saf.entries.close);
+    final adapter = SafDocumentAdapter(saf: saf);
+    final scan = adapter.openTree('/music', 'content://tree');
+    final stopped = expectLater(scan, throwsStateError);
+    await adapter.cancel();
+    await stopped;
+    expect(saf.entries.hasListener, isFalse);
+  });
+
+  test('cancellation releases existing descriptors and late results', () async {
+    final saf = _PendingSaf();
+    addTearDown(saf.entries.close);
+    final adapter = SafDocumentAdapter(saf: saf);
+    final scan = adapter.openTree('/music', 'content://tree');
+    for (final name in ['1.flac', '2.flac']) {
+      saf.entries.add(
+        SafWalkEntry(
+          relativePath: name,
+          file: SafDocumentFile(
+            uri: 'content://tree/$name',
+            name: name,
+            isDir: false,
+            length: 10,
+            lastModified: 0,
+          ),
+        ),
+      );
+    }
+    await saf.opening.future;
+    final stopped = expectLater(scan, throwsStateError);
+    await adapter.cancel();
+    await stopped;
+    expect(saf.closed, [1]);
+    saf.secondFile.complete(const SafOpenFd(fd: 2, path: '/proc/self/fd/2'));
+    await Future<void>.delayed(Duration.zero);
+    expect(saf.closed, [1, 2]);
+    expect(saf.entries.hasListener, isFalse);
+  });
+
   test('descriptor collections preserve logical and native paths', () {
     const document = SafNativeDocument(
       uri: 'content://source/01.flac',

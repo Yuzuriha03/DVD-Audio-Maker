@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../../services/app_controller.dart';
 import '../../theme/app_theme.dart';
+import '../widgets/adaptive_page_columns.dart';
 import '../widgets/expressive.dart';
 import '../widgets/log_panel.dart';
 import '../widgets/motion.dart';
@@ -147,26 +148,7 @@ class _TaskSectionState extends State<TaskSection> {
       onExport: () => _exportLog(context),
       onFullscreen: () => _openFullscreenLog(context),
     );
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        if (constraints.maxWidth >= 860) {
-          return Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 1200),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Expanded(flex: 5, child: status),
-                  const SizedBox(width: 24),
-                  Expanded(flex: 6, child: log),
-                ],
-              ),
-            ),
-          );
-        }
-        return PageColumn(children: <Widget>[status, groupGap, log]);
-      },
-    );
+    return AdaptivePageColumns(children: <Widget>[status, log]);
   }
 
   List<Widget> _notes() {

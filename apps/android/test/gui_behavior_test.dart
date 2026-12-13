@@ -1734,15 +1734,35 @@ offer you this license, and
         ..fakeFraction = 0.375
         ..fakeProgressText = 'Encoding track 56/149';
       controller.notify();
-      for (var i = 0; i < 8; i++) {
-        await tester.pump(const Duration(milliseconds: 50));
-        expect(tester.getSize(visualSwap).height, closeTo(176.0, 0.5));
+      await tester.pump();
+      final progress = find.byType(WavyCircularProgress);
+      final ringState = tester.state(progress);
+      double paintedValue() {
+        final paint = find.descendant(
+          of: progress,
+          matching: find.byType(CustomPaint),
+        );
+        final dynamic arc = tester.widget<CustomPaint>(paint.first).painter;
+        return arc.value as double;
       }
-      final ring = tester.widget<WavyCircularProgress>(
-        find.byType(WavyCircularProgress),
-      );
-      expect(ring.value, 0.375);
+
+      var last = 0.0;
+      for (final ms in [80, 20, 100, 100, 10, 10, 100, 400]) {
+        await tester.pump(Duration(milliseconds: ms));
+        expect(tester.getSize(visualSwap).height, closeTo(176.0, 0.5));
+        expect(tester.state(progress), same(ringState));
+        expect(paintedValue(), greaterThanOrEqualTo(last));
+        last = paintedValue();
+      }
+      expect(last, closeTo(0.375, 0.001));
       expect(find.text('Encoding track 56/149'), findsOneWidget);
+      controller.running = false;
+      controller.notify();
+      await tester.pump();
+      expect(tester.state(progress), same(ringState));
+      expect(paintedValue(), closeTo(last, 0.001));
+      await tester.pumpAndSettle();
+      expect(progress, findsNothing);
     },
   );
 }
