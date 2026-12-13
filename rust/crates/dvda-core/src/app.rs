@@ -3,7 +3,7 @@
 //! retained only as explicit developer/automation overrides; `config.env` is
 //! never discovered or parsed.
 use crate::{build, config_files, options, preparation, verify};
-use dvda_native::media::Callbacks;
+use dvda_native::media::{Callbacks, ProgressScope};
 use serde_json::{Map, Value, json};
 use std::{
     env,
@@ -650,6 +650,16 @@ pub fn run_prepare(
 /// Returns an error if task options or the build log cannot be created, job
 /// configuration or the PCM signature cannot be obtained, or source preparation
 /// fails. Build and verification execution failures are reported in the outcome.
+const fn build_progress_splits(standalone: bool, dry_run: bool) -> (u64, u64) {
+    if !standalone {
+        (1, 100)
+    } else if dry_run {
+        (6, 100)
+    } else {
+        (6, 82)
+    }
+}
+
 pub fn run_build(
     options: &AppOptions,
     dry_run: bool,
@@ -695,11 +705,19 @@ pub fn run_build(
                 && cfg!(feature = "rust-mlp"),
         });
     }
-    preparation::pipeline::ensure_ready(&preparation, &mut callbacks)
-        .map_err(|failure| failure.message)?;
-    let mut result = build::execute(options.build_job(dry_run)?, &mut callbacks);
+    let (prepare_end, build_end) = build_progress_splits(standalone, dry_run);
+    {
+        let mut prepare_progress = ProgressScope::new(&mut callbacks, 0, prepare_end);
+        preparation::pipeline::ensure_ready(&preparation, &mut prepare_progress)
+            .map_err(|failure| failure.message)?;
+    }
+    let mut result = {
+        let mut build_progress = ProgressScope::new(&mut callbacks, prepare_end, build_end);
+        build::execute(options.build_job(dry_run)?, &mut build_progress)
+    };
     if standalone && result.succeeded && !dry_run {
-        let verification = verify::execute(options.verify_job()?, &mut callbacks);
+        let mut verify_progress = ProgressScope::new(&mut callbacks, build_end, 100);
+        let verification = verify::execute(options.verify_job()?, &mut verify_progress);
         result.succeeded = verification.succeeded;
         result.diagnostics.extend(verification.diagnostics);
         if result.succeeded {
@@ -740,9 +758,15 @@ pub fn run_verify_mode(
     if matches!(mode, verify::Mode::Capacity | verify::Mode::Timeline) {
         return Ok(verify::execute_mode(options.verify_job()?, mode, callbacks));
     }
-    preparation::pipeline::ensure_ready(&options.prepare_job(false)?, callbacks)
-        .map_err(|failure| failure.message)?;
-    let planned = build::execute(options.build_job(true)?, callbacks);
+    {
+        let mut prepare_progress = ProgressScope::new(callbacks, 0, 10);
+        preparation::pipeline::ensure_ready(&options.prepare_job(false)?, &mut prepare_progress)
+            .map_err(|failure| failure.message)?;
+    }
+    let planned = {
+        let mut plan_progress = ProgressScope::new(callbacks, 10, 20);
+        build::execute(options.build_job(true)?, &mut plan_progress)
+    };
     if !planned.succeeded {
         return Err("Cannot reconstruct verification references from the selected sources".into());
     }
@@ -750,11 +774,12 @@ pub fn run_verify_mode(
         .index_path
         .ok_or("Missing reconstructed verification index")?;
     let index = preparation::state::read_json(Path::new(&path)).map_err(|e| e.message)?;
+    let mut verify_progress = ProgressScope::new(callbacks, 20, 100);
     Ok(verify::execute_source_reference(
         options.verify_job()?,
         mode,
         index,
-        callbacks,
+        &mut verify_progress,
     ))
 }
 
@@ -1307,5 +1332,35 @@ mod tests {
         assert!(!same_folder_live.has_unfinished_task());
 
         let _ = std::fs::remove_dir_all(&build);
+    }
+
+    #[test]
+    fn build_progress_splits_prevent_ensure_ready_from_saturating_build_stage() {
+        assert_eq!(build_progress_splits(false, false), (1, 100));
+        assert_eq!(build_progress_splits(true, true), (6, 100));
+        assert_eq!(build_progress_splits(true, false), (6, 82));
+
+        #[derive(Default)]
+        struct Capture(Vec<(u64, u64)>);
+        impl Callbacks for Capture {
+            fn emit(&mut self, _: i32, _: &str) {}
+            fn cancelled(&mut self) -> bool {
+                false
+            }
+            fn progress(&mut self, completed: u64, total: u64) {
+                self.0.push((completed, total));
+            }
+        }
+        let mut capture = Capture::default();
+        let (prepare_end, build_end) = build_progress_splits(false, false);
+        {
+            let mut scope = ProgressScope::new(&mut capture, 0, prepare_end);
+            scope.progress(149, 149);
+        }
+        {
+            let mut scope = ProgressScope::new(&mut capture, prepare_end, build_end);
+            scope.progress(50, 100);
+        }
+        assert_eq!(capture.0, [(100, 10_000), (5050, 10_000)]);
     }
 }
