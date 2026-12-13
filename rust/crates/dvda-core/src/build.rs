@@ -1206,8 +1206,8 @@ mod tests {
         }
         channel.drain_prefetch();
         let mut events = Events::default();
-        assert!(events.logs.is_empty());
-        assert!(events.progress.is_empty());
+        assert_eq!(events.logs, [] as [String; 0]);
+        assert_eq!(events.progress, [] as [(u64, u64); 0]);
         assert!(channel.assets.borrow().is_none());
         send.send(MenuEvent::Finished(MenuAssets {
             result: Ok(vec!["ready".into()]),
