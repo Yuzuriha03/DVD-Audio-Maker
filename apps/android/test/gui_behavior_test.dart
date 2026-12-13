@@ -1647,6 +1647,26 @@ offer you this license, and
         tester.element(find.byType(TaskSection)),
       );
       expect(resetScrollable.position.pixels, 0.0);
+
+      // Also verify restarting while already scrolled down on the Task tab.
+      await controller.cancelAndWait();
+      await tester.pumpAndSettle();
+      final stayScrollable = Scrollable.of(
+        tester.element(find.byType(TaskSection)),
+      );
+      stayScrollable.position.jumpTo(
+        stayScrollable.position.maxScrollExtent.clamp(0.0, 220.0),
+      );
+      await tester.pumpAndSettle();
+      expect(stayScrollable.position.pixels, greaterThan(0));
+
+      await controller.runAction('build');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      final restartedScrollable = Scrollable.of(
+        tester.element(find.byType(TaskSection)),
+      );
+      expect(restartedScrollable.position.pixels, 0.0);
     },
   );
 }

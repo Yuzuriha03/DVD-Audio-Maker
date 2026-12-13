@@ -1152,6 +1152,8 @@ mod tests {
                 parent: &mut recorded,
                 disc: 1,
                 total: 1,
+                progress_start: 50_000,
+                progress_end: 97_000,
                 oversized: 0,
                 coordinate_warnings: 0,
                 phase: "",

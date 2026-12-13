@@ -151,6 +151,14 @@ fn failed(message: String) -> GuiOutcome {
     }
 }
 
+const fn stage_ranges(platform_delivery: bool) -> ((u64, u64), (u64, u64)) {
+    if platform_delivery {
+        (PLATFORM_BUILD_RANGE, PLATFORM_VERIFY_RANGE)
+    } else {
+        (BUILD_RANGE, BUILD_VERIFY_RANGE)
+    }
+}
+
 /// Runs one GUI task action with the shared stage order and progress ranges.
 #[must_use]
 pub fn run_command(base: &AppOptions, callbacks: &mut dyn GuiCallbacks) -> GuiOutcome {
@@ -196,16 +204,7 @@ pub fn run_build_sequence(base: &AppOptions, callbacks: &mut dyn GuiCallbacks) -
             pending_delivery: false,
         };
     }
-    let build_range = if platform_delivery {
-        PLATFORM_BUILD_RANGE
-    } else {
-        BUILD_RANGE
-    };
-    let verify_range = if platform_delivery {
-        PLATFORM_VERIFY_RANGE
-    } else {
-        BUILD_VERIFY_RANGE
-    };
+    let (build_range, verify_range) = stage_ranges(platform_delivery);
     callbacks.set_progress_range(build_range.0, build_range.1);
     let result = match app::run_build(&options, false, callbacks.as_callbacks()) {
         Ok(result) => result,
