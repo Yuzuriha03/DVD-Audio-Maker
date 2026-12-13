@@ -286,31 +286,37 @@ void main() {
               alignment: Alignment.topCenter,
               child: SizedBox(
                 width: 300,
-                child: StatefulBuilder(
-                  builder: (context, setState) {
-                    rebuild = setState;
-                    return FadeThroughSwap(
-                      animateSize: true,
-                      clipBehavior: Clip.none,
-                      alignment: Alignment.center,
-                      enterOffset: Offset.zero,
-                      child: expanded
-                          ? const Center(
-                              key: ValueKey<String>('progress'),
-                              child: SizedBox.square(
-                                key: ValueKey<String>('ring'),
-                                dimension: 176,
-                              ),
-                            )
-                          : const Center(
-                              key: ValueKey<String>('idle'),
-                              child: SizedBox.square(
-                                key: ValueKey<String>('badge'),
-                                dimension: 112,
-                              ),
-                            ),
-                    );
-                  },
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    StatefulBuilder(
+                      builder: (context, setState) {
+                        rebuild = setState;
+                        return FadeThroughSwap(
+                          animateSize: true,
+                          clipBehavior: Clip.none,
+                          alignment: Alignment.center,
+                          enterOffset: Offset.zero,
+                          child: expanded
+                              ? const Center(
+                                  key: ValueKey<String>('progress'),
+                                  child: SizedBox.square(
+                                    key: ValueKey<String>('ring'),
+                                    dimension: 176,
+                                  ),
+                                )
+                              : const Center(
+                                  key: ValueKey<String>('idle'),
+                                  child: SizedBox.square(
+                                    key: ValueKey<String>('badge'),
+                                    dimension: 112,
+                                  ),
+                                ),
+                        );
+                      },
+                    ),
+                  ],
                 ),
               ),
             ),
