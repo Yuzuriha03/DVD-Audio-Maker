@@ -10,6 +10,5 @@
 
 # Build, Clippy, and Test Execution Policy
 
-- All `cargo` build, check, `clippy`, test, and packaging commands run on **GitHub Actions** (`CI Build & Check` / `Release`) by default.
-- Do **not** run local `cargo build`, `cargo check`, `cargo clippy`, `cargo test`, `tools/win-build/cargo-msvc.ps1`, or `tools/win-build/test-rust-workflow.ps1` unless the user explicitly asks for a local run.
+- Run all Cargo commands exclusively on **GitHub Actions**, as specified in [AGENTS.md](../AGENTS.md). This includes scripts that invoke Cargo, such as `tools/android/build-flutter.ps1`, `tools/win-build/cargo-msvc.ps1`, and `tools/win-build/test-rust-workflow.ps1`.
 - Locally, restrict work to editing source files, inspecting Git history/state, and optional lightweight `rustfmt --check`; commit and push (with user authorization) to let GitHub Actions run full compilation, Clippy, unit tests, and artifact builds.
