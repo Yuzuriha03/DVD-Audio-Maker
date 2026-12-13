@@ -81,6 +81,16 @@ class MainActivity : FlutterActivity() {
     private var methodChannel: MethodChannel? = null
     private val activeIoCancellation = AtomicReference<CancellationSignal?>(null)
 
+    override fun getFlutterEngineFlags(): List<String> {
+        val flags = super.getFlutterEngineFlags()
+        // On WSA, Impeller GLES can leave the rail and page body black after
+        // a cold start. Select Skia before the first Flutter engine starts.
+        if (Build.MANUFACTURER != "Microsoft Corporation" || Build.DEVICE != "windows_x86_64") {
+            return flags
+        }
+        return flags.filterNot { it.startsWith("--enable-impeller=") } + "--enable-impeller=false"
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
