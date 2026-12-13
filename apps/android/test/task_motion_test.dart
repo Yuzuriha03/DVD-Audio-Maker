@@ -5,6 +5,7 @@ import 'package:dvda_maker/src/services/platform_service.dart';
 import 'package:dvda_maker/src/services/settings_store.dart';
 import 'package:dvda_maker/src/theme/app_theme.dart';
 import 'package:dvda_maker/src/ui/sections/task_section.dart';
+import 'package:dvda_maker/src/ui/widgets/expressive.dart';
 import 'package:dvda_maker/src/ui/widgets/expressive_navigation.dart';
 import 'package:dvda_maker/src/ui/widgets/log_panel.dart';
 import 'package:dvda_maker/src/ui/widgets/motion.dart';
@@ -49,10 +50,13 @@ Future<_Task> _task() async {
   return controller;
 }
 
-Widget _section(_Task task) => MaterialApp(
+Widget _section(_Task task, {bool reduced = false}) => MaterialApp(
   theme: AppTheme.light(),
-  home: Scaffold(
-    body: SingleChildScrollView(child: TaskSection(controller: task)),
+  home: MediaQuery(
+    data: MediaQueryData(disableAnimations: reduced),
+    child: Scaffold(
+      body: SingleChildScrollView(child: TaskSection(controller: task)),
+    ),
   ),
 );
 
@@ -133,6 +137,95 @@ void main() {
     expect(find.text(task.strings.diagnosticsLabel), findsNothing);
     expect(tester.getTopLeft(find.byType(LogPanel)).dy, closeTo(initial, .01));
   });
+
+  testWidgets(
+    'diagnostic rows animate growth, removal and the former last corners',
+    (tester) async {
+      final task = await _task();
+      const a = AppDiagnostic(code: 'A', message: 'First');
+      const b = AppDiagnostic(code: 'B', message: 'Second');
+      const c = AppDiagnostic(code: 'C', message: 'Third');
+
+      Future<void> show(
+        List<AppDiagnostic> items, {
+        bool reduced = false,
+      }) async {
+        task.diagnostics = items;
+        await tester.pumpWidget(_section(task, reduced: reduced));
+      }
+
+      final first = find.text('A: First');
+      final second = find.text('B: Second');
+      final third = find.text('C: Third');
+      final group = find.ancestor(
+        of: first,
+        matching: find.byType(SettingsGroup),
+      );
+      double height() => tester.getSize(group).height;
+      final surface = find
+          .ancestor(of: first, matching: find.byType(Material))
+          .first;
+      double radius() {
+        final border =
+            tester.widget<Material>(surface).shape! as RoundedRectangleBorder;
+        return border.borderRadius.resolve(TextDirection.ltr).bottomLeft.x;
+      }
+
+      await show([a]);
+      await tester.pumpAndSettle();
+      final single = height();
+      expect(radius(), SettingsGroup.outerRadius);
+      final original = tester.element(surface);
+      await show([a, b, c]);
+      expect(tester.element(surface), same(original));
+      expect(height(), closeTo(single, .01));
+      expect(radius(), SettingsGroup.outerRadius);
+      await tester.pump(const Duration(milliseconds: 32));
+      final growing = height();
+      expect(radius(), inExclusiveRange(6.0, 24.0));
+      await tester.pumpAndSettle();
+      final expanded = height();
+      expect(growing, inExclusiveRange(single, expanded));
+      expect(radius(), SettingsGroup.innerRadius);
+
+      await show([a]);
+      expect(height(), closeTo(expanded, .01));
+      await tester.pump(const Duration(milliseconds: 32));
+      expect(height(), inExclusiveRange(single, expanded));
+      expect(radius(), inExclusiveRange(6.0, 24.0));
+      await tester.pumpAndSettle();
+      expect(height(), closeTo(single, .01));
+      expect(radius(), SettingsGroup.outerRadius);
+
+      await show([a, b]);
+      await tester.pump(const Duration(milliseconds: 32));
+      final interrupted = height();
+      await show([a]);
+      expect(height(), closeTo(interrupted, .01));
+      await tester.pump(const Duration(milliseconds: 16));
+      await show([a, c]);
+      await tester.pumpAndSettle();
+      expect(second, findsNothing);
+      expect(third, findsOneWidget);
+
+      await show([a, b]);
+      await tester.pump(const Duration(milliseconds: 32));
+      expect(_opacity(tester, third), inExclusiveRange(0, 1));
+      await tester.pumpAndSettle();
+      expect(second, findsOneWidget);
+      expect(third, findsNothing);
+
+      await show([a], reduced: true);
+      expect(height(), closeTo(single, .01));
+      expect(radius(), SettingsGroup.outerRadius);
+      await show([a, b, c], reduced: true);
+      expect(height(), closeTo(expanded, .01));
+      expect(radius(), SettingsGroup.innerRadius);
+      await show([], reduced: true);
+      expect(first, findsNothing);
+      expect(find.text(task.strings.diagnosticsLabel), findsNothing);
+    },
+  );
 
   testWidgets('status and detail ink move with the task surface', (
     tester,

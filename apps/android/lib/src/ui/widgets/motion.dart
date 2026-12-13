@@ -21,30 +21,83 @@ Future<T?> showExpressiveDialog<T>({
   required WidgetBuilder builder,
   bool barrierDismissible = true,
 }) {
-  final reduced = reduceMotion(context);
-  return showDialog<T>(
-    context: context,
-    barrierDismissible: barrierDismissible,
-    animationStyle: reduced
-        ? AnimationStyle.noAnimation
-        : AnimationStyle(
-            duration: SpringCurve.fastSpatial.duration,
-            curve: SpringCurve.fastEffects,
-            reverseCurve: SpringCurve.fastEffects.flipped,
-          ),
-    builder: (context) {
-      final animation = ModalRoute.of(context)?.animation;
-      if (animation == null || reduced) return builder(context);
-      return ScaleTransition(
-        scale: animation.drive(
-          Tween<double>(
-            begin: 0.92,
-            end: 1,
-          ).chain(CurveTween(curve: SpringCurve.fastSpatial)),
-        ),
-        child: builder(context),
-      );
+  final navigator = Navigator.of(context, rootNavigator: true);
+  return navigator.push<T>(
+    _ExpressiveDialogRoute<T>(
+      context: context,
+      builder: builder,
+      barrierDismissible: barrierDismissible,
+      themes: InheritedTheme.capture(from: context, to: navigator.context),
+      reduced: reduceMotion(context),
+    ),
+  );
+}
+
+class _ExpressiveDialogRoute<T> extends DialogRoute<T> {
+  _ExpressiveDialogRoute({
+    required super.context,
+    required super.builder,
+    required super.barrierDismissible,
+    required super.themes,
+    required this.reduced,
+  }) : super(
+         traversalEdgeBehavior: TraversalEdgeBehavior.closedLoop,
+         barrierColor:
+             DialogTheme.of(context).barrierColor ??
+             Theme.of(context).dialogTheme.barrierColor ??
+             Theme.of(context).colorScheme.scrim.withValues(alpha: 0.32),
+         animationStyle: reduced
+             ? AnimationStyle.noAnimation
+             : AnimationStyle(
+                 duration: SpringCurve.fastSpatial.duration,
+                 curve: SpringCurve.fastEffects,
+                 reverseCurve: SpringCurve.fastEffects.flipped,
+               ),
+       );
+
+  final bool reduced;
+
+  // DialogRoute only reads AnimationStyle.duration for both directions.
+  @override
+  Duration get reverseTransitionDuration =>
+      reduced ? Duration.zero : SpringCurve.fastEffects.duration;
+
+  // A quick dismissal can interrupt the entry spring at any scale, including
+  // its overshoot. Ease directly from the visible pose to the exit size.
+  double? _exitStart;
+  late final _scale = Animation<double>.fromValueListenable(
+    animation!,
+    transformer: (t) {
+      final start = _exitStart;
+      final amount = start == null
+          ? SpringCurve.fastSpatial.transform(t)
+          : SpringCurve.fastSpatial.transform(start) *
+                SpringCurve.fastEffects.flipped.transform(
+                  (t / start).clamp(0.0, 1.0),
+                );
+      return 0.92 + 0.08 * amount;
     },
+  );
+
+  @override
+  bool didPop(T? result) {
+    final start = animation!.value;
+    final popped = super.didPop(result);
+    if (popped && start > 0) _exitStart = start;
+    return popped;
+  }
+
+  @override
+  Widget buildTransitions(
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) => super.buildTransitions(
+    context,
+    animation,
+    secondaryAnimation,
+    reduced ? child : ScaleTransition(scale: _scale, child: child),
   );
 }
 
@@ -208,11 +261,15 @@ class SpringValue extends StatefulWidget {
     super.key,
     required this.value,
     required this.builder,
+    this.initialValue,
     this.spring,
     this.child,
   });
 
   final double value;
+
+  /// Optional starting position for an entrance animation on first mount.
+  final double? initialValue;
   final SpringCurve? spring;
   final ValueWidgetBuilder<double> builder;
   final Widget? child;
@@ -225,13 +282,17 @@ class _SpringValueState extends State<SpringValue>
     with SingleTickerProviderStateMixin {
   late final _controller = AnimationController.unbounded(
     vsync: this,
-    value: widget.value,
+    value: widget.initialValue ?? widget.value,
   );
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (reduceMotion(context)) _controller.value = widget.value;
+    if (reduceMotion(context)) {
+      _controller.value = widget.value;
+    } else if (!_controller.isAnimating && _controller.value != widget.value) {
+      _animateToTarget();
+    }
   }
 
   @override
@@ -244,6 +305,10 @@ class _SpringValueState extends State<SpringValue>
       _controller.value = widget.value;
       return;
     }
+    _animateToTarget();
+  }
+
+  void _animateToTarget() {
     _controller.animateWith(
       SpringSimulation(
         (widget.spring ?? SpringCurve.defaultSpatial).description,
@@ -746,6 +811,7 @@ class FadeThroughSwap extends StatefulWidget {
     this.enterScale = 1.0,
     this.exitScale = 1.0,
     this.clipBehavior = Clip.hardEdge,
+    this.useFadeTransition = false,
   });
 
   final Widget child;
@@ -755,6 +821,9 @@ class FadeThroughSwap extends StatefulWidget {
   final double enterScale;
   final double exitScale;
   final Clip clipBehavior;
+
+  /// Keep the enclosing FAB's single visibility Opacity separate from its label.
+  final bool useFadeTransition;
 
   @override
   State<FadeThroughSwap> createState() => _FadeThroughSwapState();
@@ -841,6 +910,10 @@ class _FadeThroughSwapState extends State<FadeThroughSwap>
     // leaving. Only the incoming layer determines the AnimatedSize target.
     final overlay = exiting && widget.animateSize;
     final edge = overlay ? 0.0 : null;
+    final transformed = Transform.translate(
+      offset: pose.offset,
+      child: Transform.scale(scale: math.max(0.0, scale), child: child),
+    );
     return Positioned(
       key: ValueKey(exiting ? _generation - 1 : _generation),
       left: edge,
@@ -857,16 +930,12 @@ class _FadeThroughSwapState extends State<FadeThroughSwap>
           excluding: exiting,
           child: IgnorePointer(
             ignoring: exiting || opacity == 0,
-            child: Opacity(
-              opacity: opacity,
-              child: Transform.translate(
-                offset: pose.offset,
-                child: Transform.scale(
-                  scale: math.max(0.0, scale),
-                  child: child,
-                ),
-              ),
-            ),
+            child: widget.useFadeTransition
+                ? FadeTransition(
+                    opacity: AlwaysStoppedAnimation(opacity),
+                    child: transformed,
+                  )
+                : Opacity(opacity: opacity, child: transformed),
           ),
         ),
       ),

@@ -8,6 +8,7 @@ import 'package:dvda_maker/src/services/settings_store.dart';
 import 'package:dvda_maker/src/ui/home_screen.dart';
 import 'package:dvda_maker/src/ui/widgets/expressive.dart';
 import 'package:dvda_maker/src/ui/widgets/expressive_navigation.dart';
+import 'package:dvda_maker/src/ui/widgets/log_panel.dart';
 import 'package:dvda_maker/src/ui/widgets/motion.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -73,6 +74,8 @@ void main() {
     final text = find.text('Filter');
     Color ink() => IconTheme.of(tester.element(icon)).color!;
     Color label() => DefaultTextStyle.of(tester.element(text)).style.color!;
+    int weight() =>
+        DefaultTextStyle.of(tester.element(text)).style.fontWeight!.value;
     Color fill() => tester
         .widget<Material>(
           find.ancestor(of: icon, matching: find.byType(Material)).first,
@@ -82,17 +85,101 @@ void main() {
     await show(false);
     final unselected = ink();
     expect(label(), unselected);
+    expect(weight(), 600);
     await show(true);
     expect(ink(), unselected);
+    expect(weight(), 600);
     await tester.pump(const Duration(milliseconds: 36));
     final midInk = ink();
     final amount = fill().a;
     expect(amount, inExclusiveRange(0.0, 1.0));
     expect(midInk, label());
+    expect(weight(), inExclusiveRange(600, 700));
     await tester.pumpAndSettle();
+    expect(weight(), 700);
     expect(fill().a, 1);
     expect(midInk, Color.lerp(unselected, ink(), amount));
     expect(label(), ink());
+  });
+
+  testWidgets('filter selection changes glyphs in the full screen log', (
+    tester,
+  ) async {
+    final controller = await _home(tester, 393);
+    await tester.pumpWidget(
+      MaterialApp(home: LogViewerPage(controller: controller)),
+    );
+    await tester.pumpAndSettle();
+    final normal = find.byIcon(Icons.filter_list_rounded);
+    final selected = find.byIcon(Icons.check_rounded);
+    expect(normal, findsOneWidget);
+    await tester.tap(normal);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 32));
+    final fade = find
+        .ancestor(of: selected, matching: find.byType(FadeTransition))
+        .first;
+    expect(
+      tester.widget<FadeTransition>(fade).opacity.value,
+      inExclusiveRange(0, 1),
+    );
+    await tester.pumpAndSettle();
+    expect(selected, findsOneWidget);
+    expect(normal, findsNothing);
+    await tester.tap(selected);
+    await tester.pumpAndSettle();
+    expect(normal, findsOneWidget);
+    expect(selected, findsNothing);
+  });
+
+  testWidgets('each destination bounces only once, on selection', (
+    tester,
+  ) async {
+    Future<void> show(int index) => tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          bottomNavigationBar: ExpressiveNavigationBar(
+            selectedIndex: index,
+            onSelected: (_) {},
+            destinations: const [
+              ExpressiveDestination(
+                icon: Icons.album_outlined,
+                selectedIcon: Icons.album,
+                label: 'Setup',
+              ),
+              ExpressiveDestination(
+                icon: Icons.audiotrack,
+                selectedIcon: Icons.audiotrack,
+                label: 'Audio',
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    double width(IconData data) {
+      final icon = find.byIcon(data);
+      return tester.getTopRight(icon).dx - tester.getTopLeft(icon).dx;
+    }
+
+    await show(0);
+    await tester.pumpAndSettle();
+    await show(1);
+    expect(width(Icons.album_outlined), closeTo(24, 0.001));
+    final initial = width(Icons.audiotrack);
+    expect(initial, closeTo(24 * 0.7, 0.001));
+    await tester.pump(const Duration(milliseconds: 36));
+    final mid = width(Icons.audiotrack);
+    expect(mid, greaterThan(initial));
+    expect(width(Icons.album_outlined), closeTo(24, 0.001));
+    await tester.pumpAndSettle();
+    await show(0);
+    expect(width(Icons.audiotrack), closeTo(24, 0.001));
+    expect(width(Icons.album), closeTo(initial, 0.001));
+    await tester.pump(const Duration(milliseconds: 36));
+    expect(width(Icons.album), closeTo(mid, 0.001));
+    expect(width(Icons.audiotrack), closeTo(24, 0.001));
+    await tester.pumpAndSettle();
   });
 
   testWidgets(
@@ -319,50 +406,250 @@ void main() {
   );
 
   testWidgets(
-    'FAB switches busy glyph and label with a single visibility fade',
+    'FAB captions swap sequentially and busy controls share disabled colors',
     (tester) async {
-      Future<void> show(bool busy, {bool reduced = false}) => tester.pumpWidget(
-        MaterialApp(
-          home: MediaQuery(
-            data: MediaQueryData(disableAnimations: reduced),
-            child: Center(
-              child: ExpressiveFab(
-                onPressed: busy ? null : () {},
-                label: busy ? 'Continue' : 'Build',
-                icon: busy
-                    ? const ExpressiveLoadingIndicator(size: 24)
-                    : const Icon(Icons.play_arrow),
+      for (final rail in [false, true]) {
+        Future<void> show(bool busy, {bool reduced = false}) =>
+            tester.pumpWidget(
+              MaterialApp(
+                home: MediaQuery(
+                  data: MediaQueryData(disableAnimations: reduced),
+                  child: Center(
+                    child: SizedBox(
+                      width: rail ? 68 : 200,
+                      child: ExpressiveFab(
+                        key: ValueKey(rail),
+                        rail: rail,
+                        extended: !rail,
+                        onPressed: busy ? null : () {},
+                        label: busy ? 'Continue' : 'Build',
+                        icon: busy
+                            ? const ExpressiveLoadingIndicator(size: 24)
+                            : const Icon(Icons.play_arrow),
+                        splitMenuItems: [
+                          if (busy)
+                            ExpressiveSplitMenuItem(
+                              label: 'Restart',
+                              onSelected: () {},
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
               ),
-            ),
+            );
+        final fab = find.byType(ExpressiveFab);
+        final visibility = find.descendant(
+          of: fab,
+          matching: find.byType(Opacity),
+        );
+        final spinner = find.byType(ExpressiveLoadingIndicator);
+        final primary = find
+            .ancestor(of: spinner, matching: find.byType(Material))
+            .first;
+        double alpha(String label) {
+          final text = find.text(label);
+          if (text.evaluate().isEmpty) return 0;
+          final fade = find
+              .ancestor(of: text, matching: find.byType(FadeTransition))
+              .first;
+          return tester.widget<FadeTransition>(fade).opacity.value;
+        }
+
+        await show(false);
+        await tester.pumpAndSettle();
+        final scheme = Theme.of(tester.element(fab)).colorScheme;
+        await show(true);
+        expect(visibility, findsOneWidget);
+        expect(tester.widget<Material>(primary).color, scheme.primary);
+        final next = find.semantics.byLabel('Continue').evaluate().single;
+        expect(next.getSemanticsData().hasAction(SemanticsAction.tap), isFalse);
+        var sawExit = false;
+        var sawEntry = false;
+        for (var frame = 0; frame < 28; frame++) {
+          await tester.pump(const Duration(milliseconds: 16));
+          final old = alpha('Build');
+          final incoming = alpha('Continue');
+          expect(old * incoming, 0, reason: 'frame $frame, rail=$rail');
+          sawExit |= old > 0 && old < 1;
+          sawEntry |= incoming > 0 && incoming < 1;
+          if (frame == 1) {
+            final fade = find
+                .ancestor(of: spinner, matching: find.byType(FadeTransition))
+                .first;
+            expect(
+              tester.widget<FadeTransition>(fade).opacity.value,
+              inExclusiveRange(0.0, 1.0),
+            );
+            expect(
+              tester.widget<Material>(primary).color!.a,
+              inExclusiveRange(31 / 255, 1),
+            );
+          }
+        }
+        expect(sawExit && sawEntry, isTrue);
+        expect(alpha('Continue'), 1);
+        expect(
+          tester.widget<Material>(primary).color,
+          scheme.onSurface.withAlpha(31),
+        );
+        final foreground = scheme.onSurface.withAlpha(97);
+        expect(
+          DefaultTextStyle.of(tester.element(find.text('Continue')))
+              .style
+              .color,
+          foreground,
+        );
+        if (!rail) {
+          final arrow = find.byIcon(Icons.keyboard_arrow_down_rounded);
+          final secondary = find
+              .ancestor(of: arrow, matching: find.byType(Material))
+              .first;
+          expect(
+            tester.widget<Material>(secondary).color,
+            scheme.onSurface.withAlpha(31),
+          );
+          expect(tester.widget<Icon>(arrow).color, foreground);
+        }
+        await show(false, reduced: true);
+        await tester.pump();
+        expect(spinner, findsNothing);
+        expect(find.text('Continue'), findsNothing);
+        expect(find.text('Build'), findsOneWidget);
+        expect(visibility, findsOneWidget);
+      }
+    },
+  );
+
+  testWidgets('old action labels retain their width until the exit ends', (
+    tester,
+  ) async {
+    for (final fab in [false, true]) {
+      Future<void> show(String label) => tester.pumpWidget(
+        MaterialApp(
+          home: Center(
+            child: fab
+                ? ExpressiveFab(
+                    icon: const Icon(Icons.play_arrow),
+                    label: label,
+                    onPressed: () {},
+                  )
+                : ExpressiveFloatingToolbar(
+                    actions: [
+                      ExpressiveToolbarAction(
+                        icon: Icons.filter_list,
+                        label: label,
+                        showLabel: true,
+                        onPressed: () {},
+                      ),
+                    ],
+                  ),
           ),
         ),
       );
-      final fab = find.byType(ExpressiveFab);
-      await show(false);
+      final old = find.text('Continue');
+      final next = find.text('Go');
+      await show('Continue');
       await tester.pumpAndSettle();
-      await show(true);
-      await tester.pump(const Duration(milliseconds: 32));
-      expect(
-        find.descendant(of: fab, matching: find.byType(Opacity)),
-        findsOneWidget,
-      );
-      for (final child in [
-        find.byType(ExpressiveLoadingIndicator),
-        find.text('Continue'),
-      ]) {
-        final fade = find
-            .ancestor(of: child, matching: find.byType(FadeTransition))
-            .first;
-        expect(
-          tester.widget<FadeTransition>(fade).opacity.value,
-          inExclusiveRange(0.0, 1.0),
+      final fullWidth = tester.getSize(old).width;
+      await show('Go');
+      expect(find.semantics.byLabel('Go'), findsOneWidget);
+      var sawExit = false;
+      var sawEntry = false;
+      for (var frame = 0; frame < 25; frame++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        if (old.evaluate().isNotEmpty) {
+          expect(tester.getSize(old).width, fullWidth);
+          expect(next, findsNothing);
+          sawExit = true;
+        } else {
+          expect(next, findsOneWidget);
+          sawEntry = true;
+        }
+      }
+      expect(sawExit && sawEntry, isTrue);
+      await tester.pumpAndSettle();
+    }
+  });
+
+  testWidgets(
+    'disabling or hiding pressed actions releases their shape and scale',
+    (tester) async {
+      Future<void> show({bool enabled = true, bool visible = true}) {
+        final onPressed = enabled ? () {} : null;
+        return tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    ExpressiveFab(
+                      icon: const Icon(Icons.play_arrow),
+                      label: 'Start',
+                      onPressed: onPressed,
+                      visible: visible,
+                      splitMenuItems: [
+                        ExpressiveSplitMenuItem(
+                          label: 'Restart',
+                          onSelected: () {},
+                        ),
+                      ],
+                    ),
+                    ExpressiveFloatingToolbar(
+                      actions: [
+                        ExpressiveToolbarAction(
+                          icon: Icons.copy,
+                          label: 'Copy',
+                          onPressed: onPressed,
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
         );
       }
-      await show(false, reduced: true);
-      await tester.pump();
-      expect(find.byType(ExpressiveLoadingIndicator), findsNothing);
-      expect(find.text('Continue'), findsNothing);
-      expect(find.text('Build'), findsOneWidget);
+
+      await show();
+      for (final glyph in [
+        Icons.play_arrow,
+        Icons.keyboard_arrow_down_rounded,
+        Icons.copy,
+      ]) {
+        final icon = find.byIcon(glyph);
+        final surface = find
+            .ancestor(of: icon, matching: find.byType(Material))
+            .first;
+        final transform = find
+            .ancestor(of: surface, matching: find.byType(Transform))
+            .first;
+        double scale() =>
+            tester.widget<Transform>(transform).transform.entry(0, 0);
+        final restingShape = tester.widget<Material>(surface).shape;
+        final gesture = await tester.startGesture(tester.getCenter(icon));
+        await tester.pump(const Duration(milliseconds: 120));
+        await tester.pump(const Duration(milliseconds: 40));
+        expect(scale(), lessThan(1));
+        final hide = glyph == Icons.keyboard_arrow_down_rounded;
+        await show(enabled: hide, visible: !hide);
+        await tester.pump(const Duration(milliseconds: 750));
+        expect(scale(), 1);
+        expect(tester.widget<Material>(surface).shape, restingShape);
+        await gesture.cancel();
+        await show();
+        await tester.pumpAndSettle();
+        expect(scale(), 1);
+      }
+      await tester.tap(find.byIcon(Icons.keyboard_arrow_down_rounded));
+      await tester.pumpAndSettle();
+      expect(find.text('Restart'), findsOneWidget);
+      await show(enabled: false);
+      await tester.pumpAndSettle();
+      expect(find.text('Restart'), findsNothing);
     },
   );
 }

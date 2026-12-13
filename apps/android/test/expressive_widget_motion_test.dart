@@ -274,6 +274,76 @@ void main() {
         .first;
     expect(tester.widget<FadeTransition>(below).opacity.value, amount);
     await tester.pumpAndSettle();
+    expect(tester.widget<FadeTransition>(below).opacity.value, 0.38);
+  });
+
+  testWidgets('switches and path buttons own their disabled appearance', (
+    tester,
+  ) async {
+    var tapped = false;
+    final controls = Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        SwitchTile(
+          title: 'Switch',
+          value: true,
+          enabled: false,
+          onChanged: (_) => tapped = true,
+        ),
+        for (final value in ['', 'edit', 'clear'])
+          PathTile(
+            title: 'Path',
+            value: value,
+            chooseLabel: 'Choose',
+            emptyLabel: 'Empty',
+            browseTooltip: 'Replace',
+            clearTooltip: 'Clear',
+            enabled: false,
+            onBrowse: () => tapped = true,
+            onClear: value == 'clear' ? () => tapped = true : null,
+          ),
+      ],
+    );
+    for (final reduced in [false, true]) {
+      await tester.pumpWidget(_host(controls, reduced: reduced));
+      await tester.pumpAndSettle();
+      expect(tester.widget<Switch>(find.byType(Switch)).onChanged, isNull);
+      for (final button in [
+        find.byType(Switch),
+        find.text('Choose'),
+        find.byIcon(Icons.edit_outlined),
+        find.byIcon(Icons.close_rounded),
+      ]) {
+        expect(
+          find.ancestor(of: button, matching: find.byType(AnimatedOpacity)),
+          findsNothing,
+        );
+        await tester.tap(button, warnIfMissed: false);
+      }
+      expect(tapped, isFalse);
+    }
+  });
+
+  testWidgets('live subtitle counters update without restarting the fade', (
+    tester,
+  ) async {
+    for (final value in [1, 12, 128]) {
+      await tester.pumpWidget(
+        _host(
+          SettingTile(
+            title: 'Space',
+            subtitle: '$value GB',
+            subtitleKey: 'capacity',
+          ),
+        ),
+      );
+      final opacity = find
+          .ancestor(of: find.text('$value GB'), matching: find.byType(Opacity))
+          .first;
+      expect(tester.widget<Opacity>(opacity).opacity, 1);
+      expect(find.textContaining(' GB'), findsOneWidget);
+      await tester.pump(_frame);
+    }
   });
 
   testWidgets(
@@ -319,17 +389,22 @@ void main() {
   testWidgets('a newly selected segment fades and scales its checkmark', (
     tester,
   ) async {
-    Widget group(int selected) => _host(
+    Widget group(int selected, {bool reduced = false}) => _host(
       ConnectedButtonGroup<int>(
         values: const [1, 2],
         labels: const ['A', 'B'],
         selected: selected,
         onSelected: (_) {},
       ),
+      reduced: reduced,
     );
+    double labelX() => tester.getCenter(find.text('A')).dx;
     await tester.pumpWidget(group(1));
+    final selectedX = labelX();
     await tester.pumpWidget(group(2));
     await tester.pump(_frame);
+    final duringExit = labelX();
+    expect(find.byIcon(Icons.check_rounded), findsNWidgets(2));
     final row = find
         .ancestor(of: find.text('B'), matching: find.byType(Row))
         .first;
@@ -352,6 +427,10 @@ void main() {
       inExclusiveRange(0.72, 1),
     );
     await tester.pumpAndSettle();
+    expect(duringExit, inExclusiveRange(labelX(), selectedX));
+    expect(find.byIcon(Icons.check_rounded), findsOneWidget);
+    await tester.pumpWidget(group(1, reduced: true));
+    expect(labelX(), closeTo(selectedX, 0.01));
     expect(find.byIcon(Icons.check_rounded), findsOneWidget);
   });
 }

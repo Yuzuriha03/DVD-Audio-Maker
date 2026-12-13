@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/rendering.dart' show OverflowBoxFit;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -17,6 +18,7 @@ import 'widgets/expressive.dart';
 import 'widgets/expressive_navigation.dart';
 import 'widgets/motion.dart';
 import 'widgets/page_header.dart';
+import 'widgets/spring_button.dart';
 
 enum RecoveryChoice { continueBuild, restartBuild }
 
@@ -163,18 +165,28 @@ class _HomeScreenState extends State<HomeScreen> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final useRail = constraints.maxWidth >= 600;
-        final extendedRail = constraints.maxWidth >= 1200;
         final scheme = Theme.of(context).colorScheme;
-        // Phones: pages sit on the container tone. Large screens: the
-        // rail and window take one tone higher so the rounded content
-        // pane stands out.
-        final window = useRail
-            ? scheme.surfaceContainerHigh
-            : scheme.surfaceContainer;
-        final page = _buildPage(
-          strings,
-          compact: !useRail,
-          background: scheme.surfaceContainer,
+        final bottomInset = MediaQuery.paddingOf(context).bottom;
+        // Reuse the controls and the editor while only their layout changes.
+        // On a fold directly to a phone, slide the old rail off the leading
+        // edge before it can squeeze the editor below a phone's width.
+        late final rail = LimitedBox(
+          maxWidth: (constraints.maxWidth - 320).clamp(0.0, double.infinity),
+          child: OverflowBox(
+            fit: OverflowBoxFit.deferToChild,
+            maxWidth: double.infinity,
+            alignment: AlignmentDirectional.centerEnd,
+            child: _buildRail(
+              strings,
+              extended: constraints.maxWidth >= 1200,
+              background: Colors.transparent,
+            ),
+          ),
+        );
+        late final bar = _buildBar(strings);
+        late final fab = ValueListenableBuilder<bool>(
+          valueListenable: _fabShown,
+          builder: (context, shown, _) => _buildFab(strings, shown: shown),
         );
         return PopScope(
           canPop: !_controller.isRunning,
@@ -183,35 +195,57 @@ class _HomeScreenState extends State<HomeScreen> {
               _confirmExit();
             }
           },
-          child: Scaffold(
-            backgroundColor: window,
-            body: SafeArea(
-              left: useRail,
-              top: useRail,
-              right: false,
-              bottom: useRail,
-              child: Row(
-                children: <Widget>[
-                  if (useRail)
-                    _buildRail(
-                      strings,
-                      extended: extendedRail,
-                      background: window,
+          child: SpringValue(
+            value: useRail ? 1 : 0,
+            spring: SpringCurve.defaultEffects,
+            child: _buildSection(),
+            builder: (context, value, section) {
+              final amount = value.clamp(0.0, 1.0);
+              return Scaffold(
+                backgroundColor: Color.lerp(
+                  scheme.surfaceContainer,
+                  scheme.surfaceContainerHigh,
+                  amount,
+                ),
+                body: Row(
+                  children: [
+                    if (amount > 0)
+                      _NavigationTransition(
+                        axis: Axis.horizontal,
+                        active: useRail,
+                        amount: amount,
+                        child: rail,
+                      ),
+                    Expanded(
+                      child: _PageSurface(
+                        amount: amount,
+                        bottomInset: bottomInset,
+                        child: _buildPage(
+                          strings,
+                          compact: !useRail,
+                          background: scheme.surfaceContainer,
+                          railAmount: amount,
+                          section: section!,
+                        ),
+                      ),
                     ),
-                  Expanded(
-                    child: _PageSurface(rounded: useRail, child: page),
-                  ),
-                ],
-              ),
-            ),
-            floatingActionButton: useRail
-                ? null
-                : ValueListenableBuilder<bool>(
-                    valueListenable: _fabShown,
-                    builder: (context, shown, _) =>
-                        _buildFab(strings, shown: shown),
-                  ),
-            bottomNavigationBar: useRail ? null : _buildBar(strings),
+                  ],
+                ),
+                floatingActionButton: _NavigationTransition(
+                  active: !useRail,
+                  amount: 1 - amount,
+                  child: amount == 1 ? const SizedBox.shrink() : fab,
+                ),
+                bottomNavigationBar: amount == 1
+                    ? null
+                    : _NavigationTransition(
+                        axis: Axis.vertical,
+                        active: !useRail,
+                        amount: 1 - amount,
+                        child: bar,
+                      ),
+              );
+            },
           ),
         );
       },
@@ -236,11 +270,16 @@ class _HomeScreenState extends State<HomeScreen> {
     AppStrings strings, {
     required bool compact,
     required Color background,
+    required double railAmount,
+    required Widget section,
   }) {
-    final horizontal = compact ? 16.0 : 24.0;
     // Room below the content so the floating action button never covers the
     // last control on phones (Scaffold already reserves the navigation bar).
-    final bottom = compact ? 112.0 : 36.0;
+    final padding = EdgeInsets.lerp(
+      const EdgeInsets.fromLTRB(16, 4, 16, 112),
+      const EdgeInsets.fromLTRB(24, 4, 24, 36),
+      railAmount,
+    )!;
     final pageKey = _pageContentKey;
     final scroll = NotificationListener<ScrollNotification>(
       onNotification: (notification) {
@@ -276,8 +315,8 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           SliverPadding(
             key: pageKey,
-            padding: EdgeInsets.fromLTRB(horizontal, 4, horizontal, bottom),
-            sliver: SliverToBoxAdapter(child: _buildSection()),
+            padding: padding,
+            sliver: SliverToBoxAdapter(child: section),
           ),
         ],
       ),
@@ -606,13 +645,19 @@ class _HomeScreenState extends State<HomeScreen> {
         title: Text(strings.appTitle),
         content: Text(strings.runningConfirm),
         actions: <Widget>[
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: Text(strings.cancel),
+          SpringButton(
+            builder: (states) => TextButton(
+              statesController: states,
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: Text(strings.cancel),
+            ),
           ),
-          FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: Text(strings.stopAndExit),
+          SpringButton(
+            builder: (states) => FilledButton(
+              statesController: states,
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: Text(strings.stopAndExit),
+            ),
           ),
         ],
       ),
@@ -777,17 +822,23 @@ class _HomeScreenState extends State<HomeScreen> {
         title: Text(strings.discardAndCleanup),
         content: Text(strings.discardAndCleanupBody),
         actions: <Widget>[
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: Text(strings.cancel),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: Theme.of(dialogContext).colorScheme.error,
-              foregroundColor: Theme.of(dialogContext).colorScheme.onError,
+          SpringButton(
+            builder: (states) => TextButton(
+              statesController: states,
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: Text(strings.cancel),
             ),
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: Text(strings.discardAndCleanupAction),
+          ),
+          SpringButton(
+            builder: (states) => FilledButton(
+              statesController: states,
+              style: FilledButton.styleFrom(
+                backgroundColor: Theme.of(dialogContext).colorScheme.error,
+                foregroundColor: Theme.of(dialogContext).colorScheme.onError,
+              ),
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: Text(strings.discardAndCleanupAction),
+            ),
           ),
         ],
       ),
@@ -872,31 +923,95 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 }
 
+/// Slide the bar and rail from their respective edges. Only the destination
+/// layout accepts focus and taps while both sets of controls are visible.
+class _NavigationTransition extends StatelessWidget {
+  const _NavigationTransition({
+    required this.active,
+    required this.amount,
+    required this.child,
+    this.axis,
+  });
+
+  final bool active;
+  final double amount;
+  final Widget child;
+  final Axis? axis;
+
+  @override
+  Widget build(BuildContext context) {
+    final rail = axis == Axis.horizontal;
+    return ExcludeFocus(
+      excluding: !active,
+      child: ExcludeSemantics(
+        excluding: !active,
+        child: IgnorePointer(
+          ignoring: !active,
+          child: Opacity(
+            opacity: amount,
+            child: axis == null
+                ? child
+                : ClipRect(
+                    clipBehavior: amount == 1 ? Clip.none : Clip.hardEdge,
+                    child: Align(
+                      alignment: rail
+                          ? AlignmentDirectional.centerEnd
+                          : Alignment.topCenter,
+                      widthFactor: rail ? amount : null,
+                      heightFactor: rail ? null : amount,
+                      child: child,
+                    ),
+                  ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// The page stays mounted when the navigation rail appears or disappears.
 class _PageSurface extends StatelessWidget {
-  const _PageSurface({required this.rounded, required this.child});
+  const _PageSurface({
+    required this.amount,
+    required this.bottomInset,
+    required this.child,
+  });
 
-  final bool rounded;
+  final double amount;
+  final double bottomInset;
   final Widget child;
 
   @override
   Widget build(BuildContext context) {
-    return SpringValue(
-      value: rounded ? 1 : 0,
-      builder: (context, value, child) {
-        final amount = value.clamp(0.0, 1.0);
-        return Padding(
-          padding: const EdgeInsetsDirectional.fromSTEB(0, 8, 8, 8) * amount,
-          child: ClipRRect(
-            clipBehavior: amount == 0 ? Clip.none : Clip.antiAlias,
-            borderRadius: BorderRadius.circular(28 * amount),
+    final media = MediaQuery.of(context).removePadding(removeBottom: true);
+    // Transfer the status inset from PageHeader to the rounded surface.
+    // Scaffold already reserves the visible portion of the bottom bar.
+    final top = media.padding.top * amount;
+    final wide = media.removePadding(removeLeft: true, removeTop: true);
+    return Padding(
+      padding: EdgeInsetsDirectional.fromSTEB(
+        0,
+        top + 8 * amount,
+        8 * amount,
+        (8 + bottomInset) * amount,
+      ),
+      child: ClipRRect(
+        clipBehavior: amount == 0 ? Clip.none : Clip.antiAlias,
+        borderRadius: BorderRadius.circular(28 * amount),
+        child: ColoredBox(
+          color: Theme.of(context).colorScheme.surfaceContainer,
+          child: MediaQuery(
+            data: media.copyWith(
+              padding: EdgeInsets.lerp(media.padding, wide.padding, amount),
+              viewPadding: EdgeInsets.lerp(
+                media.viewPadding,
+                wide.viewPadding,
+                amount,
+              ),
+            ),
             child: child,
           ),
-        );
-      },
-      child: ColoredBox(
-        color: Theme.of(context).colorScheme.surfaceContainer,
-        child: child,
+        ),
       ),
     );
   }
@@ -915,19 +1030,28 @@ class _RecoveryDialog extends StatelessWidget {
       content: Text(strings.unfinishedBody),
       actionsOverflowButtonSpacing: 4,
       actions: <Widget>[
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: Text(strings.cancel),
+        SpringButton(
+          builder: (states) => TextButton(
+            statesController: states,
+            onPressed: () => Navigator.of(context).pop(),
+            child: Text(strings.cancel),
+          ),
         ),
-        TextButton(
-          onPressed: () =>
-              Navigator.of(context).pop(RecoveryChoice.restartBuild),
-          child: Text(strings.buildRestart),
+        SpringButton(
+          builder: (states) => TextButton(
+            statesController: states,
+            onPressed: () =>
+                Navigator.of(context).pop(RecoveryChoice.restartBuild),
+            child: Text(strings.buildRestart),
+          ),
         ),
-        FilledButton(
-          onPressed: () =>
-              Navigator.of(context).pop(RecoveryChoice.continueBuild),
-          child: Text(strings.buildContinue),
+        SpringButton(
+          builder: (states) => FilledButton(
+            statesController: states,
+            onPressed: () =>
+                Navigator.of(context).pop(RecoveryChoice.continueBuild),
+            child: Text(strings.buildContinue),
+          ),
         ),
       ],
     );
@@ -964,13 +1088,19 @@ class _RetentionDialog extends StatelessWidget {
         ),
       ),
       actions: <Widget>[
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(false),
-          child: Text(strings.deleteProgress),
+        SpringButton(
+          builder: (states) => TextButton(
+            statesController: states,
+            onPressed: () => Navigator.of(context).pop(false),
+            child: Text(strings.deleteProgress),
+          ),
         ),
-        FilledButton(
-          onPressed: () => Navigator.of(context).pop(true),
-          child: Text(strings.keepProgress),
+        SpringButton(
+          builder: (states) => FilledButton(
+            statesController: states,
+            onPressed: () => Navigator.of(context).pop(true),
+            child: Text(strings.keepProgress),
+          ),
         ),
       ],
     );

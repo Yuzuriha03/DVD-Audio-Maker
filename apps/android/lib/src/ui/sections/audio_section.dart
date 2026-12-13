@@ -282,6 +282,7 @@ class _AudioSectionState extends State<AudioSection> {
                     icon: Icons.speed_rounded,
                     title: strings.sampleRate,
                     enabled: !imported,
+                    dimBelow: false,
                     highlightPulse:
                         widget.focusTarget == AudioFocusTarget.sampleRate
                         ? _activeFocusToken
@@ -308,6 +309,7 @@ class _AudioSectionState extends State<AudioSection> {
                     icon: Icons.stacked_bar_chart_rounded,
                     title: strings.bits,
                     enabled: !imported,
+                    dimBelow: false,
                     highlightPulse: widget.focusTarget == AudioFocusTarget.bits
                         ? _activeFocusToken
                         : 0,
@@ -336,6 +338,7 @@ class _AudioSectionState extends State<AudioSection> {
                 padding: const EdgeInsets.only(top: 2),
                 child: Material(
                   color: groupItemColor(scheme),
+                  animationDuration: Duration.zero,
                   shape: const RoundedRectangleBorder(
                     borderRadius: BorderRadius.vertical(
                       top: Radius.circular(SettingsGroup.innerRadius),

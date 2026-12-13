@@ -6,6 +6,7 @@ import '../widgets/adaptive_page_columns.dart';
 import '../widgets/expressive.dart';
 import '../widgets/log_panel.dart';
 import '../widgets/motion.dart';
+import '../widgets/spring_button.dart';
 import '../widgets/wavy_progress.dart';
 
 /// Progress, diagnostics, log and per-task actions.
@@ -125,6 +126,7 @@ class _TaskSectionState extends State<TaskSection> {
               groupGap,
               SettingsGroup(
                 title: strings.diagnosticsLabel,
+                animateRows: true,
                 children: <Widget>[
                   for (final item in controller.diagnostics)
                     _DiagnosticTile(item: item),
@@ -350,22 +352,28 @@ class TaskStatusHero extends StatelessWidget {
           runSpacing: 8,
           children: <Widget>[
             if (running)
-              FilledButton.tonalIcon(
-                onPressed: controller.cancelRequested
-                    ? null
-                    : () {
-                        HapticFeedback.mediumImpact();
-                        controller.cancel();
-                      },
-                icon: const Icon(Icons.stop_rounded),
-                label: Text(strings.actionCancel),
+              SpringButton(
+                builder: (states) => FilledButton.tonalIcon(
+                  statesController: states,
+                  onPressed: controller.cancelRequested
+                      ? null
+                      : () {
+                          HapticFeedback.mediumImpact();
+                          controller.cancel();
+                        },
+                  icon: const Icon(Icons.stop_rounded),
+                  label: Text(strings.actionCancel),
+                ),
               )
             else ...<Widget>[
               if (controller.deliveryCleanupPending)
-                FilledButton.tonalIcon(
-                  onPressed: onRetryCleanup,
-                  icon: const Icon(Icons.cleaning_services_outlined),
-                  label: Text(strings.retryCleanup),
+                SpringButton(
+                  builder: (states) => FilledButton.tonalIcon(
+                    statesController: states,
+                    onPressed: onRetryCleanup,
+                    icon: const Icon(Icons.cleaning_services_outlined),
+                    label: Text(strings.retryCleanup),
+                  ),
                 ),
               if (canSplitResume)
                 ExpressiveSplitButton(
@@ -382,16 +390,22 @@ class TaskStatusHero extends StatelessWidget {
                   ],
                 ),
               if (phase == TaskPhase.success)
-                FilledButton.icon(
-                  onPressed: onOpenOutput,
-                  icon: const Icon(Icons.folder_open_rounded),
-                  label: Text(strings.actionOpenOutput),
+                SpringButton(
+                  builder: (states) => FilledButton.icon(
+                    statesController: states,
+                    onPressed: onOpenOutput,
+                    icon: const Icon(Icons.folder_open_rounded),
+                    label: Text(strings.actionOpenOutput),
+                  ),
                 )
               else
-                OutlinedButton.icon(
-                  onPressed: onOpenOutput,
-                  icon: const Icon(Icons.folder_open_rounded),
-                  label: Text(strings.actionOpenOutput),
+                SpringButton(
+                  builder: (states) => OutlinedButton.icon(
+                    statesController: states,
+                    onPressed: onOpenOutput,
+                    icon: const Icon(Icons.folder_open_rounded),
+                    label: Text(strings.actionOpenOutput),
+                  ),
                 ),
             ],
           ],
@@ -535,26 +549,32 @@ class _DiagnosticTile extends StatelessWidget {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final warning = item.isWarning;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Icon(
-            warning ? Icons.warning_amber_rounded : Icons.error_outline_rounded,
-            size: 20,
-            color: warning ? scheme.tertiary : scheme.error,
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: SelectableText(
-              item.code.isEmpty
-                  ? item.message
-                  : '${item.code}: ${item.message}',
-              style: theme.textTheme.bodyMedium,
+    return FadeThroughSwap(
+      animateSize: true,
+      child: Padding(
+        key: ValueKey((item.code, item.message, item.severity)),
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Icon(
+              warning
+                  ? Icons.warning_amber_rounded
+                  : Icons.error_outline_rounded,
+              size: 20,
+              color: warning ? scheme.tertiary : scheme.error,
             ),
-          ),
-        ],
+            const SizedBox(width: 12),
+            Expanded(
+              child: SelectableText(
+                item.code.isEmpty
+                    ? item.message
+                    : '${item.code}: ${item.message}',
+                style: theme.textTheme.bodyMedium,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

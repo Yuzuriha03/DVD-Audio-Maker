@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../localization/app_strings.dart';
 import '../services/update_service.dart';
 import 'widgets/motion.dart';
+import 'widgets/spring_button.dart';
 
 /// Shows the clickable in-app update notice when a system notification could
 /// not be posted (notification permission/channel unavailable). It never
@@ -76,6 +77,7 @@ class UpdateHost extends StatelessWidget {
                       padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
                       child: Material(
                         color: scheme.tertiaryContainer,
+                        animationDuration: Duration.zero,
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(24),
                         ),
@@ -97,9 +99,12 @@ class UpdateHost extends StatelessWidget {
                                   ),
                                 ),
                               ),
-                              FilledButton(
-                                onPressed: _download,
-                                child: Text(strings.updateDownload),
+                              SpringButton(
+                                builder: (states) => FilledButton(
+                                  statesController: states,
+                                  onPressed: _download,
+                                  child: Text(strings.updateDownload),
+                                ),
                               ),
                               IconButton(
                                 tooltip: strings.cancel,

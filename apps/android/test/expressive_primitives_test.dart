@@ -144,9 +144,85 @@ void main() {
       await tester.tapAt(const Offset(10, 10));
       await tester.pumpAndSettle();
       expect(dialog, findsOneWidget);
+      final route = ModalRoute.of(tester.element(dialog))!;
+      expect(route.reverseTransitionDuration, SpringCurve.fastEffects.duration);
       await tester.tap(find.text('OK'));
+      await tester.pump();
+      var previous = 1.0;
+      for (var i = 0; i < 4; i++) {
+        await tester.pump(SpringCurve.fastEffects.duration * 0.2);
+        final current = scale.scale.value;
+        expect(current, inInclusiveRange(0.92, previous));
+        previous = current;
+      }
+      expect(previous, lessThan(0.95));
+      await tester.pump(
+        SpringCurve.fastEffects.duration * 0.2 +
+            const Duration(milliseconds: 1),
+      );
+      await tester.pump();
+      expect(dialog, findsNothing);
       await tester.pumpAndSettle();
       expect(await result, isTrue);
+    },
+  );
+
+  testWidgets('dismissing mid-entry shrinks from the current dialog scale', (
+    tester,
+  ) async {
+    final anchor = GlobalKey();
+    await tester.pumpWidget(MaterialApp(home: SizedBox(key: anchor)));
+    final result = showExpressiveDialog<void>(
+      context: anchor.currentContext!,
+      builder: (context) => const AlertDialog(title: Text('Early exit')),
+    );
+    await tester.pump();
+    await tester.pump(SpringCurve.fastSpatial.duration * 0.4);
+    final dialog = find.byType(AlertDialog);
+    final scale = tester
+        .widget<ScaleTransition>(
+          find
+              .ancestor(of: dialog, matching: find.byType(ScaleTransition))
+              .first,
+        )
+        .scale;
+    final before = scale.value;
+    Navigator.pop(tester.element(dialog));
+    await tester.pump();
+    expect(scale.value, closeTo(before, 1e-6));
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(scale.value, lessThan(before));
+    await tester.pumpAndSettle();
+    await result;
+    expect(dialog, findsNothing);
+  });
+
+  testWidgets(
+    'reduced motion skips both dialog transitions and keeps barrier dismissal',
+    (tester) async {
+      final anchor = GlobalKey();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MediaQuery(
+            data: const MediaQueryData(disableAnimations: true),
+            child: SizedBox(key: anchor),
+          ),
+        ),
+      );
+      final result = showExpressiveDialog<bool>(
+        context: anchor.currentContext!,
+        builder: (context) => const AlertDialog(title: Text('Instant')),
+      );
+      await tester.pump();
+      final dialog = find.byType(AlertDialog);
+      final route = ModalRoute.of(tester.element(dialog))!;
+      expect(route.transitionDuration, Duration.zero);
+      expect(route.reverseTransitionDuration, Duration.zero);
+      expect(route.animation!.value, 1);
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pump();
+      expect(dialog, findsNothing);
+      expect(await result, isNull);
     },
   );
 
@@ -214,6 +290,46 @@ void main() {
       expect(tapped, 2);
       await tester.pumpAndSettle();
       expect(find.text('icon 1'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'frequent progress updates keep the arc moving at its current velocity',
+    (tester) async {
+      Future<void> show(double target, {bool reduced = false}) =>
+          tester.pumpWidget(
+            _frame(
+              WavyCircularProgress(value: target, animating: false),
+              reduced: reduced,
+            ),
+          );
+      double arc() {
+        final dynamic painter = tester
+            .widget<CustomPaint>(find.byType(CustomPaint))
+            .painter;
+        return painter.value as double;
+      }
+
+      await show(0.5);
+      expect(arc(), 0);
+      await tester.pump(const Duration(milliseconds: 149));
+      final previous = arc();
+      await tester.pump(const Duration(milliseconds: 1));
+      final before = arc();
+      expect(before, inExclusiveRange(previous, 0.5));
+      await show(0.55);
+      expect(arc(), closeTo(before, 1e-6));
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(arc() - before, greaterThan((before - previous) * 0.9));
+      await show(1.5);
+      await tester.pumpAndSettle();
+      expect(arc(), 1);
+      await show(0);
+      await tester.pump(const Duration(milliseconds: 20));
+      expect(arc(), inExclusiveRange(0, 1));
+      await show(-1, reduced: true);
+      expect(arc(), 0);
+      await tester.pumpAndSettle();
     },
   );
 

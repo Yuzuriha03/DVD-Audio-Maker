@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../theme/app_theme.dart';
 import 'common.dart';
 import 'motion.dart';
+import 'spring_button.dart';
 
 /// Color of a list item inside a [SettingsGroup]. Items sit one step above
 /// the page background so groups read as stacked cards.
@@ -24,6 +25,7 @@ class SettingsGroup extends StatelessWidget {
     this.trailing,
     this.topConnected = false,
     this.bottomConnected = false,
+    this.animateRows = false,
   });
 
   final String? title;
@@ -31,6 +33,9 @@ class SettingsGroup extends StatelessWidget {
   final Widget? trailing;
   final bool topConnected;
   final bool bottomConnected;
+
+  /// Animate rows appended to or removed from the end of a live group.
+  final bool animateRows;
 
   static const double outerRadius = 24;
   static const double innerRadius = 6;
@@ -52,57 +57,124 @@ class SettingsGroup extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final heading = title;
-    final lastIndex = children.length - 1;
+    final rows = <Widget>[];
+    for (var index = 0; index < children.length; index++) {
+      final radius = radiusFor(
+        index,
+        children.length,
+        topConnected: topConnected,
+        bottomConnected: bottomConnected,
+      );
+      // Every position keeps its spring when a former last row becomes a
+      // middle row. Include the gap in the reveal so it never pops in or out.
+      rows.add(
+        Padding(
+          padding: EdgeInsets.only(top: index == 0 ? 0 : 2),
+          child: SpringValue(
+            value: radius.bottomLeft.y,
+            spring: SpringCurve.fastSpatial,
+            builder: (context, bottom, child) => Material(
+              color: groupItemColor(scheme),
+              animationDuration: Duration.zero,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.vertical(
+                  top: radius.topLeft,
+                  bottom: Radius.circular(math.max(0.0, bottom)),
+                ),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: child,
+            ),
+            child: children[index],
+          ),
+        ),
+      );
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
+      children: [
         if (heading != null) GroupHeader(title: heading, trailing: trailing),
-        for (var index = 0; index < children.length; index++)
-          Padding(
-            padding: EdgeInsets.only(top: index == 0 ? 0 : 2),
-            child: index == lastIndex
-                ? SpringValue(
-                    value: bottomConnected ? innerRadius : outerRadius,
-                    spring: SpringCurve.fastSpatial,
-                    builder: (context, bottomRadius, child) {
-                      final topRadius = index == 0 && !topConnected
-                          ? outerRadius
-                          : innerRadius;
-                      return Material(
-                        color: groupItemColor(scheme),
-                        animationDuration: Duration.zero,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.vertical(
-                            top: Radius.circular(topRadius),
-                            bottom: Radius.circular(
-                              math.max(0.0, bottomRadius),
-                            ),
-                          ),
-                        ),
-                        clipBehavior: Clip.antiAlias,
-                        child: child,
-                      );
-                    },
-                    child: children[index],
-                  )
-                : Material(
-                    color: groupItemColor(scheme),
-                    animationDuration: Duration.zero,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: radiusFor(
-                        index,
-                        children.length,
-                        topConnected: topConnected,
-                        bottomConnected: bottomConnected,
-                      ),
-                    ),
-                    clipBehavior: Clip.antiAlias,
-                    child: children[index],
-                  ),
-          ),
+        if (animateRows && !reduceMotion(context))
+          _AnimatedRows(rows: rows)
+        else
+          ...rows,
       ],
     );
   }
+}
+
+class _AnimatedRows extends StatefulWidget {
+  const _AnimatedRows({required this.rows});
+
+  final List<Widget> rows;
+
+  @override
+  State<_AnimatedRows> createState() => _AnimatedRowsState();
+}
+
+class _AnimatedRowsState extends State<_AnimatedRows> {
+  final _list = GlobalKey<AnimatedListState>();
+
+  @override
+  void didUpdateWidget(_AnimatedRows oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final before = oldWidget.rows.length;
+    final after = widget.rows.length;
+    if (after > before) {
+      _list.currentState!.insertAllItems(
+        before,
+        after - before,
+        duration: SpringCurve.defaultSpatial.duration,
+      );
+    }
+    for (var i = before - 1; i >= after; i--) {
+      final row = oldWidget.rows[i];
+      // AnimatedList reverses an unfinished insertion in place. Keep the
+      // same curves on that reversal so its first frame cannot jump.
+      bool? fromRest;
+      _list.currentState!.removeItem(i, (context, animation) {
+        fromRest ??= animation.value == 1;
+        return _transition(row, animation, exitCurve: fromRest!);
+      }, duration: SpringCurve.defaultEffects.duration);
+    }
+  }
+
+  Widget _transition(
+    Widget row,
+    Animation<double> animation, {
+    bool exitCurve = false,
+  }) {
+    final exiting = animation.status == AnimationStatus.reverse;
+    final size = exitCurve
+        ? SpringCurve.defaultEffects.flipped
+        : SpringCurve.defaultSpatial;
+    final fade = exitCurve
+        ? SpringCurve.fastEffects.flipped
+        : SpringCurve.defaultEffects;
+    return SizeTransition(
+      alignment: Alignment.topCenter,
+      sizeFactor: animation.drive(CurveTween(curve: size)),
+      child: FadeTransition(
+        opacity: animation.drive(CurveTween(curve: fade)),
+        child: ExcludeSemantics(
+          excluding: exiting,
+          child: IgnorePointer(ignoring: exiting, child: row),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => AnimatedList(
+    key: _list,
+    primary: false,
+    shrinkWrap: true,
+    padding: EdgeInsets.zero,
+    physics: const NeverScrollableScrollPhysics(),
+    initialItemCount: widget.rows.length,
+    itemBuilder: (context, index, animation) =>
+        _transition(widget.rows[index], animation),
+  );
 }
 
 /// Section heading above a group of items.
@@ -195,9 +267,12 @@ class SettingTile extends StatelessWidget {
     super.key,
     required this.title,
     this.subtitle,
+    this.subtitleKey,
     this.icon,
     this.trailing,
     this.below,
+    this.dimTrailing = true,
+    this.dimBelow = true,
     this.onTap,
     this.enabled = true,
     this.highlightPulse = 0,
@@ -208,9 +283,16 @@ class SettingTile extends StatelessWidget {
 
   final String title;
   final String? subtitle;
+
+  /// Use a stable identity for live values that update while typing.
+  final Object? subtitleKey;
   final IconData? icon;
   final Widget? trailing;
   final Widget? below;
+
+  /// Controls with their own disabled colors opt out of the row's dimming.
+  final bool dimTrailing;
+  final bool dimBelow;
   final VoidCallback? onTap;
   final bool enabled;
   final int highlightPulse;
@@ -224,6 +306,13 @@ class SettingTile extends StatelessWidget {
     final scheme = theme.colorScheme;
     final leading = icon;
     final note = subtitle;
+    Widget dimmed(Widget child) => AnimatedOpacity(
+      duration: springDuration(context, SpringCurve.defaultEffects),
+      curve: SpringCurve.defaultEffects,
+      opacity: enabled ? 1 : 0.38,
+      child: child,
+    );
+
     final text = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
@@ -242,7 +331,7 @@ class SettingTile extends StatelessWidget {
           child: note == null || note.isEmpty
               ? const SizedBox.shrink()
               : Padding(
-                  key: ValueKey(note),
+                  key: ValueKey(subtitleKey ?? note),
                   padding: const EdgeInsets.only(top: 2),
                   child: Text(
                     note,
@@ -263,15 +352,20 @@ class SettingTile extends StatelessWidget {
           Row(
             children: [
               if (leading != null) ...[
-                SpringBounce(
-                  trigger: highlightPulse,
-                  from: highlightPulse > 0 ? 0.82 : 1.0,
-                  child: ShapeIcon(icon: leading),
+                dimmed(
+                  SpringBounce(
+                    trigger: highlightPulse,
+                    from: highlightPulse > 0 ? 0.82 : 1.0,
+                    child: ShapeIcon(icon: leading),
+                  ),
                 ),
                 const SizedBox(width: 16),
               ],
-              Expanded(child: text),
-              if (trailing != null) ...[const SizedBox(width: 12), trailing!],
+              Expanded(child: dimmed(text)),
+              if (trailing != null) ...[
+                const SizedBox(width: 12),
+                dimTrailing ? dimmed(trailing!) : trailing!,
+              ],
             ],
           ),
           if (below != null)
@@ -280,7 +374,7 @@ class SettingTile extends StatelessWidget {
                 top: 14,
                 start: leading == null ? 0 : 56,
               ),
-              child: below,
+              child: dimBelow ? dimmed(below!) : below,
             ),
         ],
       ),
@@ -296,15 +390,7 @@ class SettingTile extends StatelessWidget {
           pulse: highlightPulse,
           delay: highlightDelay,
           color: scheme.primary,
-          child: IgnorePointer(
-            ignoring: !enabled,
-            child: AnimatedOpacity(
-              duration: springDuration(context, SpringCurve.defaultEffects),
-              curve: SpringCurve.defaultEffects,
-              opacity: enabled ? 1 : 0.38,
-              child: content,
-            ),
-          ),
+          child: IgnorePointer(ignoring: !enabled, child: content),
         ),
       ),
     );
@@ -352,6 +438,7 @@ class SwitchTile extends StatelessWidget {
         highlightPulse: highlightPulse,
         highlightDelay: highlightDelay,
         onTap: enabled ? () => _toggle(!value) : null,
+        dimTrailing: false,
         trailing: Switch(
           key: switchKey,
           value: value,
@@ -404,9 +491,16 @@ class PathTile extends StatelessWidget {
     final empty = value.trim().isEmpty;
     final Widget trailing;
     if (empty) {
-      trailing = FilledButton.tonal(
-        onPressed: enabled ? onBrowse : null,
-        child: Text(chooseLabel, maxLines: 1, overflow: TextOverflow.ellipsis),
+      trailing = SpringButton(
+        builder: (states) => FilledButton.tonal(
+          statesController: states,
+          onPressed: enabled ? onBrowse : null,
+          child: Text(
+            chooseLabel,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
       );
     } else if (onClear != null) {
       trailing = IconButton(
@@ -432,6 +526,7 @@ class PathTile extends StatelessWidget {
       highlightPulse: highlightPulse,
       highlightDelay: highlightDelay,
       onTap: onBrowse,
+      dimTrailing: false,
       // Reserve the label slot while swapping controls. Otherwise a long
       // path rewraps on every frame as the action changes width.
       trailing: SizedBox(
@@ -1082,14 +1177,22 @@ class _SegmentState extends State<_Segment> {
         children: [
           IconTheme.merge(
             data: IconThemeData(color: ink),
-            child: reduceMotion(context)
-                ? leading
-                : AnimatedSize(
-                    duration: SpringCurve.fastSpatial.duration,
-                    curve: SpringCurve.fastSpatial,
-                    clipBehavior: Clip.none,
-                    child: FadeScaleSwitch(child: leading),
-                  ),
+            // AnimatedSwitcher retains the old glyph until its fade ends.
+            // Reserve space from the target so the label moves immediately.
+            child: SpringValue(
+              value: glyph == null ? 0 : 1,
+              spring: SpringCurve.fastSpatial,
+              builder: (context, amount, child) => Align(
+                alignment: AlignmentDirectional.centerEnd,
+                widthFactor: math.max(0, amount),
+                heightFactor: 1,
+                child: child,
+              ),
+              child: SizedBox(
+                width: 24,
+                child: FadeScaleSwitch(child: leading),
+              ),
+            ),
           ),
           Flexible(
             child: AnimatedDefaultTextStyle(

@@ -28,6 +28,7 @@ class _DvdaMakerAppState extends State<DvdaMakerApp>
   bool _lastDynamicColor = true;
   Object? _lastSystemPalette;
   String _lastLanguage = '';
+  bool _disableAnimations = false;
   ThemeData? _lightTheme;
   ThemeData? _darkTheme;
 
@@ -35,8 +36,17 @@ class _DvdaMakerAppState extends State<DvdaMakerApp>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _syncSnapshots();
     widget.controller.addListener(_onControllerChanged);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final disabled = reduceMotion(context);
+    if (_lightTheme == null || disabled != _disableAnimations) {
+      _disableAnimations = disabled;
+      _syncSnapshots(forceThemes: true);
+    }
   }
 
   @override
@@ -68,8 +78,14 @@ class _DvdaMakerAppState extends State<DvdaMakerApp>
         _darkTheme == null ||
         palette != _lastSystemPalette) {
       _lastSystemPalette = palette;
-      _lightTheme = AppTheme.light(palette: palette);
-      _darkTheme = AppTheme.dark(palette: palette);
+      _lightTheme = AppTheme.light(
+        palette: palette,
+        disableAnimations: _disableAnimations,
+      );
+      _darkTheme = AppTheme.dark(
+        palette: palette,
+        disableAnimations: _disableAnimations,
+      );
     }
   }
 
@@ -115,7 +131,9 @@ class _DvdaMakerAppState extends State<DvdaMakerApp>
     return MaterialApp(
       title: 'DVD-Audio Maker',
       debugShowCheckedModeBanner: false,
-      themeAnimationDuration: springDuration(context, SpringCurve.slowEffects),
+      themeAnimationDuration: _disableAnimations
+          ? Duration.zero
+          : SpringCurve.slowEffects.duration,
       themeAnimationCurve: SpringCurve.slowEffects,
       theme: _lightTheme,
       darkTheme: _darkTheme,

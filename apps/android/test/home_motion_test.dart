@@ -98,6 +98,104 @@ void main() {
   );
 
   testWidgets(
+    'the 600dp switch slides both destinations with one interactive set',
+    (tester) async {
+      final controller = await _controller(tester, 599);
+      tester.view.padding = const FakeViewPadding(top: 28, bottom: 20);
+      addTearDown(tester.view.resetPadding);
+      await tester.pumpWidget(
+        MaterialApp(home: HomeScreen(controller: controller)),
+      );
+      await tester.pumpAndSettle();
+      final setup = find.byType(BasicsSection);
+      final editor = tester.state(find.byType(SettingTextField).first);
+      final bar = find.byType(ExpressiveNavigationBar);
+      final rail = find.byType(ExpressiveNavigationRail);
+      Color window() =>
+          tester.widget<Scaffold>(find.byType(Scaffold)).backgroundColor!;
+      final phone = window();
+      final top = tester.getTopLeft(setup).dy;
+      final barTop = tester.getTopLeft(bar).dy;
+      final position = Scrollable.of(tester.element(setup)).position;
+      Future<void> resize(double width) async {
+        tester.view.physicalSize = Size(width, 720);
+        await tester.pump();
+      }
+
+      await resize(601);
+      expect(window(), phone);
+      expect(tester.getTopLeft(setup).dy, closeTo(top, 0.01));
+      expect(tester.getTopLeft(bar).dy, closeTo(barTop, 0.01));
+      await tester.pump(const Duration(milliseconds: 40));
+      final mid = window();
+      expect(mid, isNot(phone));
+      final edge = tester.getTopRight(rail).dx;
+      expect(edge, inExclusiveRange(0, 92));
+      expect(tester.getTopLeft(bar).dy, inExclusiveRange(barTop, 720));
+      expect(tester.getTopLeft(setup).dy, inExclusiveRange(top, top + 8));
+      expect(
+        find.semantics.byLabel(controller.strings.tabAudio),
+        findsOneWidget,
+      );
+      expect(
+        find
+            .descendant(
+              of: bar,
+              matching: find.text(controller.strings.tabAudio),
+            )
+            .hitTestable(),
+        findsNothing,
+      );
+      await resize(599);
+      expect(tester.getTopRight(rail).dx, closeTo(edge, 0.01));
+      await tester.pumpAndSettle();
+      expect(rail, findsNothing);
+      expect(tester.getTopLeft(bar).dy, barTop);
+      await resize(601);
+      await tester.pumpAndSettle();
+      expect(bar, findsNothing);
+      expect(window(), isNot(mid));
+      expect(tester.getTopRight(rail).dx, 92);
+      expect(tester.getTopLeft(setup).dy, closeTo(top + 8, 0.01));
+      position.jumpTo(100);
+      await tester.pumpAndSettle();
+      await resize(599);
+      await tester.pump(const Duration(milliseconds: 40));
+      expect(tester.getTopRight(rail).dx, inExclusiveRange(0, 92));
+      expect(
+        find.semantics.byLabel(controller.strings.tabAudio),
+        findsOneWidget,
+      );
+      await tester.pumpAndSettle();
+      expect(rail, findsNothing);
+      expect(tester.state(find.byType(SettingTextField).first), same(editor));
+      expect(Scrollable.of(tester.element(setup)).position, same(position));
+      expect(position.pixels, 100);
+    },
+  );
+
+  testWidgets('folding directly to a narrow phone keeps a usable editor', (
+    tester,
+  ) async {
+    final controller = await _controller(tester, 1280);
+    await tester.pumpWidget(
+      MaterialApp(home: HomeScreen(controller: controller)),
+    );
+    await tester.pumpAndSettle();
+    final editor = tester.state(find.byType(SettingTextField).first);
+    for (final width in [360.0, 900.0, 320.0]) {
+      tester.view.physicalSize = Size(width, 720);
+      await tester.pump();
+      for (var i = 0; i < 12; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(tester.takeException(), isNull);
+        expect(tester.state(find.byType(SettingTextField).first), same(editor));
+      }
+      await tester.pumpAndSettle();
+    }
+  });
+
+  testWidgets(
     'starting on Task retains the hero transition and scrolls to the top',
     (tester) async {
       final controller = await _controller(tester, 393);

@@ -9,6 +9,7 @@ import 'widgets/app_logo.dart';
 import 'widgets/expressive.dart';
 import 'widgets/motion.dart';
 import 'widgets/page_header.dart';
+import 'widgets/spring_button.dart';
 
 /// Visible name of a bundled license file: the file name without its
 /// extension, so entries read as `LICENSE` instead of `LICENSE.txt`.
@@ -211,19 +212,25 @@ class _AuthorCreditsPageState extends State<AuthorCreditsPage> {
             title: Text(strings.updateNotificationTitle),
             content: Text(strings.updateAvailable(result.version)),
             actions: <Widget>[
-              TextButton(
-                onPressed: () => Navigator.of(dialogContext).pop(),
-                child: Text(strings.updateClose),
+              SpringButton(
+                builder: (states) => TextButton(
+                  statesController: states,
+                  onPressed: () => Navigator.of(dialogContext).pop(),
+                  child: Text(strings.updateClose),
+                ),
               ),
-              FilledButton(
-                onPressed: () async {
-                  Navigator.of(dialogContext).pop();
-                  final service = widget.updateService;
-                  if (service != null) {
-                    await service.openDownload(result.downloadUrl);
-                  }
-                },
-                child: Text(strings.updateDownload),
+              SpringButton(
+                builder: (states) => FilledButton(
+                  statesController: states,
+                  onPressed: () async {
+                    Navigator.of(dialogContext).pop();
+                    final service = widget.updateService;
+                    if (service != null) {
+                      await service.openDownload(result.downloadUrl);
+                    }
+                  },
+                  child: Text(strings.updateDownload),
+                ),
               ),
             ],
           ),
@@ -263,9 +270,12 @@ class _AuthorCreditsPageState extends State<AuthorCreditsPage> {
         title: Text(title),
         content: Text(message),
         actions: <Widget>[
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(),
-            child: Text(widget.strings.updateClose),
+          SpringButton(
+            builder: (states) => TextButton(
+              statesController: states,
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: Text(widget.strings.updateClose),
+            ),
           ),
         ],
       ),
@@ -569,20 +579,39 @@ class _LicenseTextPageState extends State<LicenseTextPage> {
     return reflowsLicenseText(asset) ? reflowLicenseText(text) : text;
   }
 
-  Widget _body(BuildContext context, AsyncSnapshot<String> snapshot) {
-    if (snapshot.connectionState != ConnectionState.done) {
-      return const Center(child: ExpressiveLoadingIndicator());
-    }
-    if (snapshot.hasError) return Text(snapshot.error.toString());
-    return SelectionArea(
-      key: ValueKey(widget.asset),
-      child: Text(
-        snapshot.requireData,
-        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-          height: 1.55,
-          fontFamily: 'monospace',
-        ),
-      ),
+  Widget _licenseSliver(BuildContext context, AsyncSnapshot<String> snapshot) {
+    Widget wrap(Widget child) =>
+        SliverToBoxAdapter(child: FadeThroughSwap(child: child));
+
+    // Only the loader needs the remaining height. Reuse the completed sliver
+    // as the scroll offset changes, even for very long licenses.
+    final bottom = MediaQuery.paddingOf(context).bottom;
+    final style = Theme.of(context).textTheme.bodySmall
+        ?.copyWith(height: 1.55, fontFamily: 'monospace');
+    final content = snapshot.connectionState == ConnectionState.done
+        ? wrap(
+            Padding(
+              key: ValueKey(widget.asset),
+              padding: const EdgeInsets.only(top: 8, bottom: 24),
+              child: snapshot.hasError
+                  ? Text(snapshot.error.toString())
+                  : SelectionArea(
+                      child: Text(snapshot.requireData, style: style),
+                    ),
+            ),
+          )
+        : null;
+    return SliverLayoutBuilder(
+      builder: (context, constraints) {
+        if (content != null) return content;
+        final available = constraints.remainingPaintExtent - bottom;
+        return wrap(
+          SizedBox(
+            height: available.clamp(0.0, double.infinity),
+            child: const Center(child: ExpressiveLoadingIndicator()),
+          ),
+        );
+      },
     );
   }
 
@@ -624,18 +653,14 @@ class _LicenseTextPageState extends State<LicenseTextPage> {
                     ),
                   ),
                   SliverPadding(
-                    padding: EdgeInsets.fromLTRB(
-                      18 + insets.left,
-                      8,
-                      18 + insets.right,
-                      24 + insets.bottom,
+                    padding: EdgeInsets.only(
+                      left: 18 + insets.left,
+                      right: 18 + insets.right,
+                      bottom: insets.bottom,
                     ),
-                    sliver: SliverToBoxAdapter(
-                      child: FutureBuilder<String>(
-                        future: _text,
-                        builder: (context, snapshot) =>
-                            FadeThroughSwap(child: _body(context, snapshot)),
-                      ),
+                    sliver: FutureBuilder<String>(
+                      future: _text,
+                      builder: _licenseSliver,
                     ),
                   ),
                 ],

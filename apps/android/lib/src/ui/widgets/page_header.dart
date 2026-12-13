@@ -348,6 +348,7 @@ class _PageHeaderDelegate extends SliverPersistentHeaderDelegate {
 
         return Material(
           color: background,
+          animationDuration: Duration.zero,
           child: ClipRect(
             child: Stack(
               children: <Widget>[

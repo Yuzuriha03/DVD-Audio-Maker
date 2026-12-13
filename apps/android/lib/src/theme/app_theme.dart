@@ -23,13 +23,16 @@ class AppTheme {
     Color? seed,
     SystemDynamicPalette? palette,
     List<String>? fontFallback,
-  }) => _build(Brightness.light, seed, palette, fontFallback);
+    bool disableAnimations = false,
+  }) =>
+      _build(Brightness.light, seed, palette, fontFallback, disableAnimations);
 
   static ThemeData dark({
     Color? seed,
     SystemDynamicPalette? palette,
     List<String>? fontFallback,
-  }) => _build(Brightness.dark, seed, palette, fontFallback);
+    bool disableAnimations = false,
+  }) => _build(Brightness.dark, seed, palette, fontFallback, disableAnimations);
 
   static ColorScheme _buildColorScheme(
     Brightness brightness,
@@ -107,6 +110,7 @@ class AppTheme {
     Color? seed,
     SystemDynamicPalette? palette,
     List<String>? fontFallback,
+    bool disableAnimations,
   ) {
     final scheme = _buildColorScheme(brightness, seed, palette);
     final base = ThemeData(
@@ -120,6 +124,7 @@ class AppTheme {
           : base.textTheme.apply(fontFamilyFallback: fontFallback),
     );
 
+    final buttonStyle = _buttonStyle(text, disableAnimations);
     return base.copyWith(
       textTheme: text,
       scaffoldBackgroundColor: scheme.surface,
@@ -189,13 +194,13 @@ class AppTheme {
           borderRadius: BorderRadius.all(Radius.circular(20)),
         ),
       ),
-      filledButtonTheme: FilledButtonThemeData(style: _buttonStyle(text)),
+      filledButtonTheme: FilledButtonThemeData(style: buttonStyle),
       elevatedButtonTheme: ElevatedButtonThemeData(
-        style: _buttonStyle(text),
+        style: buttonStyle,
         variant: StyleVariant.material3Expressive,
       ),
-      outlinedButtonTheme: OutlinedButtonThemeData(style: _buttonStyle(text)),
-      textButtonTheme: TextButtonThemeData(style: _buttonStyle(text)),
+      outlinedButtonTheme: OutlinedButtonThemeData(style: buttonStyle),
+      textButtonTheme: TextButtonThemeData(style: buttonStyle),
       iconButtonTheme: const IconButtonThemeData(
         variant: StyleVariant.material3Expressive,
       ),
@@ -370,8 +375,8 @@ class AppTheme {
     );
   }
 
-  /// Fully rounded at rest; squarer while pressed with spring content squish.
-  static ButtonStyle _buttonStyle(TextTheme text) {
+  /// SpringButton scales the material and its contents as one surface.
+  static ButtonStyle _buttonStyle(TextTheme text, bool disableAnimations) {
     return ButtonStyle(
       minimumSize: const WidgetStatePropertyAll<Size>(Size(64, 48)),
       padding: const WidgetStatePropertyAll<EdgeInsetsGeometry>(
@@ -387,25 +392,9 @@ class AppTheme {
               )
             : const StadiumBorder(),
       ),
-      foregroundBuilder: (context, states, child) {
-        if (child == null) {
-          return const SizedBox.shrink();
-        }
-        final pressed = states.contains(WidgetState.pressed);
-        final reduced = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
-        if (reduced) {
-          return child;
-        }
-        return TweenAnimationBuilder<double>(
-          tween: Tween<double>(end: pressed ? 0.96 : 1.0),
-          duration: SpringCurve.fastSpatial.duration,
-          curve: SpringCurve.fastSpatial,
-          builder: (context, scale, inner) =>
-              Transform.scale(scale: scale, child: inner),
-          child: child,
-        );
-      },
-      animationDuration: SpringCurve.fastSpatial.duration,
+      animationDuration: disableAnimations
+          ? Duration.zero
+          : SpringCurve.fastSpatial.duration,
     );
   }
 }

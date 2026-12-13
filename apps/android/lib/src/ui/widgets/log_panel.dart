@@ -199,7 +199,7 @@ class _LogViewerPageState extends State<LogViewerPage> {
       actions: <ExpressiveToolbarAction>[
         ExpressiveToolbarAction(
           icon: Icons.filter_list_rounded,
-          selectedIcon: Icons.filter_list_rounded,
+          selectedIcon: Icons.check_rounded,
           label: strings.onlyIssues,
           selected: _issuesOnly,
           showLabel: true,

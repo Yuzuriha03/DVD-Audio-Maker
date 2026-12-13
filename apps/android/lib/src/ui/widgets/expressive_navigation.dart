@@ -189,13 +189,23 @@ class _NavItem extends StatelessWidget {
   Widget build(BuildContext context) {
     final enabled = destination.enabled;
     final glyph = selected ? destination.selectedIcon : destination.icon;
+    // Keep the selection bounce on the incoming glyph only. An outgoing
+    // destination retains its scale while the replacement icon fades in.
     Widget icon = SpringBounce(
+      key: ValueKey(glyph),
       trigger: selected,
-      from: 0.7,
-      child: FadeScaleSwitch(
-        child: Icon(glyph, key: ValueKey(glyph), size: 24),
-      ),
+      from: selected ? 0.7 : 1,
+      child: Icon(glyph, size: 24),
     );
+    if (!reduceMotion(context) &&
+        destination.icon != destination.selectedIcon) {
+      icon = AnimatedSwitcher(
+        duration: SpringCurve.fastEffects.duration,
+        switchInCurve: SpringCurve.fastEffects,
+        switchOutCurve: SpringCurve.fastEffects.flipped,
+        child: icon,
+      );
+    }
     if (destination.decorate != null) {
       icon = destination.decorate!(icon);
     }
@@ -434,6 +444,12 @@ class _ToolbarActionButtonState extends State<_ToolbarActionButton> {
   bool _pressed = false;
 
   @override
+  void didUpdateWidget(_ToolbarActionButton oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.action.onPressed == null) _pressed = false;
+  }
+
+  @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
@@ -448,7 +464,11 @@ class _ToolbarActionButtonState extends State<_ToolbarActionButton> {
     }
 
     final accent = widget.vibrant ? scheme.primary : scheme.secondaryContainer;
-    final background = selected ? accent : accent.withAlpha(0);
+    final background = !selected
+        ? accent.withAlpha(0)
+        : enabled
+        ? accent
+        : scheme.onSurface.withAlpha(31);
     final foreground = !enabled
         ? scheme.onSurface.withAlpha(97)
         : selected
@@ -488,12 +508,21 @@ class _ToolbarActionButtonState extends State<_ToolbarActionButton> {
                 clipBehavior: Clip.antiAlias,
                 child: IconTheme.merge(
                   data: IconThemeData(color: ink),
-                  child: DefaultTextStyle.merge(
-                    style: theme.textTheme.labelLarge?.copyWith(
-                      color: ink,
-                      fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+                  child: SpringValue(
+                    value: selected ? 1 : 0,
+                    spring: SpringCurve.defaultEffects,
+                    builder: (context, active, child) => DefaultTextStyle.merge(
+                      style: theme.textTheme.labelLarge?.copyWith(
+                        color: ink,
+                        fontWeight: FontWeight.lerp(
+                          FontWeight.w600,
+                          FontWeight.w700,
+                          active.clamp(0.0, 1.0),
+                        ),
+                      ),
+                      child: child!,
                     ),
-                    child: child!,
+                    child: child,
                   ),
                 ),
               ),
@@ -518,11 +547,14 @@ class _ToolbarActionButtonState extends State<_ToolbarActionButton> {
                       if (action.showLabel) ...<Widget>[
                         const SizedBox(width: 6),
                         Flexible(
-                          child: Text(
-                            action.label,
-                            overflow: TextOverflow.ellipsis,
-                            maxLines: 1,
-                            softWrap: false,
+                          child: _ActionLabel(
+                            child: Text(
+                              action.label,
+                              key: ValueKey(action.label),
+                              overflow: TextOverflow.ellipsis,
+                              maxLines: 1,
+                              softWrap: false,
+                            ),
                           ),
                         ),
                       ],
@@ -589,36 +621,74 @@ class _ExpressiveFabState extends State<ExpressiveFab> {
   bool _splitPressed = false;
   bool _menuOpen = false;
 
+  bool get _enabled => widget.onPressed != null && widget.visible;
+
+  bool get _hasSplit =>
+      widget.showLabel &&
+      widget.extended &&
+      (widget.splitMenuItems?.isNotEmpty ?? false);
+
+  @override
+  void didUpdateWidget(ExpressiveFab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_enabled) _pressed = false;
+    if (!_enabled || !_hasSplit) {
+      _splitPressed = false;
+      if (_menuController.isOpen) _menuController.close();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    // Scrolling the FAB away only affects its visibility. A disabled action
+    // (e.g. while checking saved progress) changes both segments' colors.
+    return SpringValue(
+      value: widget.onPressed == null ? 0 : 1,
+      spring: SpringCurve.defaultEffects,
+      builder: (context, amount, _) =>
+          _buildButton(context, amount.clamp(0.0, 1.0)),
+    );
+  }
+
+  Widget _buildButton(BuildContext context, double activity) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final enabled = widget.onPressed != null && widget.visible;
+    final disabledInk = scheme.onSurface.withAlpha(97);
+    final ink = Color.lerp(disabledInk, scheme.onPrimary, activity)!;
+    final fill = Color.lerp(
+      scheme.onSurface.withAlpha(31),
+      scheme.primary,
+      activity,
+    )!;
+    final enabled = _enabled;
     final showLabel = widget.showLabel && widget.extended;
     final splitItems =
         widget.splitMenuItems ?? const <ExpressiveSplitMenuItem>[];
-    final hasSplit = showLabel && splitItems.isNotEmpty;
+    final hasSplit = _hasSplit;
     final menuEnabled = enabled && hasSplit;
     final reduced = reduceMotion(context);
 
-    final label = showLabel
-        ? Padding(
-            padding: const EdgeInsetsDirectional.only(start: 12),
-            child: FadeScaleSwitch(
-              child: Text(
-                widget.label,
+    final label = DefaultTextStyle.merge(
+      style: theme.textTheme.titleMedium?.copyWith(
+        color: ink,
+        fontWeight: FontWeight.w700,
+      ),
+      child: _ActionLabel(
+        useFadeTransition: true,
+        child: showLabel
+            ? Padding(
                 key: ValueKey(widget.label),
-                maxLines: 1,
-                softWrap: false,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.titleMedium?.copyWith(
-                  color: scheme.onPrimary,
-                  fontWeight: FontWeight.w700,
+                padding: const EdgeInsetsDirectional.only(start: 12),
+                child: Text(
+                  widget.label,
+                  maxLines: 1,
+                  softWrap: false,
+                  overflow: TextOverflow.ellipsis,
                 ),
-              ),
-            ),
-          )
-        : const SizedBox.shrink();
+              )
+            : const SizedBox.shrink(),
+      ),
+    );
 
     final primarySegment = SpringValue(
       value: _pressed && !reduced ? 0.94 : 1.0,
@@ -632,9 +702,9 @@ class _ExpressiveFabState extends State<ExpressiveFab> {
           value: hasSplit ? (_pressed ? 4.0 : 6.0) : (_pressed ? 12.0 : 20.0),
           spring: SpringCurve.fastSpatial,
           builder: (context, innerRadius, child) => Material(
-            color: scheme.primary,
+            color: fill,
             animationDuration: Duration.zero,
-            elevation: _pressed ? 1 : 3,
+            elevation: activity * (_pressed ? 1 : 3),
             shadowColor: scheme.shadow,
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadiusDirectional.horizontal(
@@ -649,8 +719,9 @@ class _ExpressiveFabState extends State<ExpressiveFab> {
         ),
         child: InkWell(
           onTap: enabled ? widget.onPressed : null,
-          onHighlightChanged: (value) =>
-              setState(() => _pressed = enabled && value),
+          onHighlightChanged: enabled
+              ? (value) => setState(() => _pressed = value)
+              : null,
           child: ConstrainedBox(
             constraints: const BoxConstraints(minWidth: 64, minHeight: 64),
             child: Padding(
@@ -659,22 +730,13 @@ class _ExpressiveFabState extends State<ExpressiveFab> {
                 mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
                   IconTheme.merge(
-                    data: IconThemeData(color: scheme.onPrimary, size: 28),
+                    data: IconThemeData(color: ink, size: 28),
                     child: SizedBox.square(
                       dimension: 28,
                       child: Center(child: FadeScaleSwitch(child: widget.icon)),
                     ),
                   ),
-                  Flexible(
-                    child: reduced
-                        ? label
-                        : AnimatedSize(
-                            duration: SpringCurve.defaultSpatial.duration,
-                            curve: SpringCurve.defaultSpatial,
-                            alignment: AlignmentDirectional.centerStart,
-                            child: label,
-                          ),
-                  ),
+                  Flexible(child: label),
                 ],
               ),
             ),
@@ -707,10 +769,12 @@ class _ExpressiveFabState extends State<ExpressiveFab> {
                         ? scheme.error
                         : scheme.onSurfaceVariant,
                   ),
-            onPressed: () {
-              HapticFeedback.selectionClick();
-              item.onSelected();
-            },
+            onPressed: menuEnabled
+                ? () {
+                    HapticFeedback.selectionClick();
+                    item.onSelected();
+                  }
+                : null,
             child: Text(
               item.label,
               style: item.destructive
@@ -738,9 +802,9 @@ class _ExpressiveFabState extends State<ExpressiveFab> {
               value: _menuOpen ? 20.0 : (_splitPressed ? 12.0 : 20.0),
               spring: SpringCurve.fastSpatial,
               builder: (context, outerRadius, child) => Material(
-                color: scheme.primary,
+                color: fill,
                 animationDuration: Duration.zero,
-                elevation: _splitPressed ? 1 : 3,
+                elevation: activity * (_splitPressed ? 1 : 3),
                 shadowColor: scheme.shadow,
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadiusDirectional.horizontal(
@@ -755,8 +819,9 @@ class _ExpressiveFabState extends State<ExpressiveFab> {
             ),
             child: InkWell(
               onTap: menuEnabled ? () => toggleSplitMenu(controller) : null,
-              onHighlightChanged: (value) =>
-                  setState(() => _splitPressed = menuEnabled && value),
+              onHighlightChanged: menuEnabled
+                  ? (value) => setState(() => _splitPressed = value)
+                  : null,
               child: SizedBox(
                 width: 48,
                 height: 64,
@@ -771,7 +836,7 @@ class _ExpressiveFabState extends State<ExpressiveFab> {
                     child: Icon(
                       Icons.keyboard_arrow_down_rounded,
                       size: 24,
-                      color: scheme.onPrimary,
+                      color: ink,
                     ),
                   ),
                 ),
@@ -847,15 +912,24 @@ class _ExpressiveFabState extends State<ExpressiveFab> {
                       width: 68,
                       child: Padding(
                         padding: const EdgeInsets.only(top: 6),
-                        child: FadeScaleSwitch(
-                          child: Text(
-                            widget.label,
-                            key: ValueKey(widget.label),
-                            textAlign: TextAlign.center,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.labelMedium?.copyWith(
-                              fontWeight: FontWeight.w700,
+                        child: DefaultTextStyle.merge(
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            color: Color.lerp(
+                              disabledInk,
+                              scheme.onSurface,
+                              activity,
+                            ),
+                            fontWeight: FontWeight.w700,
+                          ),
+                          child: _ActionLabel(
+                            useFadeTransition: true,
+                            alignment: Alignment.center,
+                            child: Text(
+                              widget.label,
+                              key: ValueKey(widget.label),
+                              textAlign: TextAlign.center,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
                             ),
                           ),
                         ),
@@ -895,6 +969,37 @@ class _ExpressiveFabState extends State<ExpressiveFab> {
           child: content,
         ),
       ),
+    );
+  }
+}
+
+/// Let the outgoing text keep its full width until it has faded. Measuring
+/// the new label during exit would immediately truncate a longer old label.
+class _ActionLabel extends StatelessWidget {
+  const _ActionLabel({
+    required this.child,
+    this.alignment = AlignmentDirectional.centerStart,
+    this.useFadeTransition = false,
+  });
+
+  final Widget child;
+  final AlignmentGeometry alignment;
+  final bool useFadeTransition;
+
+  @override
+  Widget build(BuildContext context) {
+    final label = FadeThroughSwap(
+      alignment: alignment,
+      enterOffset: Offset.zero,
+      useFadeTransition: useFadeTransition,
+      child: child,
+    );
+    if (reduceMotion(context)) return label;
+    return AnimatedSize(
+      duration: SpringCurve.defaultSpatial.duration,
+      curve: SpringCurve.defaultSpatial,
+      alignment: alignment,
+      child: label,
     );
   }
 }

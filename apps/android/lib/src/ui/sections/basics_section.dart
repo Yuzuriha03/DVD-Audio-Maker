@@ -9,6 +9,7 @@ import '../widgets/adaptive_page_columns.dart';
 import '../widgets/common.dart';
 import '../widgets/expressive.dart';
 import '../widgets/motion.dart';
+import '../widgets/spring_button.dart';
 import 'audio_section.dart';
 
 enum ReadinessTarget {
@@ -216,6 +217,7 @@ class _BasicsSectionState extends State<BasicsSection> {
             key: const ValueKey<String>('capacity-tile'),
             icon: Icons.album_outlined,
             title: strings.discCapacity,
+            subtitleKey: settings.capacityOption,
             subtitle: strings.capacitySummary(
               formatGigabytes(settings.discBytes),
             ),
@@ -299,9 +301,12 @@ class _BasicsSectionState extends State<BasicsSection> {
             icon: Icons.tune_rounded,
             action: widget.onOpenSettings == null
                 ? null
-                : TextButton(
-                    onPressed: widget.onOpenSettings,
-                    child: Text(strings.openSettings),
+                : SpringButton(
+                    builder: (states) => TextButton(
+                      statesController: states,
+                      onPressed: widget.onOpenSettings,
+                      child: Text(strings.openSettings),
+                    ),
                   ),
           );
 
@@ -473,7 +478,14 @@ class ReadinessCard extends StatelessWidget {
                 animateSize: true,
                 enterOffset: const Offset(0, 4),
                 child: SizedBox(
-                  key: ValueKey(Object.hashAll(chips)),
+                  // Keep the same row while a custom byte count is edited.
+                  key: ValueKey((
+                    settings.audioMode,
+                    external ? null : settings.sampleRate,
+                    external ? null : settings.bits,
+                    settings.capacityOption,
+                    settings.menu,
+                  )),
                   width: double.infinity,
                   child: Wrap(
                     spacing: 6,
@@ -519,38 +531,54 @@ class ReadinessCard extends StatelessWidget {
                 },
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
-            child: Row(
-              children: <Widget>[
-                FadeScaleSwitch(
-                  child: Icon(
-                    done
-                        ? Icons.check_circle_rounded
-                        : Icons.radio_button_unchecked_rounded,
-                    key: ValueKey(done),
-                    size: 20,
-                    color: done ? scheme.primary : scheme.outline,
-                  ),
+            child: SpringValue(
+              value: done ? 1 : 0,
+              spring: SpringCurve.defaultEffects,
+              child: FadeScaleSwitch(
+                child: Icon(
+                  done
+                      ? Icons.check_circle_rounded
+                      : Icons.radio_button_unchecked_rounded,
+                  key: ValueKey(done),
+                  size: 20,
+                  color: done ? scheme.primary : scheme.outline,
                 ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    label,
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: foreground,
-                      decoration: done ? TextDecoration.lineThrough : null,
-                      decorationColor: foreground.withAlpha(128),
+              ),
+              builder: (context, value, icon) {
+                final progress = value.clamp(0.0, 1.0);
+                return Row(
+                  children: <Widget>[
+                    icon!,
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        label,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: foreground,
+                          decoration: progress > 0
+                              ? TextDecoration.lineThrough
+                              : null,
+                          decorationColor: foreground.withAlpha(
+                            (128 * progress).round(),
+                          ),
+                        ),
+                      ),
                     ),
-                  ),
-                ),
-                if (onSelectTarget != null) ...<Widget>[
-                  const SizedBox(width: 8),
-                  Icon(
-                    Icons.chevron_right_rounded,
-                    size: 18,
-                    color: done ? scheme.outline : scheme.primary,
-                  ),
-                ],
-              ],
+                    if (onSelectTarget != null) ...<Widget>[
+                      const SizedBox(width: 8),
+                      Icon(
+                        Icons.chevron_right_rounded,
+                        size: 18,
+                        color: Color.lerp(
+                          scheme.primary,
+                          scheme.outline,
+                          progress,
+                        ),
+                      ),
+                    ],
+                  ],
+                );
+              },
             ),
           ),
         ),

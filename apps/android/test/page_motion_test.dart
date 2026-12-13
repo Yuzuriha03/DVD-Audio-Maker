@@ -14,6 +14,7 @@ import 'package:dvda_maker/src/ui/settings_page.dart';
 import 'package:dvda_maker/src/ui/update_host.dart';
 import 'package:dvda_maker/src/ui/widgets/expressive.dart';
 import 'package:dvda_maker/src/ui/widgets/motion.dart';
+import 'package:dvda_maker/src/ui/widgets/page_header.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -129,6 +130,14 @@ void main() {
       await tester.pumpAndSettle();
       final open = top();
       expect(open, greaterThan(partial));
+      final banner = find.ancestor(
+        of: find.byIcon(Icons.system_update_rounded),
+        matching: find.byType(Material),
+      );
+      expect(
+        tester.widget<Material>(banner.first).animationDuration,
+        Duration.zero,
+      );
       service.toggle();
       await tester.pump();
       expect(top(), open);
@@ -202,7 +211,23 @@ void main() {
       ),
     );
     await show(Brightness.light);
-    expect(find.byType(ExpressiveLoadingIndicator), findsOneWidget);
+    final loading = find.byType(ExpressiveLoadingIndicator);
+    expect(loading, findsOneWidget);
+    final header = find
+        .descendant(
+          of: find.byType(PageHeader),
+          matching: find.byType(Material),
+        )
+        .first;
+    expect(
+      tester.getCenter(loading).dy,
+      closeTo(
+        (tester.getBottomLeft(header).dy +
+                tester.getSize(find.byType(Scaffold)).height) /
+            2,
+        1,
+      ),
+    );
     bundle.content.complete('Sample license');
     await tester.pump();
     await tester.pump();
@@ -259,7 +284,10 @@ void main() {
             body: SingleChildScrollView(
               child: SizedBox(
                 width: 390,
-                child: ReadinessCard(controller: controller),
+                child: ReadinessCard(
+                  controller: controller,
+                  onSelectTarget: (_) {},
+                ),
               ),
             ),
           ),
@@ -267,12 +295,34 @@ void main() {
       );
       await show();
       await tester.pumpAndSettle();
+      final source = find.byKey(const ValueKey('readiness-step-sourceDir'));
+      Color arrow() => tester
+          .widget<Icon>(
+            find.descendant(
+              of: source,
+              matching: find.byIcon(Icons.chevron_right_rounded),
+            ),
+          )
+          .color!;
+      double lineAlpha() =>
+          tester
+              .widget<Text>(
+                find.descendant(of: source, matching: find.byType(Text)),
+              )
+              .style!
+              .decorationColor
+              ?.a ??
+          0;
+      final initialArrow = arrow();
+      expect(lineAlpha(), 0);
       controller.settings
         ..source = 'src'
         ..sourceTreeUri = 'content://source';
       await show();
       await tester.pump(const Duration(milliseconds: 32));
-      final source = find.byKey(const ValueKey('readiness-step-sourceDir'));
+      final midArrow = arrow();
+      expect(midArrow, isNot(initialArrow));
+      expect(lineAlpha(), inExclusiveRange(0, 128 / 255));
       expect(
         find.descendant(
           of: source,
@@ -288,6 +338,8 @@ void main() {
         findsOneWidget,
       );
       await tester.pumpAndSettle();
+      expect(arrow(), isNot(midArrow));
+      expect(lineAlpha(), closeTo(128 / 255, 0.001));
       controller.settings.audioMode = 'external';
       await show();
       await tester.pump(const Duration(milliseconds: 48));
@@ -314,6 +366,54 @@ void main() {
       await tester.pumpAndSettle();
       expect(external, findsNothing);
       expect(oldChip, findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'typing custom capacity updates both labels without fading the summary',
+    (tester) async {
+      final controller = await _controller();
+      controller.settings
+        ..capacity = 2
+        ..customBytes = '100000000';
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: ListenableBuilder(
+                listenable: controller,
+                builder: (context, _) => BasicsSection(controller: controller),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final input = find.descendant(
+        of: find.byKey(const ValueKey('capacity-tile')),
+        matching: find.byType(EditableText),
+      );
+      final bits = find.byKey(const ValueKey('readiness-chip-bits'));
+      final element = tester.element(bits);
+      for (final gigabytes in [1, 10, 100]) {
+        await tester.enterText(input, (gigabytes * 1000000000).toString());
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 24));
+        expect(tester.element(bits), same(element));
+        final capacity = '$gigabytes.0 GB';
+        for (final target in [
+          bits,
+          find.text(capacity),
+          find.text(strings.capacitySummary(capacity)),
+        ]) {
+          final fade = find.ancestor(
+            of: target,
+            matching: find.byType(Opacity),
+          );
+          expect(tester.widget<Opacity>(fade.first).opacity, 1);
+        }
+      }
+      await tester.pumpAndSettle();
     },
   );
 
@@ -430,6 +530,54 @@ void main() {
         final end = tester.getSize(editor).height;
         expect(middle, inExclusiveRange(start, end));
       }
+    },
+  );
+
+  testWidgets(
+    'root follows platform remove-animations changes without a MediaQuery override',
+    (tester) async {
+      final controller = await _controller();
+      final dispatcher = tester.binding.platformDispatcher;
+      addTearDown(dispatcher.clearAccessibilityFeaturesTestValue);
+      await tester.pumpWidget(DvdaMakerApp(controller: controller));
+      await tester.pumpAndSettle();
+      MaterialApp app() => tester.widget<MaterialApp>(find.byType(MaterialApp));
+      expect(app().themeAnimationDuration, SpringCurve.slowEffects.duration);
+      dispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(disableAnimations: true);
+      await tester.pump();
+      expect(app().themeAnimationDuration, Duration.zero);
+      expect(
+        app().theme!.filledButtonTheme.style!.animationDuration,
+        Duration.zero,
+      );
+      expect(
+        app().darkTheme!.filledButtonTheme.style!.animationDuration,
+        Duration.zero,
+      );
+      controller.setTheme('dark');
+      await tester.pump();
+      final context = tester.element(find.byType(ReadinessCard));
+      expect(
+        Theme.of(context).colorScheme.surface,
+        app().darkTheme!.colorScheme.surface,
+      );
+      final header = find.descendant(
+        of: find.byType(PageHeader),
+        matching: find.byType(Material),
+      );
+      expect(
+        tester.widget<Material>(header.first).animationDuration,
+        Duration.zero,
+      );
+      dispatcher.clearAccessibilityFeaturesTestValue();
+      await tester.pump();
+      expect(app().themeAnimationDuration, SpringCurve.slowEffects.duration);
+      expect(
+        app().theme!.filledButtonTheme.style!.animationDuration,
+        isNot(Duration.zero),
+      );
+      await tester.pumpAndSettle();
     },
   );
 

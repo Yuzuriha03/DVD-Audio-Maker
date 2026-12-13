@@ -143,6 +143,16 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text(strings.dither16), findsOneWidget);
+      final ditherSurface = find
+          .ancestor(
+            of: find.text(strings.dither16),
+            matching: find.byType(Material),
+          )
+          .first;
+      expect(
+        tester.widget<Material>(ditherSurface).animationDuration,
+        Duration.zero,
+      );
 
       final external = find.byKey(const ValueKey('mode-external'));
       await tester.ensureVisible(external);
@@ -153,6 +163,17 @@ void main() {
           .widget<ConnectedButtonGroup<String>>(find.byKey(ValueKey(key)));
       expect(group('sample-rate-group').onSelected, isNull);
       expect(group('bits-group').onSelected, isNull);
+      for (final key in ['sample-rate-group', 'bits-group']) {
+        final buttonGroup = find.byKey(ValueKey(key));
+        expect(
+          find.ancestor(of: buttonGroup, matching: find.byType(AnimatedOpacity)),
+          findsNothing,
+        );
+        final label = find
+            .descendant(of: buttonGroup, matching: find.byType(Text))
+            .first;
+        expect(tester.widget<Text>(label).style!.color!.a, closeTo(0.38, .01));
+      }
       expect(find.text(strings.externalDir), findsOneWidget);
       expect(find.text(strings.dither16), findsNothing);
     },
