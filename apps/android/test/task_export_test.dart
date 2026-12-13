@@ -356,6 +356,60 @@ void main() {
     expect(controller.progressPercent, 100);
   });
 
+  testWidgets('each ISO switches from writing to verification before cleanup', (
+    tester,
+  ) async {
+    final platform = _FakePlatform()..exportGate = Completer<void>();
+    final controller = await _controller(platform, _Bridge());
+    addTearDown(controller.dispose);
+    controller.settings.language = 'zh-CN';
+    final task = controller.runAction('build_restart');
+    await tester.pump();
+    expect(controller.progressText, '正在准备写入 ISO...');
+
+    Future<void> report(String kind, int disc, int bytes) async {
+      await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+        'dvda/platform',
+        const StandardMethodCodec().encodeMethodCall(
+          MethodCall('exportProgress', {
+            'kind': kind,
+            'done': disc,
+            'total': 2,
+            'bytesDone': bytes,
+            'totalBytes': 1000,
+          }),
+        ),
+        null,
+      );
+    }
+
+    await report('export', 1, 100);
+    expect(controller.progressText, '正在写入 ISO 1/2');
+    final beforeCheck = controller.progressFraction;
+    await report('verify', 1, 100);
+    expect(controller.progressText, '正在校验 ISO 1/2');
+    expect(controller.progressFraction, beforeCheck);
+    await report('export', 2, 200);
+    expect(controller.progressText, '正在写入 ISO 2/2');
+    await report('verify', 2, 600);
+    expect(controller.progressText, '正在校验 ISO 2/2');
+    await report('verify', 2, 1000);
+    expect(controller.progressPercent, 99);
+    expect(controller.progressText, '正在校验 ISO 2/2');
+    await report('finalize', 2, 1000);
+    expect(controller.progressText, '正在保存已校验的 ISO...');
+
+    final stages = <String>[];
+    controller.addListener(() => stages.add(controller.progressText));
+    platform.exportGate!.complete();
+    await tester.pump();
+    expect((await task)?.ok, isTrue);
+    expect(stages, contains('正在清理工作区...'));
+    await report('verify', 2, 1000);
+    expect(controller.progressText, isEmpty);
+    expect(controller.progressPercent, 100);
+  });
+
   test('successful export finishes the shared task at 100', () async {
     final platform = _FakePlatform();
     final bridge = _Bridge();

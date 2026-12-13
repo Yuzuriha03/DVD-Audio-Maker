@@ -350,12 +350,15 @@ class PlatformService {
         ? arguments['name']! as String
         : '';
     if (call.method == 'exportProgress') {
+      // Older Android hosts only sent a file count for the export.
+      final kind = arguments['kind'] ?? 'export';
+      if (kind is! String) return null;
       final bytesDone = arguments['bytesDone'];
       final totalBytes = arguments['totalBytes'];
       final hasBytes = bytesDone is int && totalBytes is int && totalBytes > 0;
       handler(
         TaskIoProgress(
-          kind: 'export',
+          kind: kind,
           done: done,
           total: total,
           name: name,

@@ -207,8 +207,11 @@ class AppStrings {
     'cancel': 'Cancel',
     'tasksIdleHint': 'Start the build when ready. You can stop it at any time.',
     'runningHint': 'The task runs in the background; the UI stays responsive.',
-    'exportingOutput': 'Exporting the finished disc to the selected folder...',
-    'exportProgress': 'Exporting ISO {done}/{total}',
+    'exportingOutput': 'Preparing to write the ISO files...',
+    'exportProgress': 'Writing ISO {done}/{total}',
+    'verifyIsoProgress': 'Verifying ISO {done}/{total}',
+    'finalizingOutput': 'Saving the verified ISO files...',
+    'cleaningWorkspace': 'Cleaning up the workspace...',
     'sourceSpaceInsufficient':
         'Not enough internal storage to prepare the selected folder. Free some space and try again.',
     'cleanupFailedRetained':
@@ -430,8 +433,11 @@ class AppStrings {
     'cancel': '取消',
     'tasksIdleHint': '准备就绪后开始制作。制作过程可以随时停止。',
     'runningHint': '任务在后台运行，界面保持可响应。',
-    'exportingOutput': '正在把成品导出到所选文件夹...',
-    'exportProgress': '正在导出 ISO {done}/{total}',
+    'exportingOutput': '正在准备写入 ISO...',
+    'exportProgress': '正在写入 ISO {done}/{total}',
+    'verifyIsoProgress': '正在校验 ISO {done}/{total}',
+    'finalizingOutput': '正在保存已校验的 ISO...',
+    'cleaningWorkspace': '正在清理工作区...',
     'sourceSpaceInsufficient': '内部存储空间不足，无法准备所选文件夹。请释放空间后重试。',
     'cleanupFailedRetained': '光盘已导出，但内部清理失败。工作区已保留，可重试清理。',
     'retryCleanup': '重试清理',
@@ -648,8 +654,11 @@ class AppStrings {
     'cancel': '取消',
     'tasksIdleHint': '準備就緒後開始製作。製作過程可以隨時停止。',
     'runningHint': '任務在背景執行，介面保持可回應。',
-    'exportingOutput': '正在將成品匯出到所選資料夾...',
-    'exportProgress': '正在匯出 ISO {done}/{total}',
+    'exportingOutput': '正在準備寫入 ISO...',
+    'exportProgress': '正在寫入 ISO {done}/{total}',
+    'verifyIsoProgress': '正在驗證 ISO {done}/{total}',
+    'finalizingOutput': '正在儲存已驗證的 ISO...',
+    'cleaningWorkspace': '正在清理工作區...',
     'sourceSpaceInsufficient': '內部儲存空間不足，無法準備所選資料夾。請釋放空間後重試。',
     'cleanupFailedRetained': '光碟已匯出，但內部清理失敗。工作區已保留，可重試清理。',
     'retryCleanup': '重試清理',
@@ -871,8 +880,11 @@ class AppStrings {
     'cancel': 'キャンセル',
     'tasksIdleHint': '準備ができたら制作を開始します。いつでも停止できます。',
     'runningHint': 'タスクはバックグラウンドで実行され、UI は応答し続けます。',
-    'exportingOutput': '完成したディスクを選択したフォルダーへエクスポートしています...',
-    'exportProgress': 'ISO をエクスポート中 {done}/{total}',
+    'exportingOutput': 'ISO の書き込みを準備しています...',
+    'exportProgress': 'ISO を書き込み中 {done}/{total}',
+    'verifyIsoProgress': 'ISO を検証中 {done}/{total}',
+    'finalizingOutput': '検証済みの ISO を保存しています...',
+    'cleaningWorkspace': '作業フォルダーを整理しています...',
     'sourceSpaceInsufficient':
         '内部ストレージの空き容量が足りないため、選択したフォルダーを準備できません。容量を確保して再試行してください。',
     'cleanupFailedRetained':
@@ -1096,8 +1108,11 @@ class AppStrings {
     'cancel': '취소',
     'tasksIdleHint': '준비가 되면 빌드를 시작하세요. 언제든지 중지할 수 있습니다.',
     'runningHint': '작업은 백그라운드에서 실행되며 UI는 계속 응답합니다.',
-    'exportingOutput': '완성된 디스크를 선택한 폴더로 내보내는 중...',
-    'exportProgress': 'ISO 내보내는 중 {done}/{total}',
+    'exportingOutput': 'ISO 쓰기 준비 중...',
+    'exportProgress': 'ISO 쓰는 중 {done}/{total}',
+    'verifyIsoProgress': 'ISO 검증 중 {done}/{total}',
+    'finalizingOutput': '검증된 ISO 저장 중...',
+    'cleaningWorkspace': '작업 공간 정리 중...',
     'sourceSpaceInsufficient':
         '내부 저장 공간이 부족하여 선택한 폴더를 준비할 수 없습니다. 공간을 확보한 뒤 다시 시도하세요.',
     'cleanupFailedRetained':
@@ -1186,9 +1201,15 @@ class AppStrings {
   String progressPercent(int percent) =>
       _text('progressPercent').replaceAll('{percent}', percent.toString());
 
-  String exportProgress(int done, int total) => _text('exportProgress')
+  String _isoProgress(String key, int done, int total) => _text(key)
       .replaceAll('{done}', done.toString())
       .replaceAll('{total}', total.toString());
+
+  String exportProgress(int done, int total) =>
+      _isoProgress('exportProgress', done, total);
+
+  String verifyIsoProgress(int done, int total) =>
+      _isoProgress('verifyIsoProgress', done, total);
 
   String cleanupInternalCachesDone(String size) =>
       _text('cleanupInternalCachesDone').replaceAll('{size}', size);
@@ -1352,6 +1373,10 @@ class AppStrings {
   String get exportFailed => _text('exportFailed');
 
   String get exportingOutput => _text('exportingOutput');
+
+  String get finalizingOutput => _text('finalizingOutput');
+
+  String get cleaningWorkspace => _text('cleaningWorkspace');
 
   String get sourceSpaceInsufficient => _text('sourceSpaceInsufficient');
 

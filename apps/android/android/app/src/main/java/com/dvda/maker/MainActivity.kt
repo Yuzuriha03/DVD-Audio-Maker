@@ -895,31 +895,38 @@ class MainActivity : FlutterActivity() {
             val totalBytes = children.sumOf { it.length() } * 2L
             var bytesDone = 0L
             var lastProgressAt = 0L
+            // Report every phase boundary, even for a file smaller than one chunk.
+            fun reportProgress(index: Int, kind: String, bytes: Int = 0) {
+                bytesDone += bytes
+                val now = SystemClock.elapsedRealtime()
+                if (bytes > 0 && now - lastProgressAt < PROGRESS_INTERVAL_MS && bytesDone < totalBytes) return
+                lastProgressAt = now
+                postIoProgress(
+                    "exportProgress",
+                    mapOf(
+                        "kind" to kind,
+                        "done" to index + 1,
+                        "total" to children.size,
+                        "name" to names[index],
+                        "bytesDone" to bytesDone,
+                        "totalBytes" to totalBytes,
+                    ),
+                )
+            }
+
             for ((index, entry) in journal.entries.withIndex()) {
                 cancellation.throwIfCanceled()
+                reportProgress(index, "export")
                 val temporaryName = exportTemporaryName(entry.name, token, index)
                 val temporary = createDocument(parent, mimeTypeFor(temporaryName), temporaryName)
                     ?: throw ExportFailure("CREATE_TEMPORARY", entry.name)
                 entry.productId = DocumentsContract.getDocumentId(temporary)
                 journal.save()
-                copyExportTemporary(children[index], entry.name, temporary, cancellation) { size ->
-                    bytesDone += size
-                    val now = SystemClock.elapsedRealtime()
-                    if (now - lastProgressAt >= PROGRESS_INTERVAL_MS || bytesDone == totalBytes) {
-                        lastProgressAt = now
-                        postIoProgress(
-                            "exportProgress",
-                            mapOf(
-                                "done" to index + 1,
-                                "total" to children.size,
-                                "name" to entry.name,
-                                "bytesDone" to bytesDone,
-                                "totalBytes" to totalBytes,
-                            ),
-                        )
-                    }
+                copyExportTemporary(children[index], entry.name, temporary, cancellation) { kind, size ->
+                    reportProgress(index, kind, size)
                 }
             }
+            reportProgress(names.lastIndex, "finalize")
             for ((index, entry) in journal.entries.withIndex()) {
                 cancellation.throwIfCanceled()
                 previous[index]?.let { old ->
@@ -986,7 +993,7 @@ class MainActivity : FlutterActivity() {
         name: String,
         temporary: Uri,
         cancellation: CancellationSignal,
-        onBytes: (Int) -> Unit,
+        onProgress: (String, Int) -> Unit,
     ) {
         val expectedSize = source.length()
         val digest = MessageDigest.getInstance("SHA-256")
@@ -999,16 +1006,17 @@ class MainActivity : FlutterActivity() {
                 readChunks(input, cancellation) { buffer, size ->
                     output.write(buffer, 0, size)
                     written += size
-                    onBytes(size)
+                    onProgress("export", size)
                 }
             }
         }
+        onProgress("verify", 0)
         if (written != expectedSize) throw ExportFailure("SHORT_WRITE", name)
         val reportedSize = documentSize(temporary)
         if (reportedSize != null && reportedSize != expectedSize) {
             throw ExportFailure("SIZE_MISMATCH", name)
         }
-        val stored = documentDigest(temporary, cancellation, onBytes)
+        val stored = documentDigest(temporary, cancellation) { size -> onProgress("verify", size) }
         if (stored == null || !stored.contentEquals(digest.digest())) {
             throw ExportFailure("HASH_MISMATCH", name)
         }

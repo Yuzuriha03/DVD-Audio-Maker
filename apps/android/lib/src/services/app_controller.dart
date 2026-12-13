@@ -959,6 +959,7 @@ class AppController extends ChangeNotifier {
               settings.externalStagingPath = '';
               _done = _exportEnd;
               _total = _progressTotal;
+              _progressText = strings.cleaningWorkspace;
               _notify();
               // Only a verified export may finish the shared task. A null, failed
               // or throwing finish is a cleanup failure: never success, keep the
@@ -1651,13 +1652,17 @@ class AppController extends ChangeNotifier {
   ///
   /// The shared Rust progress still owns the final 100 after finish reports it.
   void _handleIoProgress(TaskIoProgress progress) {
-    if (!isRunning ||
-        !_exporting ||
-        _cancelRequested ||
-        progress.kind != 'export') {
+    if (!isRunning || !_exporting || _cancelRequested) {
       return;
     }
-    final text = strings.exportProgress(progress.done, progress.total);
+    // Each ISO is written and checked separately, even in a multi-disc set.
+    final text = switch (progress.kind) {
+      'export' => strings.exportProgress(progress.done, progress.total),
+      'verify' => strings.verifyIsoProgress(progress.done, progress.total),
+      'finalize' => strings.finalizingOutput,
+      _ => null,
+    };
+    if (text == null) return;
     var nextDone = _done;
     var nextTotal = _total;
     final total = progress.totalBytes ?? progress.total;
