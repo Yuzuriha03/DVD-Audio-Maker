@@ -24,6 +24,7 @@
 
 **底层性能、媒体、合规与构建**
 
+- 修复选择 16-bit 位深并开启 TPDF 加抖时逐轨 PCM 校验必然失败的问题：改用基于音频流不变参数派生的确定性 `SplitMix64` 抖动种子（兼容 Windows 路径与 Android SAF 描述符），在 `mlp_index.json` 与缓存签名中记录各受管音轨的加抖标记（外部导入 MLP 保持禁用），并在成品校验与独立音源复核重建源 PCM 时精确重放一致的 TPDF 抖动序列，确保 MLP 与 LPCM 16-bit 加抖成品均通过 100% 逐采样比对。
 - 全链路零本地常驻缓存性能优化：消除 ISO、MLP、校验、日志与断点恢复路径上的无缓冲 I/O 风暴、冗余临时文件 `sync_all` 刷盘及重复哈希计算；优化 Rust MLP 预测/搜索/残差/熵编码热循环、PCM 解码与 FFmpeg 缓冲区复用；重构光栅合成、快速 PNG 掩码、进程内文本/字形布局缓存、Y4M 流式输出、无多余分配的 AOB/SPU 封包路径、查表式 CRC 计算、多页共享内存菜单字体及并行封面预处理。
 - 加固 ISO 解析与工作区租约锁定（支持非 Windows 环境 `flock`、Android `F_DUPFD_CLOEXEC` 及一致的磁盘空间挂载点估算）、按音源目录隔离未完成任务进度并在续跑及 ALAC 修复/缓存复用期间保留逻辑 SAF 源路径与实时描述符映射、静默预检阶段可自动修复的 ALAC 缺尾标误报、MLP 输出路径防遍历与重名拦截、校验多生产端反压队列，以及 FFmpeg/menu/SPU/VM 边界检查。
 - 三平台内置静态 FFmpeg 统一升级至 **9.1**（Windows x64、Windows ARM64 与 Android ARM64 全线启用对应架构汇编优化），同步升级 Rust 依赖（含 `rfd 0.18.0`、`unicode-segmentation 1.14` 等传递依赖），并全面校对 `FFMPEG-LICENSE.txt`（FFmpeg 9.1 GPL-3.0-or-later 与 `libsoxr 0.1.3` LGPL-2.1-or-later）、`NOTICE-Image.txt`、`NOTICE-Menu.txt`（附带 Noto CJK SIL OFL 1.1 与 `lzma-rust2` Apache-2.0 全文）及双端第三方声明文本。
@@ -55,6 +56,7 @@
 
 **Performance, Core, Media, Compliance & CI**
 
+- Fixed bit-exact PCM verification always failing when 16-bit output and TPDF dither are both enabled: switched TPDF seeding to a deterministic format-derived `SplitMix64` seed (independent of file paths or Android SAF file descriptors), persisted per-track `dither` flags in `mlp_index.json` (while keeping external imported MLPs undithered) and bumped dithered cache signatures, and replayed matching TPDF dither on the source side during both post-build verification and standalone source-reference re-verification for MLP and LPCM outputs.
 - End-to-end performance overhaul with zero persistent local caches: eliminated unbuffered I/O storms, redundant temporary-file `sync_all` calls, and duplicate hashing across ISO, MLP, verification, logging, and resume paths; optimized Rust MLP prediction/search/residual/entropy/encoding hot loops, PCM decoding, and FFmpeg buffer reuse; optimized raster compositing, fast PNG masks, in-memory text/glyph layout caching, streaming Y4M output, allocation-free AOB/SPU packet paths, table-driven CRCs, shared in-memory menu fonts across pages, and parallel cover preparation.
 - Hardened ISO directory traversal/cycle limits, cross-platform workspace leases (`flock` on Unix), `F_DUPFD_CLOEXEC` descriptor duplication on Android, source-folder-scoped unfinished progress with live SAF descriptor refresh and preserved logical SAF source paths during ALAC repair and cache reuse, pre-repair suppression of speculative decode stderr for repairable ALAC tracks, `st_dev` volume-root grouping, non-hardlink copy fallback, MLP output uniqueness checks, bounded verification backpressure, and FFmpeg/menu SPU & VM bounds checks.
 - Upgraded bundled static FFmpeg to **9.1** across all three platforms (with architecture-specific assembly enabled on Windows x64, Windows ARM64, and Android ARM64), updated Rust dependencies (`rfd 0.18.0`, `unicode-segmentation 1.14`, transitive crates), and aligned `FFMPEG-LICENSE.txt` (GPL-3.0-or-later FFmpeg 9.1 + LGPL-2.1-or-later `libsoxr 0.1.3`), `NOTICE-Image.txt`, `NOTICE-Menu.txt` (including SIL OFL 1.1 and Apache-2.0 for `lzma-rust2`), and third-party attribution files across Windows and Android.
@@ -86,6 +88,7 @@
 
 **パフォーマンス・コア基盤・ライセンス・CI**
 
+- 16-bit 出力と TPDF ディザを同時に有効にした場合、逐次 PCM 検証が必ず不一致で失敗する不具合を修正しました。ファイルパスや Android SAF 記述子に依存しないストリーム固有パラメータ由来の決定的 `SplitMix64` シードへ変更し、`mlp_index.json`（外部取り込み MLP は無効固定）とキャッシュ署名へディザ設定を保存するとともに、ビルド後検証および独立ソース再検証のソース側デコードで同一の TPDF ディザを再現することで、MLP / LPCM 双方の 16-bit ディザ出力が完全ビット一致で検証を通過するよう改善しています。
 - ローカル永続キャッシュを一切残さずに処理全体を高速化しました。ISO / MLP / 検証 / ログ / レジューム処理における無緩衝 I/O・過剰な `sync_all` 呼び出し・重複ハッシュ計算を削減し、Rust MLP の予測・探索・残差・エントロピー・エンコード処理、PCM デコードおよび FFmpeg バッファ再利用を最適化しました。さらにラスター合成、高速 PNG マスク生成、メモリ内テキスト/グリフレイアウトキャッシュ、Y4M ストリーミング出力、低アロケーションの AOB/SPU パケット処理、テーブル駆動 CRC、複数メニューページ間でのフォントメモリ共有、およびカバー画像の並列前処理を実装しています。
 - ISO 構造検証、クロスプラットフォームのワークスペース排他ロック（Unix `flock` 対応）、Android での `F_DUPFD_CLOEXEC` 複製、音源フォルダ単位の未完了進捗分離と再開・ALAC 修復・キャッシュ再利用時の論理 SAF ソースパスおよび最新記述子引き継ぎ、自動修復可能な ALAC 曲の事前検査エラー出力抑制、ボリューム単位の空き容量集約、MLP 出力重複検証、検証バックプレッシャー制御、および FFmpeg / メニュー SPU・VM の境界チェックを強化しました。
 - 3 プラットフォームの内蔵静的 FFmpeg を **9.1** へ刷新して各アーキテクチャ向けアセンブリ最適化を有効化し、Rust 依存クレート（`rfd 0.18.0`、`unicode-segmentation 1.14` ほか）を更新するとともに、`FFMPEG-LICENSE.txt`（FFmpeg 9.1 GPL-3.0-or-later と `libsoxr 0.1.3` LGPL-2.1-or-later）、`NOTICE-Image.txt`、`NOTICE-Menu.txt`（Noto CJK SIL OFL 1.1 および `lzma-rust2` Apache-2.0 全文を含む）と各種サードパーティ表記を現行構成に一致させました。
