@@ -339,6 +339,7 @@ fn verify_pcm(
             bits: if bits <= 16 { 16 } else { 24 },
             channels,
             builtin: false,
+            dither: false,
         },
         caller,
     );

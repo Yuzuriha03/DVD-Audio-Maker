@@ -109,8 +109,9 @@ struct PreparedTrack {
 /// Individual track failures become diagnostics and preserve the original track
 /// in the result rather than failing the entire batch.
 pub fn execute(mut job: PrepareJob, caller: &mut dyn Callbacks) -> Result<PrepareResult, String> {
+    let dither_tag = if job.dither { "true-v2" } else { "false" };
     job.identity = crate::signature::encoding_identity(
-        &format!("lpcm-rust-pcm-v2|dither={}|{}", job.dither, job.identity),
+        &format!("lpcm-rust-pcm-v2|dither={dither_tag}|{}", job.identity),
         &job.media_library,
         None,
         "",
@@ -224,7 +225,7 @@ fn prepare_track(
         let layout = formats::read_wav_layout(&destination)?;
         validate_layout(&layout)?;
         return Ok(PreparedTrack {
-            track: updated_track(track, &destination, &layout, &source_parameters),
+            track: updated_track(track, &destination, &layout, &source_parameters, job.dither),
             cached: true,
             cache_entry: None,
         });
@@ -311,7 +312,7 @@ fn prepare_track(
             "max_interval": 0
         });
         Ok(PreparedTrack {
-            track: updated_track(track, &destination, &layout, &source_parameters),
+            track: updated_track(track, &destination, &layout, &source_parameters, job.dither),
             cached: false,
             cache_entry: Some((destination, entry)),
         })
@@ -343,6 +344,7 @@ fn updated_track(
     destination: &str,
     layout: &formats::WavLayout,
     source: &audio::Parameters,
+    dither: bool,
 ) -> Value {
     let mut track = track.as_object().cloned().unwrap_or_default();
     track.insert("MlpPath".into(), Value::String(destination.into()));
@@ -357,6 +359,7 @@ fn updated_track(
     track.insert("Channels".into(), json!(layout.channels));
     track.insert("SourceSampleRate".into(), json!(source.sample_rate));
     track.insert("SourceBits".into(), json!(source.bits));
+    track.insert("Dither".into(), json!(dither));
     track.insert(
         "ResampleTo".into(),
         if source.sample_rate == layout.sample_rate {

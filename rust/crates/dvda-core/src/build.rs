@@ -921,6 +921,7 @@ fn write_index(job: &Job, path: &Path, plan: &Value, dry_run: bool) -> Result<()
             "DryRun":dry_run,
             "MlpSource":job.mlp_source,
             "MlpExternalDirectory":job.mlp_external_directory,
+            "Dither":job.dither,
             "DiagnosticTitleMode":job.diagnostic_title_mode,
             "Title":job.title,
             "IsoPrefix":job.iso_prefix,

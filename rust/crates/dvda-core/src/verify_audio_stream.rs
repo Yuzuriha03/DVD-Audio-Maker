@@ -296,6 +296,7 @@ struct DecodeJob<'a> {
     rate: u32,
     bits: u32,
     channels: u32,
+    dither: bool,
 }
 pub(crate) struct CompareJob<'a> {
     pub library: &'a Path,
@@ -305,6 +306,7 @@ pub(crate) struct CompareJob<'a> {
     pub bits: u32,
     pub channels: u32,
     pub builtin: bool,
+    pub dither: bool,
 }
 fn decode(
     job: &DecodeJob<'_>,
@@ -319,6 +321,7 @@ fn decode(
         rate,
         bits,
         channels,
+        dither,
     } = *job;
     let mut callbacks = WorkerCallbacks {
         stop,
@@ -335,7 +338,7 @@ fn decode(
                     bits,
                     output_format: OutputFormat::None,
                     soxr: false,
-                    dither: false,
+                    dither,
                     compression: 8,
                     cover: false,
                     input: input.to_string_lossy().into_owned(),
@@ -478,6 +481,7 @@ pub(crate) fn compare(job: &CompareJob<'_>, caller: &mut dyn Callbacks) -> Resul
         bits,
         channels,
         builtin,
+        dither,
     } = *job;
     let stop = Arc::new(AtomicBool::new(false));
     let max_padding_frames = if builtin { (rate - 1) / 1000 } else { 0 };
@@ -499,11 +503,13 @@ pub(crate) fn compare(job: &CompareJob<'_>, caller: &mut dyn Callbacks) -> Resul
     };
     let mut consumer_panicked = false;
     std::thread::scope(|scope| {
-        for (((side, input, actual_bits), send), recycle) in
-            [(Side::Source, source, bits), (Side::Decoded, decoded, 24)]
-                .into_iter()
-                .zip(senders)
-                .zip(recycle)
+        for (((side, input, actual_bits, actual_dither), send), recycle) in [
+            (Side::Source, source, bits, dither),
+            (Side::Decoded, decoded, 24, false),
+        ]
+        .into_iter()
+        .zip(senders)
+        .zip(recycle)
         {
             let stop = Arc::clone(&stop);
             scope.spawn(move || {
@@ -515,6 +521,7 @@ pub(crate) fn compare(job: &CompareJob<'_>, caller: &mut dyn Callbacks) -> Resul
                         rate,
                         bits: actual_bits,
                         channels,
+                        dither: actual_dither,
                     },
                     stop,
                     &send,

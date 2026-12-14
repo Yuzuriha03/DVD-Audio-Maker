@@ -546,10 +546,13 @@ impl Audio<'_> {
                 source_float,
                 u16::try_from(self.bits).map_err(|_| EINVAL)?,
             ) {
-                use std::hash::{BuildHasher, Hasher};
-                let seed = std::collections::hash_map::RandomState::new()
-                    .build_hasher()
-                    .finish();
+                let seed = dvda_audio::dither::deterministic_seed(
+                    u32::try_from(self.input_rate.max(0)).map_err(|_| EINVAL)?,
+                    u32::try_from(self.rate).map_err(|_| EINVAL)?,
+                    u32::try_from(self.channels).map_err(|_| EINVAL)?,
+                    self.source_bits,
+                    source_float,
+                );
                 self.dither = Some(dvda_audio::dither::Tpdf::new(seed));
                 call.message(2, "16-bit output: applying Rust TPDF dither");
             }

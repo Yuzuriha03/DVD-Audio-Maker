@@ -45,6 +45,27 @@ pub const fn enabled(switch: bool, source_bits: u16, source_float: bool, target_
     switch && target_bits == 16 && (source_float || source_bits > 16)
 }
 
+/// Derive a deterministic per-stream SplitMix64 seed from invariant audio
+/// stream parameters so encoding and lossless verification reproduce the exact
+/// same TPDF noise sequence regardless of file paths or Android SAF fds.
+#[must_use]
+pub fn deterministic_seed(
+    input_rate: u32,
+    output_rate: u32,
+    channels: u32,
+    source_bits: u16,
+    source_float: bool,
+) -> u64 {
+    let rate_bits = u64::from(input_rate) | (u64::from(output_rate) << 32);
+    let precision_bits = u64::from(source_bits) << 16;
+    let float_bit = u64::from(source_float) << 32;
+    let mut state = 0x4456_4441_5450_4446_u64 ^ rate_bits;
+    state = (state ^ (state >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    state ^= u64::from(channels) | precision_bits | float_bit;
+    state = (state ^ (state >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    state ^ (state >> 31)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -63,6 +84,19 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn deterministic_seed_is_stable_and_varies_with_format() {
+        let base = deterministic_seed(96_000, 48_000, 2, 24, false);
+        let repeat = deterministic_seed(96_000, 48_000, 2, 24, false);
+        let diff_rate = deterministic_seed(48_000, 48_000, 2, 24, false);
+        let diff_channels = deterministic_seed(96_000, 48_000, 6, 24, false);
+        let diff_float = deterministic_seed(96_000, 48_000, 2, 32, true);
+        assert_eq!(base, repeat);
+        assert_ne!(base, diff_rate);
+        assert_ne!(base, diff_channels);
+        assert_ne!(base, diff_float);
     }
 
     #[test]

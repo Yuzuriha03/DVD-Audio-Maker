@@ -54,6 +54,7 @@ fn write_index(request: &Value) -> Result<Value, String> {
     let dry_run = field(request, "DryRun").as_bool().unwrap_or(false);
     let mlp_source = text(request, "MlpSource");
     let external = text(request, "MlpExternalDirectory");
+    let dither = field(request, "Dither").as_bool().unwrap_or(false);
     let title_mode = text(request, "DiagnosticTitleMode");
     let generated = text(request, "Generated");
     let build_log = if dry_run {
@@ -73,6 +74,7 @@ fn write_index(request: &Value) -> Result<Value, String> {
             "dry_run":dry_run,
             "mlp_source":mlp_source,
             "mlp_external_dir":if external.is_empty(){Value::Null}else{json!(external)},
+            "dither":dither,
             "discs":discs(plan).len(),
             "tracks":all_tracks.len(),
             "aob_layout":"第 N 组 -> AUDIO_TS/ATS_NN_1.AOB（超过 1 GiB 后续分段）"
@@ -122,13 +124,20 @@ fn write_index(request: &Value) -> Result<Value, String> {
     root.insert("__discs__".into(), Value::Array(disc_nodes));
     for track in all_tracks {
         let path = text(&track, "MlpPath");
+        let track_source = text(&track, "MlpSource");
+        let track_dither = if track_source == "external" {
+            false
+        } else {
+            field(&track, "Dither").as_bool().unwrap_or(dither)
+        };
         root.insert(path.clone(),json!({"src":node(&track,"SourcePath"),"dur":node(&track,"Duration"),
             "sr":node(&track,"SampleRate"),"bits":node(&track,"Bits"),"ch":node(&track,"Channels"),
             "channel_mask":node(&track,"ChannelMask"),"src_rate":node(&track,"SourceSampleRate"),
             "src_bits":node(&track,"SourceBits"),"resample_to":node(&track,"ResampleTo"),
-            "mlp_source":node(&track,"MlpSource"),"ext_resampled":node(&track,"ExternalResampled"),
+            "mlp_source":node(&track,"MlpSource"),"dither":track_dither,
+            "ext_resampled":node(&track,"ExternalResampled"),
             "ext_rebitded":node(&track,"ExternalRebitded"),"param_changed":node(&track,"ParametersChanged"),
-            "title":node(&track,"Title"),"lpcm_title_end":if text(&track,"MlpSource")=="lpcm" {
+            "title":node(&track,"Title"),"lpcm_title_end":if track_source=="lpcm" {
                 ends.get(&path).cloned().unwrap_or(Value::Null)} else {Value::Null}}));
     }
     let parent = Path::new(&path)
@@ -205,6 +214,88 @@ mod tests {
         assert!(contents.contains("\"__discs__\""));
         assert!(contents.contains("\"ATS_01_1.AOB\""));
         assert!(contents.contains("\"track.mlp\""));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn writes_dither_flag_for_managed_tracks_and_clears_for_external() {
+        let root = std::env::temp_dir().join(format!(
+            "dvda-index-dither-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let path = root.join("build").join("mlp_index.json");
+        let request = json!({
+            "Path": path,
+            "BuildDirectory": root.join("build"),
+            "BuildLogPath": root.join("build/build.log"),
+            "DryRun": false,
+            "MlpSource": "mlp-batch",
+            "MlpExternalDirectory": "",
+            "Dither": true,
+            "DiagnosticTitleMode": "album",
+            "Title": "Test Disc",
+            "IsoPrefix": "test",
+            "Generated": "2026-12-14 00:00:00",
+            "Plan": {
+                "Tracks": [
+                    {
+                        "MlpPath": "managed.mlp",
+                        "SourcePath": "managed.flac",
+                        "Duration": 2.0,
+                        "SampleRate": 48_000,
+                        "Bits": 16,
+                        "Channels": 2,
+                        "ChannelMask": 3,
+                        "SourceSampleRate": 48_000,
+                        "SourceBits": 24,
+                        "ResampleTo": null,
+                        "MlpSource": "mlp-batch",
+                        "ExternalResampled": false,
+                        "ExternalRebitded": false,
+                        "ParametersChanged": true,
+                        "Title": "Managed"
+                    },
+                    {
+                        "MlpPath": "imported.mlp",
+                        "SourcePath": "imported.flac",
+                        "Duration": 2.0,
+                        "SampleRate": 48_000,
+                        "Bits": 16,
+                        "Channels": 2,
+                        "ChannelMask": 3,
+                        "SourceSampleRate": 48_000,
+                        "SourceBits": 24,
+                        "ResampleTo": null,
+                        "MlpSource": "external",
+                        "ExternalResampled": false,
+                        "ExternalRebitded": false,
+                        "ParametersChanged": true,
+                        "Title": "Imported"
+                    }
+                ],
+                "Discs": [{
+                    "Number": 1,
+                    "Groups": [{
+                        "Number": 1,
+                        "SampleRate": 48_000,
+                        "Bits": 16,
+                        "Tracks": [
+                            {"MlpPath": "managed.mlp", "SourcePath": "managed.flac", "Title": "Managed", "ResampleTo": null},
+                            {"MlpPath": "imported.mlp", "SourcePath": "imported.flac", "Title": "Imported", "ResampleTo": null}
+                        ]
+                    }]
+                }]
+            }
+        });
+        assert_eq!(write_index(&request).unwrap(), Value::Bool(true));
+        let parsed: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(parsed["__meta__"]["dither"], Value::Bool(true));
+        assert_eq!(parsed["managed.mlp"]["dither"], Value::Bool(true));
+        assert_eq!(parsed["imported.mlp"]["dither"], Value::Bool(false));
         let _ = fs::remove_dir_all(root);
     }
 }

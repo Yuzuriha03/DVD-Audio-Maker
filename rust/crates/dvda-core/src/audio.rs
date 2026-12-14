@@ -61,8 +61,9 @@ pub fn production_pcm_signature(
     bits: i32,
     dither: bool,
 ) -> Result<String, String> {
+    let dither_tag = if dither { "true-v2" } else { "false" };
     crate::signature::encoding_identity(
-        &format!("production-pcm-v1|rate={rate}|bits={bits}|dither={dither}"),
+        &format!("production-pcm-v1|rate={rate}|bits={bits}|dither={dither_tag}"),
         library,
         None,
         "",

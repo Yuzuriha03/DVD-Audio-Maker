@@ -158,11 +158,9 @@ impl Callbacks for Forward<'_> {
 )]
 pub fn execute(mut job: Job, caller: &mut dyn Callbacks) -> std::result::Result<Outcome, String> {
     validate(&job)?;
+    let dither_tag = if job.dither { "true-v2" } else { "false" };
     job.encoder_identity = crate::signature::encoding_identity(
-        &format!(
-            "mlp-rust-pcm-v2|dither={}|{}",
-            job.dither, job.encoder_identity
-        ),
+        &format!("mlp-rust-pcm-v2|dither={dither_tag}|{}", job.encoder_identity),
         &job.media_library,
         Some(&job.encoder_library),
         &job.metadata_context,
@@ -542,7 +540,7 @@ fn check_track(
             &destination,
             &inspection,
             Some(&entry),
-            &job.media_library,
+            job,
             caller,
         )?;
         entry["parameters_version"] = json!(1);
@@ -652,7 +650,7 @@ fn finalize_track(
         &item.destination,
         &inspection,
         None,
-        &job.media_library,
+        job,
         caller,
     )?;
     let cache_entry = json!({
@@ -703,7 +701,7 @@ fn update_track(
     destination: &Path,
     inspection: &MlpInspection,
     entry: Option<&Value>,
-    media_library: &Path,
+    job: &Job,
     caller: &mut dyn Callbacks,
 ) -> Result<UpdatedTrack, String> {
     let source = text(track, "SourcePath").ok_or("Missing source path")?;
@@ -715,7 +713,7 @@ fn update_track(
         Some(parameters) => parameters,
         None => audio::read_parameters(
             &audio::Job {
-                library: media_library.to_owned(),
+                library: job.media_library.clone(),
                 input: source.into(),
                 operation: audio::Operation::Parameters,
                 resample_to: None,
@@ -731,7 +729,7 @@ fn update_track(
         Some(parameters) => parameters,
         None => audio::read_parameters(
             &audio::Job {
-                library: media_library.to_owned(),
+                library: job.media_library.clone(),
                 input: destination.to_string_lossy().into_owned(),
                 operation: audio::Operation::Parameters,
                 resample_to: None,
@@ -755,6 +753,7 @@ fn update_track(
         json!(source_parameters.sample_rate),
     );
     result.insert("SourceBits".into(), json!(source_parameters.bits));
+    result.insert("Dither".into(), json!(job.dither));
     result.insert("MlpSource".into(), json!("mlp-batch"));
     let changed_rate = source_parameters.sample_rate > 0
         && source_parameters.sample_rate != mlp_parameters.sample_rate;
