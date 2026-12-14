@@ -64,19 +64,22 @@ pub(crate) fn mono_font_family() -> &'static str {
     })
 }
 
+fn hkey_current_user() -> *mut c_void {
+    let root_key = isize::try_from(0x8000_0001_u32.cast_signed()).unwrap_or(-2_147_483_647);
+    root_key as *mut c_void
+}
+
 /// Read the live Windows "Choose your default app mode" setting
 /// (`AppsUseLightTheme == 0` -> dark).
 pub(crate) fn system_prefers_dark() -> bool {
     const RRF_RT_REG_DWORD: u32 = 0x0000_0010;
-    let root_key = isize::try_from(0x8000_0001_u32.cast_signed()).unwrap_or(-2_147_483_647);
-    let hkey_current_user = root_key as *mut c_void;
     let subkey = wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
     let name = wide("AppsUseLightTheme");
     let mut data: u32 = 1;
     let mut size = u32::try_from(size_of::<u32>()).unwrap_or(4);
     let status = unsafe {
         RegGetValueW(
-            hkey_current_user,
+            hkey_current_user(),
             subkey.as_ptr(),
             name.as_ptr(),
             RRF_RT_REG_DWORD,
@@ -86,6 +89,232 @@ pub(crate) fn system_prefers_dark() -> bool {
         )
     };
     status == 0 && data == 0
+}
+
+/// Seven-tone Windows accent ramp matching `HKCU\...\Explorer\Accent\AccentPalette`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AccentPalette {
+    pub light3: [u8; 3],
+    pub light2: [u8; 3],
+    pub light1: [u8; 3],
+    pub base: [u8; 3],
+    pub dark1: [u8; 3],
+    pub dark2: [u8; 3],
+    pub dark3: [u8; 3],
+}
+
+impl AccentPalette {
+    /// Default Windows 11 Fluent blue accent ramp used as a safe fallback.
+    pub(crate) const fn default_blue() -> Self {
+        Self {
+            light3: [0x99, 0xEB, 0xFF],
+            light2: [0x60, 0xCD, 0xFF],
+            light1: [0x4C, 0xC2, 0xFF],
+            base: [0x00, 0x78, 0xD4],
+            dark1: [0x00, 0x5F, 0xB8],
+            dark2: [0x00, 0x3E, 0x92],
+            dark3: [0x00, 0x1A, 0x68],
+        }
+    }
+
+    /// Decode the 32-byte `AccentPalette` `REG_BINARY` value (7 `RGBX` steps + trailing entry).
+    pub(crate) fn from_registry_bytes(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() < 28 || bytes[..28].iter().all(|&channel| channel == 0) {
+            return None;
+        }
+        Some(Self {
+            light3: [bytes[0], bytes[1], bytes[2]],
+            light2: [bytes[4], bytes[5], bytes[6]],
+            light1: [bytes[8], bytes[9], bytes[10]],
+            base: [bytes[12], bytes[13], bytes[14]],
+            dark1: [bytes[16], bytes[17], bytes[18]],
+            dark2: [bytes[20], bytes[21], bytes[22]],
+            dark3: [bytes[24], bytes[25], bytes[26]],
+        })
+    }
+
+    /// Synthesize a 7-step tonal ramp when only a single base `DWM\AccentColor` is available.
+    pub(crate) fn from_base_rgb(base: [u8; 3]) -> Self {
+        let (hue, saturation, lightness) = rgb_to_hsl(base);
+        let lighter = |factor: f32| {
+            let target = (0.90 - lightness).mul_add(factor, lightness).clamp(0.12, 0.90);
+            hsl_to_rgb(hue, saturation, target)
+        };
+        let darker = |factor: f32| {
+            let target = (0.10 - lightness).mul_add(factor, lightness).clamp(0.10, 0.88);
+            hsl_to_rgb(hue, saturation, target)
+        };
+        Self {
+            light3: lighter(0.68),
+            light2: lighter(0.46),
+            light1: lighter(0.25),
+            base,
+            dark1: darker(0.20),
+            dark2: darker(0.42),
+            dark3: darker(0.66),
+        }
+    }
+
+    pub(crate) const fn light_fill(self) -> [u8; 3] {
+        self.dark1
+    }
+
+    pub(crate) const fn light_text(self) -> [u8; 3] {
+        self.dark2
+    }
+
+    pub(crate) const fn dark_fill(self) -> [u8; 3] {
+        self.light2
+    }
+
+    pub(crate) const fn dark_text(self) -> [u8; 3] {
+        self.light3
+    }
+}
+
+fn srgb_channel_to_linear(channel: u8) -> f32 {
+    let normalized = f32::from(channel) / 255.0;
+    if normalized <= 0.04045 {
+        normalized / 12.92
+    } else {
+        ((normalized + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn relative_luminance([red, green, blue]: [u8; 3]) -> f32 {
+    let lin_red = srgb_channel_to_linear(red);
+    let lin_green = srgb_channel_to_linear(green);
+    let lin_blue = srgb_channel_to_linear(blue);
+    0.2126_f32.mul_add(lin_red, 0.7152_f32.mul_add(lin_green, 0.0722 * lin_blue))
+}
+
+/// Choose pure black or pure white foreground ink maximizing WCAG 2.1 contrast
+/// against `background`.
+pub(crate) fn contrast_text_rgb(background: [u8; 3]) -> [u8; 3] {
+    // Threshold sqrt(1.05 * 0.05) - 0.05 where white and black contrast ratios are equal.
+    if relative_luminance(background) > 0.1791 {
+        [0x00, 0x00, 0x00]
+    } else {
+        [0xFF, 0xFF, 0xFF]
+    }
+}
+
+fn rgb_to_hsl([red, green, blue]: [u8; 3]) -> (f32, f32, f32) {
+    let rf = f32::from(red) / 255.0;
+    let gf = f32::from(green) / 255.0;
+    let bf = f32::from(blue) / 255.0;
+    let max_val = rf.max(gf).max(bf);
+    let min_val = rf.min(gf).min(bf);
+    let lightness = 0.5 * (max_val + min_val);
+    let delta = max_val - min_val;
+    if delta < 1e-6 {
+        return (0.0, 0.0, lightness);
+    }
+    let denom = 1.0 - 2.0_f32.mul_add(lightness, -1.0).abs();
+    let saturation = if denom > 1e-6 {
+        (delta / denom).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let mut hue = if (max_val - rf).abs() < 1e-6 {
+        ((gf - bf) / delta) % 6.0
+    } else if (max_val - gf).abs() < 1e-6 {
+        (bf - rf) / delta + 2.0
+    } else {
+        (rf - gf) / delta + 4.0
+    };
+    if hue < 0.0 {
+        hue += 6.0;
+    }
+    (hue * 60.0, saturation, lightness)
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "channel value is clamped to 0.0..=1.0 and scaled to 0.0..=255.0 before rounding"
+)]
+fn unit_to_u8(value: f32) -> u8 {
+    (value.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+fn hsl_to_rgb(hue_deg: f32, saturation: f32, lightness: f32) -> [u8; 3] {
+    let sat = saturation.clamp(0.0, 1.0);
+    let lum = lightness.clamp(0.0, 1.0);
+    let chroma = (1.0 - 2.0_f32.mul_add(lum, -1.0).abs()) * sat;
+    let sector = hue_deg.rem_euclid(360.0) / 60.0;
+    let secondary = chroma * (1.0 - ((sector % 2.0) - 1.0).abs());
+    let (red_p, green_p, blue_p) = if sector < 1.0 {
+        (chroma, secondary, 0.0)
+    } else if sector < 2.0 {
+        (secondary, chroma, 0.0)
+    } else if sector < 3.0 {
+        (0.0, chroma, secondary)
+    } else if sector < 4.0 {
+        (0.0, secondary, chroma)
+    } else if sector < 5.0 {
+        (secondary, 0.0, chroma)
+    } else {
+        (chroma, 0.0, secondary)
+    };
+    let offset = 0.5_f32.mul_add(-chroma, lum);
+    [
+        unit_to_u8(red_p + offset),
+        unit_to_u8(green_p + offset),
+        unit_to_u8(blue_p + offset),
+    ]
+}
+
+/// Read the live Windows system accent palette from `Explorer\Accent\AccentPalette`,
+/// falling back to `DWM\AccentColor` and finally Windows 11 Fluent blue.
+pub(crate) fn system_accent_palette() -> AccentPalette {
+    const RRF_RT_REG_BINARY: u32 = 0x0000_0008;
+    const RRF_RT_REG_DWORD: u32 = 0x0000_0010;
+
+    let accent_subkey = wide(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent");
+    let palette_name = wide("AccentPalette");
+    let mut raw_palette = [0u8; 32];
+    let mut palette_size = u32::try_from(raw_palette.len()).unwrap_or(32);
+    let status = unsafe {
+        RegGetValueW(
+            hkey_current_user(),
+            accent_subkey.as_ptr(),
+            palette_name.as_ptr(),
+            RRF_RT_REG_BINARY,
+            ptr::null_mut(),
+            raw_palette.as_mut_ptr().cast(),
+            &raw mut palette_size,
+        )
+    };
+    if status == 0 {
+        let len = usize::try_from(palette_size)
+            .unwrap_or(0)
+            .min(raw_palette.len());
+        if let Some(palette) = AccentPalette::from_registry_bytes(&raw_palette[..len]) {
+            return palette;
+        }
+    }
+
+    let dwm_subkey = wide(r"Software\Microsoft\Windows\DWM");
+    let color_name = wide("AccentColor");
+    let mut color_dword: u32 = 0;
+    let mut dword_size = u32::try_from(size_of::<u32>()).unwrap_or(4);
+    let dwm_status = unsafe {
+        RegGetValueW(
+            hkey_current_user(),
+            dwm_subkey.as_ptr(),
+            color_name.as_ptr(),
+            RRF_RT_REG_DWORD,
+            ptr::null_mut(),
+            (&raw mut color_dword).cast(),
+            &raw mut dword_size,
+        )
+    };
+    if dwm_status == 0 && (color_dword & 0x00FF_FFFF) != 0 {
+        return AccentPalette::from_base_rgb(rgb_from_colorref(color_dword));
+    }
+
+    AccentPalette::default_blue()
 }
 
 /// Respect Windows *Settings -> Accessibility -> Visual effects -> Animation effects*.
@@ -215,6 +444,7 @@ const WM_TIMER: u32 = 0x0113;
 const WM_ENTERSIZEMOVE: u32 = 0x0231;
 const WM_EXITSIZEMOVE: u32 = 0x0232;
 const WM_THEMECHANGED: u32 = 0x031A;
+const WM_DWMCOLORIZATIONCOLORCHANGED: u32 = 0x0320;
 const SIZE_RESTORED: usize = 0;
 const RDW_INTERNALPAINT: u32 = 0x0002;
 const RESIZE_SUBCLASS_ID: usize = 0x4456_4441;
@@ -349,7 +579,10 @@ unsafe extern "system" fn resize_subclass_proc(
             }
             unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
         }
-        WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_THEMECHANGED => {
+        WM_SETTINGCHANGE
+        | WM_SYSCOLORCHANGE
+        | WM_THEMECHANGED
+        | WM_DWMCOLORIZATIONCOLORCHANGED => {
             VISUAL_ENV_DIRTY.store(true, Ordering::Release);
             unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
         }
@@ -668,8 +901,9 @@ unsafe extern "system" {
 #[cfg(test)]
 mod tests {
     use super::{
-        client_animations_enabled, high_contrast_palette, is_color_dark, mono_font_family,
-        rgb_from_colorref, system_prefers_dark, ui_font_family, unpack_size,
+        AccentPalette, client_animations_enabled, contrast_text_rgb, high_contrast_palette,
+        is_color_dark, mono_font_family, relative_luminance, rgb_from_colorref,
+        system_accent_palette, system_prefers_dark, ui_font_family, unpack_size,
     };
 
     #[test]
@@ -687,8 +921,51 @@ mod tests {
     }
 
     #[test]
+    fn accent_palette_decodes_registry_binary_and_rejects_invalid_buffers() {
+        assert!(AccentPalette::from_registry_bytes(&[0; 27]).is_none());
+        assert!(AccentPalette::from_registry_bytes(&[0; 32]).is_none());
+
+        let raw: [u8; 32] = [
+            0xFF, 0xD0, 0xE0, 0x00, // light3
+            0xF0, 0x90, 0xB8, 0x00, // light2
+            0xE0, 0x60, 0x90, 0x00, // light1
+            0xC8, 0x30, 0x68, 0x00, // base
+            0xA0, 0x20, 0x50, 0x00, // dark1
+            0x78, 0x14, 0x3A, 0x00, // dark2
+            0x50, 0x0A, 0x26, 0x00, // dark3
+            0x00, 0x00, 0x00, 0x00,
+        ];
+        let palette = AccentPalette::from_registry_bytes(&raw).unwrap();
+        assert_eq!(palette.light3, [0xFF, 0xD0, 0xE0]);
+        assert_eq!(palette.dark_fill(), [0xF0, 0x90, 0xB8]);
+        assert_eq!(palette.base, [0xC8, 0x30, 0x68]);
+        assert_eq!(palette.light_fill(), [0xA0, 0x20, 0x50]);
+        assert_eq!(palette.light_text(), [0x78, 0x14, 0x3A]);
+        assert_eq!(palette.dark3, [0x50, 0x0A, 0x26]);
+    }
+
+    #[test]
+    fn accent_palette_from_base_rgb_orders_tonal_luminance() {
+        let palette = AccentPalette::from_base_rgb([0x10, 0x7C, 0x10]);
+        assert_eq!(palette.base, [0x10, 0x7C, 0x10]);
+        assert!(relative_luminance(palette.light3) > relative_luminance(palette.light2));
+        assert!(relative_luminance(palette.light2) > relative_luminance(palette.base));
+        assert!(relative_luminance(palette.base) > relative_luminance(palette.dark2));
+    }
+
+    #[test]
+    fn contrast_text_rgb_picks_legible_foreground() {
+        let blue = AccentPalette::default_blue();
+        assert_eq!(contrast_text_rgb(blue.light_fill()), [0xFF, 0xFF, 0xFF]);
+        assert_eq!(contrast_text_rgb(blue.dark_fill()), [0x00, 0x00, 0x00]);
+        assert_eq!(contrast_text_rgb([0xFF, 0xE0, 0x40]), [0x00, 0x00, 0x00]);
+        assert_eq!(contrast_text_rgb([0x28, 0x10, 0x60]), [0xFF, 0xFF, 0xFF]);
+    }
+
+    #[test]
     fn system_theme_accessibility_and_font_probes_succeed() {
         let _ = system_prefers_dark();
+        let _ = system_accent_palette();
         let _ = client_animations_enabled();
         let _ = high_contrast_palette();
         assert!(matches!(ui_font_family(), "Segoe UI Variable" | "Segoe UI"));

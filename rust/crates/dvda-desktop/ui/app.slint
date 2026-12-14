@@ -1,16 +1,13 @@
 import {
-    Button,
-    ComboBox,
-    LineEdit,
     ListView,
     Palette,
     ScrollView,
-    Spinner,
-    Switch,
 } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import {
+    Button,
     ChoiceCard,
+    ComboBox,
     Expander,
     FluentSlider,
     FluentTooltip,
@@ -19,6 +16,7 @@ import {
     Icon,
     IconButton,
     InfoBar,
+    LineEdit,
     LogViewer,
     NavItem,
     NumberBox,
@@ -29,9 +27,11 @@ import {
     Segmented,
     SettingsCard,
     Severity,
+    Spinner,
     StackedCard,
     StatTile,
     StatusGlyph,
+    Switch,
 } from "components.slint";
 
 export { Theme }
@@ -138,7 +138,7 @@ component Note inherits Rectangle {
 
 export component AppWindow inherits Window {
     title: "DVD-Audio Maker";
-    icon: @image-url("../../../../assets/dvd-audio-maker.png");
+    icon: root.app-icon;
     preferred-width: 1100px;
     preferred-height: 720px;
     min-width: 820px;
@@ -178,6 +178,7 @@ export component AppWindow inherits Window {
     callback dialog-dismiss();
     callback notify(string);
 
+    in property <image> app-icon: @image-url("../../../../assets/dvd-audio-maker.png");
     in property <string> version: "v1.3.3";
     in property <string> ui-font-family: "Segoe UI Variable";
     in property <string> mono-font-family: "Cascadia Mono";
@@ -1077,7 +1078,7 @@ export component AppWindow inherits Window {
                                     VerticalLayout {
                                         alignment: center;
                                         Image {
-                                            source: @image-url("../../../../assets/dvd-audio-maker.png");
+                                            source: root.app-icon;
                                             width: 72px;
                                             height: 72px;
                                             image-fit: contain;
@@ -1638,7 +1639,7 @@ component ParagraphView inherits VerticalLayout {
 
 export component LicenseWindow inherits Window {
     title: root.lookup("author_licenses", language);
-    icon: @image-url("../../../../assets/dvd-audio-maker.png");
+    icon: root.app-icon;
     preferred-width: 940px;
     preferred-height: 660px;
     min-width: 640px;
@@ -1650,6 +1651,7 @@ export component LicenseWindow inherits Window {
 
     pure callback lookup(string, int) -> string;
     callback select-license(int);
+    in property <image> app-icon: @image-url("../../../../assets/dvd-audio-maker.png");
     in property <string> ui-font-family: "Segoe UI Variable";
     in-out property <int> language: 0;
     in-out property <bool> dark: false;

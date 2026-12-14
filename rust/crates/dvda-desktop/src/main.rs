@@ -2,6 +2,7 @@
 
 mod app;
 mod i18n;
+mod icon;
 mod logs;
 mod native;
 mod profile;

@@ -22,6 +22,20 @@ export global Theme {
     in-out property <color> hc-button-text: #ffffff;
     in-out property <color> hc-hotlight: #ffff00;
 
+    // Live Windows system accent ramp synchronized from Explorer\Accent\AccentPalette
+    in-out property <color> accent-light-fill: #005fb8;
+    in-out property <color> accent-light-hover: #005fb8e6;
+    in-out property <color> accent-light-pressed: #005fb8cc;
+    in-out property <color> accent-light-text: #003e92;
+    in-out property <color> accent-light-subtle: #005fb81a;
+    in-out property <color> accent-on-light: #ffffff;
+    in-out property <color> accent-dark-fill: #60cdff;
+    in-out property <color> accent-dark-hover: #60cdffe6;
+    in-out property <color> accent-dark-pressed: #60cdffcc;
+    in-out property <color> accent-dark-text: #99ebff;
+    in-out property <color> accent-dark-subtle: #60cdff26;
+    in-out property <color> accent-on-dark: #000000;
+
     // Window and layers
     out property <color> window-background: high-contrast ? hc-window : (dark ? #202020 : #f3f3f3);
     out property <color> pane-background: high-contrast ? hc-window : (dark ? #1c1c1c : #eeeeee);
@@ -61,12 +75,16 @@ export global Theme {
     out property <color> text-secondary: high-contrast ? hc-text : (dark ? #ffffffc8 : #0000009e);
     out property <color> text-tertiary: high-contrast ? hc-text : (dark ? #ffffff8b : #00000072);
     out property <color> text-disabled: high-contrast ? hc-disabled : (dark ? #ffffff5d : #0000005c);
-    out property <color> text-on-accent: high-contrast ? hc-highlight-text : (dark ? #000000 : #ffffff);
+    out property <color> text-on-accent: high-contrast ? hc-highlight-text : (dark ? accent-on-dark : accent-on-light);
 
-    // Accent (follows the Windows accent color, or Highlight in High Contrast)
-    out property <brush> accent: high-contrast ? hc-highlight : Palette.accent-background;
-    out property <color> accent-text: high-contrast ? hc-highlight : (dark ? #99ebff : #003e92);
-    out property <brush> accent-subtle: high-contrast ? hc-button-face : (dark ? #60cdff26 : #005fb81a);
+    // Accent (follows the live Windows accent color, or Highlight in High Contrast)
+    out property <color> accent: high-contrast ? hc-highlight : (dark ? accent-dark-fill : accent-light-fill);
+    out property <color> accent-hover: high-contrast ? hc-highlight : (dark ? accent-dark-hover : accent-light-hover);
+    out property <color> accent-pressed: high-contrast ? hc-highlight : (dark ? accent-dark-pressed : accent-light-pressed);
+    out property <color> accent-text: high-contrast ? hc-highlight : (dark ? accent-dark-text : accent-light-text);
+    out property <color> accent-subtle: high-contrast ? hc-button-face : (dark ? accent-dark-subtle : accent-light-subtle);
+    out property <color> selection-background: high-contrast ? hc-highlight : accent;
+    out property <color> selection-foreground: high-contrast ? hc-highlight-text : text-on-accent;
     out property <color> focus-ring: high-contrast ? hc-hotlight : (dark ? #ffffff : #000000e4);
 
     // Status

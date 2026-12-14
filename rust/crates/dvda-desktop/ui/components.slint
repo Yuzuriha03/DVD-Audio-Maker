@@ -1,6 +1,6 @@
 // Reusable WinUI 3 / Fluent 2 building blocks for the desktop UI.
 
-import { Button, LineEdit, Palette, ScrollView, Spinner } from "std-widgets.slint";
+import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 
 export enum Severity { info, success, warning, error }
@@ -21,6 +21,530 @@ export component Icon inherits Image {
     image-fit: contain;
     colorize: Theme.text;
     accessible-role: none;
+}
+
+// WinUI 3 Fluent 2 Button bound to live Windows accent tokens.
+export component Button inherits Rectangle {
+    in property <string> text;
+    in property <image> icon;
+    in property <length> icon-size: 16px;
+    in property <bool> colorize-icon: false;
+    in property <bool> primary: false;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    private property <color> fg: !root.enabled
+        ? Theme.text-disabled
+        : root.primary
+            ? Theme.text-on-accent
+            : Theme.text;
+
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if root.enabled { root.clicked(); }
+    }
+
+    min-height: 32px;
+    border-radius: Theme.radius-control;
+    border-width: 1px;
+    border-color: root.primary
+        ? (Theme.high-contrast
+            ? Theme.hc-highlight-text
+            : (!root.enabled ? Theme.control-stroke : transparent))
+        : Theme.control-elevation-stroke;
+    background: !root.enabled
+        ? Theme.card-secondary
+        : root.primary
+            ? (touch.pressed ? Theme.accent-pressed : touch.has-hover ? Theme.accent-hover : Theme.accent)
+            : (touch.pressed ? Theme.subtle-pressed : touch.has-hover ? Theme.control-hover : Theme.control);
+    animate background { duration: Theme.motion-fast; easing: ease-out; }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+        clicked => { root.clicked(); }
+    }
+    focus := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    if focus.has-focus : FocusRing {
+        x: -2px;
+        y: -2px;
+        width: parent.width + 4px;
+        height: parent.height + 4px;
+        radius: Theme.radius-control;
+    }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-top: 5px;
+        padding-bottom: 5px;
+        spacing: 8px;
+        alignment: center;
+        if root.icon.width > 0 : VerticalLayout {
+            alignment: center;
+            Image {
+                source: root.icon;
+                width: root.icon-size;
+                height: root.icon-size;
+                image-fit: contain;
+                colorize: root.colorize-icon ? root.fg : transparent;
+                accessible-role: none;
+            }
+        }
+        if root.text != "" : Text {
+            text: root.text;
+            color: root.fg;
+            font-size: Theme.body;
+            font-weight: root.primary ? 600 : 400;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+    }
+}
+
+// WinUI 3 Fluent 2 ToggleSwitch bound to live Windows accent tokens.
+export component Switch inherits Rectangle {
+    in-out property <bool> checked: false;
+    in property <string> text;
+    in property <bool> enabled: true;
+    callback toggled();
+
+    function toggle() {
+        if root.enabled {
+            root.checked = !root.checked;
+            root.toggled();
+        }
+    }
+
+    accessible-role: switch;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => { root.toggle(); }
+
+    min-height: 24px;
+    background: transparent;
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+        clicked => { root.toggle(); }
+    }
+    focus := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " {
+                root.toggle();
+                return accept;
+            }
+            reject
+        }
+    }
+    if focus.has-focus : FocusRing {
+        x: -3px;
+        y: -2px;
+        width: parent.width + 6px;
+        height: parent.height + 4px;
+        radius: Theme.radius-control;
+    }
+
+    HorizontalLayout {
+        spacing: root.text != "" ? 8px : 0px;
+        alignment: start;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 40px;
+                height: 20px;
+                border-radius: 10px;
+                border-width: root.checked ? (Theme.high-contrast ? 1px : 0px) : 1px;
+                border-color: root.checked
+                    ? Theme.hc-highlight-text
+                    : (!root.enabled ? Theme.text-disabled : Theme.text-secondary);
+                background: !root.enabled
+                    ? (root.checked ? Theme.control-stroke : transparent)
+                    : root.checked
+                        ? (touch.pressed ? Theme.accent-pressed : touch.has-hover ? Theme.accent-hover : Theme.accent)
+                        : (touch.pressed ? Theme.subtle-pressed : touch.has-hover ? Theme.subtle-hover : transparent);
+                animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
+
+                Rectangle {
+                    height: (touch.pressed || touch.has-hover) && root.enabled ? 14px : 12px;
+                    width: touch.pressed && root.enabled ? 17px : self.height;
+                    y: (parent.height - self.height) / 2;
+                    x: root.checked
+                        ? (parent.width - self.width - (parent.height - self.height) / 2)
+                        : (parent.height - self.height) / 2;
+                    border-radius: self.height / 2;
+                    background: !root.enabled
+                        ? Theme.text-disabled
+                        : root.checked
+                            ? Theme.text-on-accent
+                            : Theme.text-secondary;
+                    animate x, width, height, background {
+                        duration: Theme.motion-fast;
+                        easing: cubic-bezier(0.0, 0.0, 0.0, 1.0);
+                    }
+                }
+            }
+        }
+        if root.text != "" : Text {
+            text: root.text;
+            color: root.enabled ? Theme.text : Theme.text-disabled;
+            font-size: Theme.body;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// WinUI 3 Fluent 2 TextBox bound to live Windows accent focus underline and selection.
+export component LineEdit inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder-text;
+    in property <InputType> input-type: InputType.text;
+    in property <bool> enabled: true;
+    out property <bool> has-focus: text-input.has-focus;
+    callback accepted(string);
+    callback edited(string);
+
+    private property <length> text-offset-x: 0px;
+
+    forward-focus: text-input;
+    min-height: 32px;
+    preferred-height: 32px;
+    border-radius: Theme.radius-control;
+    border-width: 1px;
+    border-color: Theme.control-stroke;
+    background: !root.enabled
+        ? Theme.card-secondary
+        : root.has-focus
+            ? Theme.card-solid
+            : touch.has-hover
+                ? Theme.control-hover
+                : Theme.control;
+    animate background { duration: Theme.motion-fast; easing: ease-out; }
+
+    accessible-role: AccessibleRole.text-input;
+    accessible-enabled: root.enabled;
+    accessible-value: root.text;
+    accessible-placeholder-text: root.placeholder-text;
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? MouseCursor.text : MouseCursor.default;
+        clicked => { text-input.focus(); }
+    }
+
+    ContextMenuArea {
+        enabled: root.enabled;
+        Menu {
+            MenuItem {
+                title: @tr("Cut");
+                enabled: text-input.has-selection;
+                activated => { text-input.cut(); }
+            }
+            MenuItem {
+                title: @tr("Copy");
+                enabled: text-input.has-selection;
+                activated => { text-input.copy(); }
+            }
+            MenuItem {
+                title: @tr("Paste");
+                activated => { text-input.paste(); }
+            }
+            MenuItem {
+                title: @tr("Select All");
+                enabled: !root.text.is-empty;
+                activated => { text-input.select-all(); }
+            }
+        }
+
+        viewport := Rectangle {
+            x: 10px;
+            y: 0px;
+            width: max(0px, parent.width - 20px);
+            height: parent.height;
+            clip: true;
+
+            if root.text == "" && root.placeholder-text != "" : Text {
+                x: 0px;
+                width: parent.width;
+                height: parent.height;
+                text: root.placeholder-text;
+                color: Theme.text-tertiary;
+                font-size: Theme.body;
+                vertical-alignment: center;
+                overflow: elide;
+                accessible-role: none;
+            }
+
+            text-input := TextInput {
+                x: root.text-offset-x;
+                y: 0px;
+                width: max(viewport.width, self.preferred-width + 4px);
+                height: parent.height;
+                single-line: true;
+                text <=> root.text;
+                input-type: root.input-type;
+                enabled: root.enabled;
+                color: root.enabled ? Theme.text : Theme.text-disabled;
+                font-size: Theme.body;
+                vertical-alignment: center;
+                selection-background-color: Theme.selection-background;
+                selection-foreground-color: Theme.selection-foreground;
+                accessible-role: none;
+                accepted => { root.accepted(self.text); }
+                edited => {
+                    if self.preferred-width <= viewport.width {
+                        root.text-offset-x = 0px;
+                    }
+                    root.edited(self.text);
+                }
+                cursor-position-changed(cursor-position) => {
+                    if self.preferred-width <= viewport.width {
+                        root.text-offset-x = 0px;
+                    } else if cursor-position.x + root.text-offset-x > viewport.width - 2px {
+                        root.text-offset-x = viewport.width - 2px - cursor-position.x;
+                    } else if cursor-position.x + root.text-offset-x < 0px {
+                        root.text-offset-x = -cursor-position.x;
+                    }
+                }
+            }
+        }
+    }
+
+    Rectangle {
+        x: parent.border-radius;
+        y: parent.height - self.height;
+        width: max(0px, parent.width - 2 * parent.border-radius);
+        height: root.has-focus ? 2px : 1px;
+        border-radius: 1px;
+        background: !root.enabled
+            ? transparent
+            : root.has-focus
+                ? Theme.accent
+                : Theme.control-stroke;
+        animate background { duration: Theme.motion-fast; easing: ease-out; }
+    }
+}
+
+// WinUI 3 Fluent 2 ComboBox with live accent selection pill.
+export component ComboBox inherits Rectangle {
+    in property <[string]> model;
+    in-out property <int> current-index: 0;
+    out property <string> current-value: root.model[root.current-index];
+    in property <bool> enabled: true;
+    callback selected(string);
+
+    function select-item(index: int) {
+        if root.enabled && index >= 0 && index < root.model.length {
+            root.current-index = index;
+            root.selected(root.model[index]);
+        }
+    }
+
+    accessible-role: combobox;
+    accessible-enabled: root.enabled;
+    accessible-value: root.current-value;
+
+    min-height: 32px;
+    preferred-height: 32px;
+    border-radius: Theme.radius-control;
+    border-width: 1px;
+    border-color: Theme.control-elevation-stroke;
+    background: !root.enabled
+        ? Theme.card-secondary
+        : touch.pressed
+            ? Theme.subtle-pressed
+            : touch.has-hover
+                ? Theme.control-hover
+                : Theme.control;
+    animate background { duration: Theme.motion-fast; easing: ease-out; }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+        clicked => { popup.show(); }
+    }
+    focus := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " {
+                popup.show();
+                return accept;
+            }
+            if event.text == Key.DownArrow && root.current-index + 1 < root.model.length {
+                root.select-item(root.current-index + 1);
+                return accept;
+            }
+            if event.text == Key.UpArrow && root.current-index > 0 {
+                root.select-item(root.current-index - 1);
+                return accept;
+            }
+            reject
+        }
+    }
+    if focus.has-focus : FocusRing {
+        x: -2px;
+        y: -2px;
+        width: parent.width + 4px;
+        height: parent.height + 4px;
+        radius: Theme.radius-control;
+    }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        spacing: 8px;
+        Text {
+            horizontal-stretch: 1;
+            text: root.current-value;
+            color: root.enabled ? Theme.text : Theme.text-disabled;
+            font-size: Theme.body;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                source: @image-url("icons/chevron-down.svg");
+                size: 12px;
+                colorize: root.enabled ? Theme.text-secondary : Theme.text-disabled;
+            }
+        }
+    }
+
+    popup := PopupWindow {
+        x: 0px;
+        y: root.height + 4px;
+        width: root.width;
+        height: root.model.length * 34px + 6px;
+        close-policy: PopupClosePolicy.close-on-click-outside;
+
+        Rectangle {
+            width: 100%;
+            height: 100%;
+            background: Theme.card-solid;
+            border-radius: Theme.radius-overlay;
+            border-width: 1px;
+            border-color: Theme.card-elevation-stroke;
+            drop-shadow-blur: 16px;
+            drop-shadow-offset-y: 6px;
+            drop-shadow-color: Theme.shadow;
+
+            VerticalLayout {
+                padding: 4px;
+                spacing: 2px;
+                for item[index] in root.model : Rectangle {
+                    height: 32px;
+                    border-radius: Theme.radius-control;
+                    background: item-touch.pressed
+                        ? Theme.subtle-pressed
+                        : index == root.current-index
+                            ? (Theme.high-contrast ? Theme.hc-highlight : Theme.subtle-selected)
+                            : item-touch.has-hover
+                                ? Theme.subtle-hover
+                                : transparent;
+                    animate background { duration: Theme.motion-fast; easing: ease-out; }
+                    accessible-role: list-item;
+                    accessible-label: item;
+                    accessible-item-selected: index == root.current-index;
+
+                    item-touch := TouchArea {
+                        mouse-cursor: MouseCursor.pointer;
+                        clicked => {
+                            root.select-item(index);
+                            popup.close();
+                        }
+                    }
+                    if index == root.current-index : Rectangle {
+                        x: 0px;
+                        y: (parent.height - self.height) / 2;
+                        width: 3px;
+                        height: 16px;
+                        border-radius: 1.5px;
+                        background: Theme.high-contrast ? Theme.hc-highlight-text : Theme.accent;
+                    }
+                    Text {
+                        x: 12px;
+                        width: max(0px, parent.width - 24px);
+                        height: parent.height;
+                        text: item;
+                        color: index == root.current-index && Theme.high-contrast
+                            ? Theme.hc-highlight-text
+                            : Theme.text;
+                        font-size: Theme.body;
+                        font-weight: index == root.current-index ? 600 : 400;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// WinUI 3 Fluent 2 ProgressRing bound to live Windows accent color.
+export component Spinner inherits Rectangle {
+    in property <bool> indeterminate: true;
+    in property <float> progress: 0;
+
+    preferred-width: 24px;
+    preferred-height: 24px;
+    background: transparent;
+    accessible-role: progress-indicator;
+
+    private property <angle> start-angle: root.indeterminate
+        ? (Theme.animations-enabled ? mod(animation-tick(), 1400ms) / 1400ms * 360deg : -90deg)
+        : -90deg;
+    private property <angle> sweep-angle: root.indeterminate
+        ? (Theme.animations-enabled
+            ? 130deg + 75deg * sin(mod(animation-tick(), 2100ms) / 2100ms * 360deg)
+            : 250deg)
+        : clamp(root.progress, 0, 1) * 359deg;
+    private property <angle> end-angle: root.start-angle + root.sweep-angle;
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 100;
+        viewbox-height: 100;
+        stroke: Theme.accent;
+        stroke-width: max(2px, min(root.width, root.height) * 0.12);
+        stroke-line-cap: round;
+        fill: transparent;
+
+        MoveTo {
+            x: 50 + 38 * cos(root.start-angle);
+            y: 50 + 38 * sin(root.start-angle);
+        }
+        ArcTo {
+            radius-x: 38;
+            radius-y: 38;
+            x-rotation: 0;
+            large-arc: root.sweep-angle > 180deg;
+            sweep: true;
+            x: 50 + 38 * cos(root.end-angle);
+            y: 50 + 38 * sin(root.end-angle);
+        }
+    }
 }
 
 // Floating WinUI 3 tooltip rendered at window root so container clipping never
@@ -1435,8 +1959,8 @@ export component LogViewer inherits Rectangle {
                 font-family: root.font-family;
                 font-size: root.font-size;
                 color: root.enabled ? Theme.text : Theme.text-disabled;
-                selection-background-color: Theme.high-contrast ? Theme.hc-highlight : Palette.selection-background;
-                selection-foreground-color: Theme.high-contrast ? Theme.hc-highlight-text : Palette.selection-foreground;
+                selection-background-color: Theme.selection-background;
+                selection-foreground-color: Theme.selection-foreground;
                 page-height: scroll-view.visible-height;
                 accessible-role: none;
             }

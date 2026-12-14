@@ -16,15 +16,16 @@ use dvda_core::app::AppOptions;
 use raw_window_handle::HasWindowHandle;
 use slint::winit_030::winit::platform::windows::WindowAttributesExtWindows;
 use slint::{
-    CloseRequestResponse, Color, ComponentHandle, ModelRc, SharedString, Timer, TimerMode,
+    CloseRequestResponse, Color, ComponentHandle, Image, ModelRc, SharedString, Timer, TimerMode,
     VecModel, Weak,
 };
 
 use crate::{
     AppWindow, LicenseParagraph, LicenseParagraphKind, LicenseWindow, Theme,
     i18n::{Lang, tr},
+    icon,
     logs::LogStore,
-    native::{self, HighContrastPalette},
+    native::{self, AccentPalette, HighContrastPalette},
     profile::{
         ProfileForm, normalized_profile_path, profile_language, step_field_number,
         valid_field_number,
@@ -148,6 +149,7 @@ struct OsVisualEnv {
     system_dark: bool,
     animations_enabled: bool,
     high_contrast: Option<HighContrastPalette>,
+    accent: AccentPalette,
 }
 
 impl OsVisualEnv {
@@ -156,6 +158,7 @@ impl OsVisualEnv {
             system_dark: native::system_prefers_dark(),
             animations_enabled: native::client_animations_enabled(),
             high_contrast: native::high_contrast_palette(),
+            accent: native::system_accent_palette(),
         }
     }
 
@@ -248,6 +251,8 @@ struct AppState {
     license_window: Option<Weak<LicenseWindow>>,
     os_env: OsVisualEnv,
     applied_dark: Option<bool>,
+    applied_icon_key: Option<(AccentPalette, Option<HighContrastPalette>, bool)>,
+    cached_app_icon: Option<Image>,
     poll_timer: Timer,
     poll_fast: bool,
     last_elapsed_shown: Option<u64>,
@@ -284,6 +289,8 @@ impl AppState {
             license_window: None,
             os_env: OsVisualEnv::query(),
             applied_dark: None,
+            applied_icon_key: None,
+            cached_app_icon: None,
             poll_timer: Timer::default(),
             poll_fast: false,
             last_elapsed_shown: None,
@@ -390,8 +397,26 @@ fn rgb_color([r, g, b]: [u8; 3]) -> Color {
     Color::from_rgb_u8(r, g, b)
 }
 
+fn rgba_color([r, g, b]: [u8; 3], alpha: u8) -> Color {
+    Color::from_argb_u8(alpha, r, g, b)
+}
+
 fn apply_theme_globals(theme: &Theme, env: &OsVisualEnv) {
     theme.set_animations_enabled(env.animations_enabled);
+    let light_fill = env.accent.light_fill();
+    let dark_fill = env.accent.dark_fill();
+    theme.set_accent_light_fill(rgb_color(light_fill));
+    theme.set_accent_light_hover(rgba_color(light_fill, 0xE6));
+    theme.set_accent_light_pressed(rgba_color(light_fill, 0xCC));
+    theme.set_accent_light_text(rgb_color(env.accent.light_text()));
+    theme.set_accent_light_subtle(rgba_color(light_fill, 0x1A));
+    theme.set_accent_on_light(rgb_color(native::contrast_text_rgb(light_fill)));
+    theme.set_accent_dark_fill(rgb_color(dark_fill));
+    theme.set_accent_dark_hover(rgba_color(dark_fill, 0xE6));
+    theme.set_accent_dark_pressed(rgba_color(dark_fill, 0xCC));
+    theme.set_accent_dark_text(rgb_color(env.accent.dark_text()));
+    theme.set_accent_dark_subtle(rgba_color(dark_fill, 0x26));
+    theme.set_accent_on_dark(rgb_color(native::contrast_text_rgb(dark_fill)));
     if let Some(hc) = &env.high_contrast {
         theme.set_high_contrast(true);
         theme.set_hc_window(rgb_color(hc.window));
@@ -419,20 +444,35 @@ fn sync_visual_environment_with_env(
 ) {
     let dark = env.effective_dark(window.get_theme_mode());
     let high_contrast = env.high_contrast.is_some();
+    let icon_key = (env.accent, env.high_contrast, dark);
 
-    let (backdrop_needed, license) = {
+    let (backdrop_needed, icon_needed, license) = {
         let mut state_ref = state.borrow_mut();
         let hc_changed = state_ref.os_env.high_contrast.is_some() != high_contrast;
         let dark_changed = state_ref.applied_dark != Some(dark);
+        let icon_changed = state_ref.applied_icon_key != Some(icon_key);
         state_ref.os_env = env;
         state_ref.applied_dark = Some(dark);
+        if icon_changed {
+            state_ref.applied_icon_key = Some(icon_key);
+        }
         (
             force_backdrop || hc_changed || dark_changed,
+            icon_changed,
             state_ref.license_window.as_ref().and_then(Weak::upgrade),
         )
     };
 
+    let updated_icon = icon_needed.then(|| {
+        let rendered = icon::render_app_icon(env.accent, env.high_contrast, dark);
+        state.borrow_mut().cached_app_icon = Some(rendered.clone());
+        rendered
+    });
+
     apply_theme_globals(&window.global::<Theme>(), &env);
+    if let Some(app_icon) = &updated_icon {
+        window.set_app_icon(app_icon.clone());
+    }
     if window.get_dark() != dark {
         window.set_dark(dark);
     }
@@ -449,6 +489,9 @@ fn sync_visual_environment_with_env(
 
     if let Some(license) = license {
         apply_theme_globals(&license.global::<Theme>(), &env);
+        if let Some(app_icon) = updated_icon {
+            license.set_app_icon(app_icon);
+        }
         if license.get_dark() != dark {
             license.set_dark(dark);
         }
@@ -826,13 +869,20 @@ fn open_license_window(state: &SharedState, main: &AppWindow) {
             return;
         }
     };
-    let (lang, env) = {
+    let (lang, env, cached_app_icon) = {
         let state_ref = state.borrow();
-        (state_ref.lang, state_ref.os_env)
+        (
+            state_ref.lang,
+            state_ref.os_env,
+            state_ref.cached_app_icon.clone(),
+        )
     };
     window.set_ui_font_family(native::ui_font_family().into());
     window.set_language(language_index(lang));
     apply_theme_globals(&window.global::<Theme>(), &env);
+    if let Some(app_icon) = cached_app_icon {
+        window.set_app_icon(app_icon);
+    }
     window.set_dark(main.get_dark());
     window.invoke_sync_color_scheme();
     let names = Rc::new(VecModel::from(
@@ -1917,6 +1967,7 @@ mod tests {
             system_dark: false,
             animations_enabled: true,
             high_contrast: None,
+            accent: AccentPalette::default_blue(),
         };
         assert!(!light_os.effective_dark(0));
         assert!(!light_os.effective_dark(1));
@@ -1926,10 +1977,17 @@ mod tests {
             system_dark: true,
             animations_enabled: false,
             high_contrast: None,
+            accent: AccentPalette::default_blue(),
         };
         assert!(dark_os.effective_dark(0));
         assert!(!dark_os.effective_dark(1));
         assert!(dark_os.effective_dark(2));
+
+        let rose_os = OsVisualEnv {
+            accent: AccentPalette::from_base_rgb([0xE3, 0x00, 0x8C]),
+            ..light_os
+        };
+        assert_ne!(light_os, rose_os);
     }
 
     #[test]
