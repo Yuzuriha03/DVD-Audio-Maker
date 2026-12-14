@@ -160,7 +160,10 @@ pub fn execute(mut job: Job, caller: &mut dyn Callbacks) -> std::result::Result<
     validate(&job)?;
     let dither_tag = if job.dither { "true-v2" } else { "false" };
     job.encoder_identity = crate::signature::encoding_identity(
-        &format!("mlp-rust-pcm-v2|dither={dither_tag}|{}", job.encoder_identity),
+        &format!(
+            "mlp-rust-pcm-v2|dither={dither_tag}|{}",
+            job.encoder_identity
+        ),
         &job.media_library,
         Some(&job.encoder_library),
         &job.metadata_context,

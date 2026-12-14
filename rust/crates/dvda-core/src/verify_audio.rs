@@ -222,7 +222,12 @@ mod tests {
             },
             &mut SilentCallbacks,
         );
-        assert_eq!(lpcm_outcome.exit_code, Some(0), "{:?}", lpcm_outcome.failure);
+        assert_eq!(
+            lpcm_outcome.exit_code,
+            Some(0),
+            "{:?}",
+            lpcm_outcome.failure
+        );
 
         for (mode, encoded) in [("mlp-batch", &mlp), ("lpcm", &lpcm)] {
             let with_dither = json!({

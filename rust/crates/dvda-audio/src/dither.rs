@@ -45,7 +45,7 @@ pub const fn enabled(switch: bool, source_bits: u16, source_float: bool, target_
     switch && target_bits == 16 && (source_float || source_bits > 16)
 }
 
-/// Derive a deterministic per-stream SplitMix64 seed from invariant audio
+/// Derive a deterministic per-stream `SplitMix64` seed from invariant audio
 /// stream parameters so encoding and lossless verification reproduce the exact
 /// same TPDF noise sequence regardless of file paths or Android SAF fds.
 #[must_use]
