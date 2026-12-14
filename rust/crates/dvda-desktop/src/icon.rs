@@ -8,11 +8,12 @@ use std::f32::consts::FRAC_PI_4;
 
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 
-use crate::native::{AccentPalette, HighContrastPalette, contrast_text_rgb};
+use crate::native::{AccentPalette, HighContrastPalette, contrast_graphic_rgb};
 
 const ICON_SIZE: u16 = 144;
 const CANVAS_SIZE: f32 = 512.0;
 const CENTER: f32 = 256.0;
+const SHEEN_PHASE: f32 = 3.0 * FRAC_PI_4;
 const DISC_OUTER_RADIUS: f32 = 216.0;
 const DISC_INNER_RADIUS: f32 = 48.0;
 const HUB_OUTER_RADIUS: f32 = 86.0;
@@ -86,7 +87,8 @@ impl IconColors {
         } else {
             dark2
         };
-        let bar_ink = contrast_text_rgb(accent.base);
+        let badge_mid = mix_rgb(base, dark1, 0.25);
+        let bar_ink = contrast_graphic_rgb(accent.base);
         let bar_top = rgb_unit(bar_ink);
         let bar_bottom = if bar_ink == [0xFF, 0xFF, 0xFF] {
             mix_rgb([1.0, 1.0, 1.0], light3, 0.16)
@@ -100,7 +102,7 @@ impl IconColors {
             disc_bottom,
             disc_rim_dark: dark3,
             badge_top: light2,
-            badge_mid: base,
+            badge_mid,
             badge_bottom: dark2,
             badge_border_top: light3,
             badge_border_mid: light2,
@@ -221,16 +223,20 @@ fn sample_disc_layer(px: f32, py: f32, feather: f32, colors: &IconColors) -> [f3
     }
 
     // Smooth continuous pure-white anisotropic optical sheen (zero hard pie-slice seams).
-    const SHEEN_PHASE: f32 = 3.0 * FRAC_PI_4;
     let angle = dy.atan2(dx);
-    let radial = ((radius - DISC_INNER_RADIUS) / (DISC_OUTER_RADIUS - DISC_INNER_RADIUS))
-        .clamp(0.0, 1.0);
+    let radial =
+        ((radius - DISC_INNER_RADIUS) / (DISC_OUTER_RADIUS - DISC_INNER_RADIUS)).clamp(0.0, 1.0);
     let primary_axis = 0.5_f32.mul_add((2.0 * (angle + SHEEN_PHASE)).cos(), 0.5);
     let major_lobe = primary_axis * primary_axis;
-    let tl_bias = 0.5_f32.mul_add((angle + SHEEN_PHASE).cos(), 0.5).clamp(0.0, 1.0);
+    let tl_bias = 0.5_f32
+        .mul_add((angle + SHEEN_PHASE).cos(), 0.5)
+        .clamp(0.0, 1.0);
     let sheen_gain = 0.24_f32.mul_add(
         major_lobe,
-        0.14_f32.mul_add(major_lobe * tl_bias, 0.08_f32.mul_add(1.0 - major_lobe, 0.04)),
+        0.14_f32.mul_add(
+            major_lobe * tl_bias,
+            0.08_f32.mul_add(1.0 - major_lobe, 0.04),
+        ),
     );
     let sheen_alpha = radial * sheen_gain * disc_mask;
     if sheen_alpha > 1e-4 {

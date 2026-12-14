@@ -137,11 +137,15 @@ impl AccentPalette {
     pub(crate) fn from_base_rgb(base: [u8; 3]) -> Self {
         let (hue, saturation, lightness) = rgb_to_hsl(base);
         let lighter = |factor: f32| {
-            let target = (0.90 - lightness).mul_add(factor, lightness).clamp(0.12, 0.90);
+            let target = (0.90 - lightness)
+                .mul_add(factor, lightness)
+                .clamp(0.12, 0.90);
             hsl_to_rgb(hue, saturation, target)
         };
         let darker = |factor: f32| {
-            let target = (0.10 - lightness).mul_add(factor, lightness).clamp(0.10, 0.88);
+            let target = (0.10 - lightness)
+                .mul_add(factor, lightness)
+                .clamp(0.10, 0.88);
             hsl_to_rgb(hue, saturation, target)
         };
         Self {
@@ -199,13 +203,23 @@ pub(crate) fn contrast_text_rgb(background: [u8; 3]) -> [u8; 3] {
     }
 }
 
+/// Choose crisp white or dark ink for large bold icon glyphs (WCAG 1.4.11 >= 3.0:1),
+/// keeping vibrant Fluent badges white and switching to dark ink on bright yellow/pastel accents.
+pub(crate) fn contrast_graphic_rgb(background: [u8; 3]) -> [u8; 3] {
+    if relative_luminance(background) > 0.34 {
+        [0x10, 0x10, 0x10]
+    } else {
+        [0xFF, 0xFF, 0xFF]
+    }
+}
+
 fn rgb_to_hsl([red, green, blue]: [u8; 3]) -> (f32, f32, f32) {
     let rf = f32::from(red) / 255.0;
     let gf = f32::from(green) / 255.0;
     let bf = f32::from(blue) / 255.0;
     let max_val = rf.max(gf).max(bf);
     let min_val = rf.min(gf).min(bf);
-    let lightness = 0.5 * (max_val + min_val);
+    let lightness = f32::midpoint(max_val, min_val);
     let delta = max_val - min_val;
     if delta < 1e-6 {
         return (0.0, 0.0, lightness);
@@ -579,10 +593,7 @@ unsafe extern "system" fn resize_subclass_proc(
             }
             unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
         }
-        WM_SETTINGCHANGE
-        | WM_SYSCOLORCHANGE
-        | WM_THEMECHANGED
-        | WM_DWMCOLORIZATIONCOLORCHANGED => {
+        WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED => {
             VISUAL_ENV_DIRTY.store(true, Ordering::Release);
             unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
         }
