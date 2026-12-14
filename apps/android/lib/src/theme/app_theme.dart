@@ -132,6 +132,11 @@ class AppTheme {
     return base.copyWith(
       textTheme: text,
       scaffoldBackgroundColor: scheme.surface,
+      splashFactory: InkRipple.splashFactory,
+      highlightColor: Colors.transparent,
+      splashColor: scheme.onSurface.withAlpha(26),
+      hoverColor: scheme.onSurface.withAlpha(20),
+      focusColor: scheme.onSurface.withAlpha(26),
       pageTransitionsTheme: PageTransitionsTheme(
         builders: <TargetPlatform, PageTransitionsBuilder>{
           TargetPlatform.android: PredictiveBackPageTransitionsBuilder(

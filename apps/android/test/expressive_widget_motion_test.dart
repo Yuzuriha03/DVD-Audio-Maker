@@ -1,4 +1,8 @@
+import 'package:dvda_maker/src/theme/app_theme.dart';
+import 'package:dvda_maker/src/ui/widgets/common.dart';
 import 'package:dvda_maker/src/ui/widgets/expressive.dart';
+import 'package:dvda_maker/src/ui/widgets/expressive_navigation.dart';
+import 'package:dvda_maker/src/ui/widgets/motion.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -622,6 +626,211 @@ void main() {
       expect(_scale(tester, find.text('4')), closeTo(0.90, 1e-6));
       await tester.pumpAndSettle();
       expect(_scale(tester, find.text('4')), closeTo(1.0, 1e-6));
+    },
+  );
+
+  test(
+    'AppTheme uses InkRipple, transparent highlightColor and M3 state layers',
+    () {
+      for (final theme in <ThemeData>[AppTheme.light(), AppTheme.dark()]) {
+        expect(theme.splashFactory, InkRipple.splashFactory);
+        expect(theme.highlightColor, Colors.transparent);
+        expect(theme.splashColor, theme.colorScheme.onSurface.withAlpha(26));
+        expect(theme.hoverColor, theme.colorScheme.onSurface.withAlpha(20));
+        expect(theme.focusColor, theme.colorScheme.onSurface.withAlpha(26));
+      }
+    },
+  );
+
+  testWidgets(
+    'AnimatedTones defaults to fastEffects and honors explicit defaultEffects for containers',
+    (tester) async {
+      Widget sample(Color bg, {SpringCurve? spring}) => _host(
+        AnimatedTones(
+          background: bg,
+          foreground: Colors.white,
+          spring: spring,
+          builder: (context, fill, _) => ColoredBox(color: fill),
+        ),
+      );
+
+      Color currentColor() =>
+          tester.widget<ColoredBox>(find.byType(ColoredBox).last).color;
+
+      await tester.pumpWidget(sample(Colors.black));
+      await tester.pumpWidget(sample(Colors.white));
+      await tester.pump(const Duration(milliseconds: 24));
+      final fastT = SpringCurve.fastEffects.transform(
+        24000 / SpringCurve.fastEffects.duration.inMicroseconds,
+      );
+      expect(
+        currentColor().toARGB32(),
+        Color.lerp(Colors.black, Colors.white, fastT)!.toARGB32(),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpWidget(
+        sample(Colors.black, spring: SpringCurve.defaultEffects),
+      );
+      await tester.pumpWidget(
+        sample(Colors.white, spring: SpringCurve.defaultEffects),
+      );
+      await tester.pump(const Duration(milliseconds: 24));
+      final defaultT = SpringCurve.defaultEffects.transform(
+        24000 / SpringCurve.defaultEffects.duration.inMicroseconds,
+      );
+      expect(
+        currentColor().toARGB32(),
+        Color.lerp(Colors.black, Colors.white, defaultT)!.toARGB32(),
+      );
+      await tester.pumpAndSettle();
+    },
+  );
+
+  testWidgets(
+    'custom expressive buttons disable slow InkHighlight and use fastEffects',
+    (tester) async {
+      await tester.pumpWidget(
+        _host(
+          SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                ConnectedButtonGroup<String>(
+                  values: const <String>['a', 'b'],
+                  labels: const <String>['Alpha', 'Beta'],
+                  selected: 'a',
+                  onSelected: (_) {},
+                ),
+                const SizedBox(height: 8),
+                ChoiceCard(
+                  title: 'PCM',
+                  description: 'Lossless',
+                  icon: Icons.album,
+                  selected: false,
+                  onSelected: () {},
+                ),
+                const SizedBox(height: 8),
+                SettingTile(title: 'Action', icon: Icons.tune, onTap: () {}),
+                const SizedBox(height: 8),
+                ExpressiveSplitButton(
+                  label: 'Run',
+                  onPressed: () {},
+                  items: <ExpressiveSplitMenuItem>[
+                    ExpressiveSplitMenuItem(
+                      label: 'Restart',
+                      onSelected: () {},
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                ExpressiveFloatingToolbar(
+                  actions: <ExpressiveToolbarAction>[
+                    ExpressiveToolbarAction(
+                      icon: Icons.filter_list,
+                      label: 'Filter',
+                      selected: true,
+                      onPressed: () {},
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                ExpressiveFab(
+                  icon: const Icon(Icons.play_arrow_rounded),
+                  label: 'Build',
+                  onPressed: () {},
+                  splitMenuItems: <ExpressiveSplitMenuItem>[
+                    ExpressiveSplitMenuItem(
+                      label: 'Restart',
+                      onSelected: () {},
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                ExpressiveNavigationBar(
+                  selectedIndex: 0,
+                  onSelected: (_) {},
+                  destinations: const <ExpressiveDestination>[
+                    ExpressiveDestination(
+                      icon: Icons.home_outlined,
+                      selectedIcon: Icons.home,
+                      label: 'Home',
+                    ),
+                    ExpressiveDestination(
+                      icon: Icons.tune_outlined,
+                      selectedIcon: Icons.tune,
+                      label: 'Audio',
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final inkWells = tester.widgetList<InkWell>(find.byType(InkWell));
+      expect(inkWells.length, greaterThanOrEqualTo(7));
+      for (final inkWell in inkWells) {
+        expect(inkWell.highlightColor, Colors.transparent);
+      }
+      final navResponses = tester.widgetList<InkResponse>(
+        find.descendant(
+          of: find.byType(ExpressiveNavigationBar),
+          matching: find.byType(InkResponse),
+        ),
+      );
+      expect(navResponses.length, 2);
+      for (final response in navResponses) {
+        expect(response.highlightColor, Colors.transparent);
+      }
+
+      // ConnectedButtonGroup segments animate color on fastEffects, not defaultEffects.
+      final segmentTones = tester.widgetList<AnimatedTones>(
+        find.descendant(
+          of: find.byType(ConnectedButtonGroup<String>),
+          matching: find.byType(AnimatedTones),
+        ),
+      );
+      for (final tones in segmentTones) {
+        expect(tones.spring, isNull);
+      }
+    },
+  );
+
+  testWidgets(
+    'SettingTextField places its label cleanly above the filled input box',
+    (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light(),
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 360,
+                child: SettingTextField(
+                  label: 'Custom capacity (bytes)',
+                  value: '4700000000',
+                  onChanged: (_) {},
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final wrapperRect = tester.getRect(find.byType(SettingTextField));
+      final labelRect = tester.getRect(find.text('Custom capacity (bytes)'));
+      final fieldRect = tester.getRect(find.byType(TextField));
+      final field = tester.widget<TextField>(find.byType(TextField));
+
+      expect(field.decoration?.labelText, isNull);
+      expect(labelRect.top, greaterThanOrEqualTo(wrapperRect.top));
+      expect(labelRect.bottom, lessThanOrEqualTo(fieldRect.top));
+      expect(find.bySemanticsLabel('Custom capacity (bytes)'), findsOneWidget);
     },
   );
 }

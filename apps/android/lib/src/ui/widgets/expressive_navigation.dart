@@ -228,6 +228,7 @@ class _NavItemState extends State<_NavItem> {
       icon = destination.decorate!(icon);
     }
 
+    final scheme = Theme.of(context).colorScheme;
     return Semantics(
       container: true,
       button: true,
@@ -238,8 +239,8 @@ class _NavItemState extends State<_NavItem> {
       excludeSemantics: true,
       child: AnimatedOpacity(
         opacity: enabled ? 1 : 0.38,
-        duration: springDuration(context, SpringCurve.defaultEffects),
-        curve: SpringCurve.defaultEffects,
+        duration: springDuration(context, SpringCurve.fastEffects),
+        curve: SpringCurve.fastEffects,
         child: Padding(
           padding: EdgeInsets.symmetric(
             horizontal: widget.compact ? 0 : 4 + 8 * widget.expansion,
@@ -250,10 +251,14 @@ class _NavItemState extends State<_NavItem> {
             containedInkWell: !widget.compact,
             highlightShape: BoxShape.rectangle,
             customBorder: const StadiumBorder(),
+            highlightColor: Colors.transparent,
+            splashColor: scheme.onSecondaryContainer.withAlpha(26),
+            hoverColor: scheme.onSurface.withAlpha(20),
+            focusColor: scheme.onSurface.withAlpha(26),
             child: LayoutBuilder(
               builder: (context, constraints) => SpringValue(
                 value: selected ? 1 : 0,
-                spring: SpringCurve.defaultEffects,
+                spring: SpringCurve.fastEffects,
                 child: icon,
                 builder: (context, value, child) => _contents(
                   context,
@@ -534,7 +539,7 @@ class _ToolbarActionButtonState extends State<_ToolbarActionButton> {
                   data: IconThemeData(color: ink),
                   child: SpringValue(
                     value: selected ? 1 : 0,
-                    spring: SpringCurve.defaultEffects,
+                    spring: SpringCurve.fastEffects,
                     builder: (context, active, child) => DefaultTextStyle.merge(
                       style: theme.textTheme.labelLarge?.copyWith(
                         color: ink,
@@ -553,6 +558,10 @@ class _ToolbarActionButtonState extends State<_ToolbarActionButton> {
             ),
             child: InkWell(
               onTap: enabled ? activate : null,
+              highlightColor: Colors.transparent,
+              splashColor: foreground.withAlpha(26),
+              hoverColor: foreground.withAlpha(20),
+              focusColor: foreground.withAlpha(26),
               onHighlightChanged: enabled
                   ? (value) => setState(() => _pressed = value)
                   : null,
@@ -679,7 +688,7 @@ class _ExpressiveFabState extends State<ExpressiveFab> {
     // (e.g. while checking saved progress) changes both segments' colors.
     return SpringValue(
       value: widget.onPressed == null ? 0 : 1,
-      spring: SpringCurve.defaultEffects,
+      spring: SpringCurve.fastEffects,
       builder: (context, amount, _) =>
           _buildButton(context, amount.clamp(0.0, 1.0)),
     );
@@ -759,6 +768,10 @@ class _ExpressiveFabState extends State<ExpressiveFab> {
         ),
         child: InkWell(
           onTap: enabled ? widget.onPressed : null,
+          highlightColor: Colors.transparent,
+          splashColor: scheme.onPrimary.withAlpha(26),
+          hoverColor: scheme.onPrimary.withAlpha(20),
+          focusColor: scheme.onPrimary.withAlpha(26),
           onHighlightChanged: enabled
               ? (value) => setState(() => _pressed = value)
               : null,
@@ -873,6 +886,10 @@ class _ExpressiveFabState extends State<ExpressiveFab> {
               onTap: menuEnabled
                   ? () => toggleSplitMenu(controller, isOpen: _menuOpen)
                   : null,
+              highlightColor: Colors.transparent,
+              splashColor: scheme.onPrimary.withAlpha(26),
+              hoverColor: scheme.onPrimary.withAlpha(20),
+              focusColor: scheme.onPrimary.withAlpha(26),
               onHighlightChanged: menuEnabled
                   ? (value) => setState(() => _splitPressed = value)
                   : null,

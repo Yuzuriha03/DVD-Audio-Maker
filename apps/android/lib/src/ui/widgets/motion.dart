@@ -108,11 +108,13 @@ class AnimatedTones extends StatefulWidget {
     super.key,
     required this.background,
     required this.foreground,
+    this.spring,
     required this.builder,
   });
 
   final Color background;
   final Color foreground;
+  final SpringCurve? spring;
   final Widget Function(BuildContext, Color, Color) builder;
 
   @override
@@ -121,17 +123,18 @@ class AnimatedTones extends StatefulWidget {
 
 class _AnimatedTonesState extends State<AnimatedTones>
     with SingleTickerProviderStateMixin {
+  SpringCurve get _spring => widget.spring ?? SpringCurve.fastEffects;
+
   late final _controller = AnimationController(
     vsync: this,
-    duration: SpringCurve.defaultEffects.duration,
+    duration: _spring.duration,
     value: 1,
   );
   late Color _background = widget.background;
   late Color _foreground = widget.foreground;
   late ColorScheme _scheme;
 
-  double get _amount =>
-      SpringCurve.defaultEffects.transform(_controller.value).clamp(0.0, 1.0);
+  double get _amount => _spring.transform(_controller.value).clamp(0.0, 1.0);
 
   @override
   void didChangeDependencies() {
@@ -143,6 +146,9 @@ class _AnimatedTonesState extends State<AnimatedTones>
   @override
   void didUpdateWidget(AnimatedTones oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.spring != oldWidget.spring) {
+      _controller.duration = _spring.duration;
+    }
     if (widget.background == oldWidget.background &&
         widget.foreground == oldWidget.foreground) {
       return;

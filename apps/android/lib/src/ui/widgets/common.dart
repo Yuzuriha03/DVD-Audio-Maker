@@ -67,7 +67,7 @@ class _SettingTextFieldState extends State<SettingTextField> {
 
   @override
   Widget build(BuildContext context) {
-    return TextField(
+    final field = TextField(
       controller: _controller,
       enabled: widget.enabled,
       readOnly: widget.readOnly,
@@ -81,7 +81,6 @@ class _SettingTextFieldState extends State<SettingTextField> {
       textInputAction: widget.textInputAction ?? TextInputAction.done,
       onTapOutside: (_) => FocusManager.instance.primaryFocus?.unfocus(),
       decoration: InputDecoration(
-        labelText: widget.label,
         hintText: widget.hint,
         helperText: widget.helper,
         helperMaxLines: 3,
@@ -92,6 +91,31 @@ class _SettingTextFieldState extends State<SettingTextField> {
             ? const EdgeInsets.symmetric(horizontal: 8, vertical: 12)
             : null,
       ),
+    );
+    final label = widget.label;
+    if (label == null || label.isEmpty) {
+      return field;
+    }
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        Padding(
+          padding: const EdgeInsetsDirectional.only(start: 4, bottom: 6),
+          child: ExcludeSemantics(
+            child: Text(
+              label,
+              style: theme.textTheme.labelMedium?.copyWith(
+                color: widget.enabled
+                    ? theme.colorScheme.onSurfaceVariant
+                    : theme.colorScheme.onSurface.withAlpha(97),
+              ),
+            ),
+          ),
+        ),
+        Semantics(label: label, child: field),
+      ],
     );
   }
 }

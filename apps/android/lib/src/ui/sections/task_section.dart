@@ -431,6 +431,7 @@ class TaskStatusHero extends StatelessWidget {
     return AnimatedTones(
       background: background,
       foreground: foreground,
+      spring: SpringCurve.defaultEffects,
       builder: (context, fill, ink) => Container(
         padding: const EdgeInsets.fromLTRB(20, 24, 20, 20),
         decoration: BoxDecoration(

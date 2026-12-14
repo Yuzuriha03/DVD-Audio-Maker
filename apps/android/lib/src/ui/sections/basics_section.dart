@@ -594,8 +594,10 @@ class ReadinessCard extends StatelessWidget {
           child: InkWell(
             key: ValueKey<String>('readiness-step-${target.name}'),
             borderRadius: BorderRadius.circular(14),
-            splashColor: scheme.primary.withAlpha(28),
-            highlightColor: scheme.primary.withAlpha(18),
+            splashColor: scheme.primary.withAlpha(26),
+            hoverColor: scheme.primary.withAlpha(20),
+            focusColor: scheme.primary.withAlpha(26),
+            highlightColor: Colors.transparent,
             onTap: tap,
             child: ConstrainedBox(
               constraints: const BoxConstraints(minHeight: 48),
@@ -606,7 +608,7 @@ class ReadinessCard extends StatelessWidget {
                 ),
                 child: SpringValue(
                   value: done ? 1 : 0,
-                  spring: SpringCurve.defaultEffects,
+                  spring: SpringCurve.fastEffects,
                   child: FadeScaleSwitch(
                     child: Icon(
                       error
@@ -702,8 +704,10 @@ class ReadinessCard extends StatelessWidget {
               child: InkWell(
                 key: ValueKey<String>('readiness-chip-${target.name}'),
                 borderRadius: BorderRadius.circular(999),
-                splashColor: scheme.primary.withAlpha(32),
-                highlightColor: scheme.primary.withAlpha(20),
+                splashColor: scheme.primary.withAlpha(26),
+                hoverColor: scheme.primary.withAlpha(20),
+                focusColor: scheme.primary.withAlpha(26),
+                highlightColor: Colors.transparent,
                 onTap: tap,
                 child: Padding(
                   padding: const EdgeInsets.symmetric(

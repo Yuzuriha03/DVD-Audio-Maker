@@ -234,8 +234,8 @@ class ShapeIcon extends StatelessWidget {
     // The outline and the colors settle together. Both icons inherit the
     // current foreground while the outgoing glyph is still fading.
     return AnimatedContainer(
-      duration: springDuration(context, SpringCurve.defaultEffects),
-      curve: SpringCurve.defaultEffects,
+      duration: springDuration(context, SpringCurve.fastEffects),
+      curve: SpringCurve.fastEffects,
       width: size,
       height: size,
       clipBehavior: Clip.antiAlias,
@@ -309,8 +309,8 @@ class SettingTile extends StatelessWidget {
     final leading = icon;
     final note = subtitle;
     Widget dimmed(Widget child) => AnimatedOpacity(
-      duration: springDuration(context, SpringCurve.defaultEffects),
-      curve: SpringCurve.defaultEffects,
+      duration: springDuration(context, SpringCurve.fastEffects),
+      curve: SpringCurve.fastEffects,
       opacity: enabled ? 1 : 0.38,
       child: child,
     );
@@ -388,12 +388,17 @@ class SettingTile extends StatelessWidget {
       ),
     );
     final tappable = onTap != null && enabled;
+    final stateTint = destructive ? scheme.error : scheme.onSurface;
     return Semantics(
       label: semanticsLabel,
       button: tappable,
       enabled: enabled,
       child: InkWell(
         onTap: tappable ? onTap : null,
+        highlightColor: Colors.transparent,
+        splashColor: stateTint.withAlpha(26),
+        hoverColor: stateTint.withAlpha(20),
+        focusColor: stateTint.withAlpha(26),
         child: HighlightPulse(
           pulse: highlightPulse,
           delay: highlightDelay,
@@ -607,12 +612,12 @@ class _SegmentEntry<T> {
   }) : presence = CurvedAnimation(
          parent: controller,
          curve: SpringCurve.fastSpatial,
-         reverseCurve: SpringCurve.defaultEffects.flipped,
+         reverseCurve: SpringCurve.fastEffects.flipped,
        ),
        opacity = CurvedAnimation(
          parent: controller,
          curve: SpringCurve.fastEffects,
-         reverseCurve: SpringCurve.defaultEffects.flipped,
+         reverseCurve: SpringCurve.fastEffects.flipped,
        );
 
   final T value;
@@ -689,7 +694,7 @@ class _ConnectedButtonGroupState<T> extends State<ConnectedButtonGroup<T>>
           : SpringCurve.fastSpatial.duration,
       reverseDuration: _reducedMotion
           ? Duration.zero
-          : SpringCurve.defaultEffects.duration,
+          : SpringCurve.fastEffects.duration,
       value: initialValue,
     );
     final entry = _SegmentEntry<T>(
@@ -716,7 +721,7 @@ class _ConnectedButtonGroupState<T> extends State<ConnectedButtonGroup<T>>
     entry.exiting = true;
     entry.controller.reverseDuration = _reducedMotion
         ? Duration.zero
-        : SpringCurve.defaultEffects.duration;
+        : SpringCurve.fastEffects.duration;
     entry.controller.reverse();
   }
 
@@ -1159,6 +1164,10 @@ class _SegmentState extends State<_Segment> {
           ),
           child: InkWell(
             onTap: widget.onPressed,
+            highlightColor: Colors.transparent,
+            splashColor: foreground.withAlpha(26),
+            hoverColor: foreground.withAlpha(20),
+            focusColor: foreground.withAlpha(26),
             onHighlightChanged: widget.onPressedChanged,
             child: SizedBox(
               height: height,
@@ -1217,8 +1226,8 @@ class _SegmentState extends State<_Segment> {
           ),
           Flexible(
             child: AnimatedDefaultTextStyle(
-              duration: springDuration(context, SpringCurve.defaultEffects),
-              curve: SpringCurve.defaultEffects,
+              duration: springDuration(context, SpringCurve.fastEffects),
+              curve: SpringCurve.fastEffects,
               style: (theme.textTheme.labelLarge ?? const TextStyle()).copyWith(
                 fontWeight: widget.selected ? FontWeight.w700 : FontWeight.w500,
               ),
@@ -1332,7 +1341,7 @@ class _ChoiceCardState extends State<ChoiceCard> {
             Transform.scale(scale: scale, child: child),
         child: SpringValue(
           value: selected ? 1 : 0,
-          spring: SpringCurve.defaultEffects,
+          spring: SpringCurve.fastEffects,
           builder: (context, amount, _) {
             final t = amount.clamp(0.0, 1.0);
             final fill = Color.lerp(
@@ -1340,6 +1349,9 @@ class _ChoiceCardState extends State<ChoiceCard> {
               scheme.tertiaryContainer,
               t,
             )!;
+            final stateTint = selected
+                ? scheme.onTertiaryContainer
+                : scheme.onSurface;
             final labels = Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -1397,6 +1409,10 @@ class _ChoiceCardState extends State<ChoiceCard> {
                         widget.onSelected!();
                       }
                     : null,
+                highlightColor: Colors.transparent,
+                splashColor: stateTint.withAlpha(26),
+                hoverColor: stateTint.withAlpha(20),
+                focusColor: stateTint.withAlpha(26),
                 onHighlightChanged: interactive
                     ? (pressed) => setState(() => _pressed = pressed)
                     : null,
@@ -1405,11 +1421,8 @@ class _ChoiceCardState extends State<ChoiceCard> {
                   delay: widget.highlightDelay,
                   color: scheme.primary,
                   child: AnimatedOpacity(
-                    duration: springDuration(
-                      context,
-                      SpringCurve.defaultEffects,
-                    ),
-                    curve: SpringCurve.defaultEffects,
+                    duration: springDuration(context, SpringCurve.fastEffects),
+                    curve: SpringCurve.fastEffects,
                     opacity: enabled ? 1 : 0.5,
                     child: body,
                   ),
@@ -1483,6 +1496,7 @@ class NoteCard extends StatelessWidget {
     return AnimatedTones(
       background: background,
       foreground: foreground,
+      spring: SpringCurve.defaultEffects,
       builder: (context, fill, ink) => Container(
         padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
         decoration: BoxDecoration(
@@ -1813,6 +1827,7 @@ class _ExpressiveSplitButtonState extends State<ExpressiveSplitButton> {
     required bool trailing,
     required String label,
     required Color fill,
+    required Color ink,
     required VoidCallback? onTap,
     required Widget child,
   }) {
@@ -1861,6 +1876,10 @@ class _ExpressiveSplitButtonState extends State<ExpressiveSplitButton> {
           ),
           child: InkWell(
             onTap: onTap,
+            highlightColor: Colors.transparent,
+            splashColor: ink.withAlpha(26),
+            hoverColor: ink.withAlpha(20),
+            focusColor: ink.withAlpha(26),
             onHighlightChanged: onTap == null
                 ? null
                 : (value) => setState(() {
@@ -1941,6 +1960,7 @@ class _ExpressiveSplitButtonState extends State<ExpressiveSplitButton> {
               trailing: false,
               label: widget.label,
               fill: fill,
+              ink: ink,
               onTap: enabled ? activate : null,
               child: Padding(
                 padding: EdgeInsetsDirectional.fromSTEB(
@@ -1987,6 +2007,7 @@ class _ExpressiveSplitButtonState extends State<ExpressiveSplitButton> {
               trailing: true,
               label: MaterialLocalizations.of(context).showMenuTooltip,
               fill: fill,
+              ink: ink,
               onTap: menuEnabled
                   ? () => toggleSplitMenu(controller, isOpen: _menuOpen)
                   : null,
