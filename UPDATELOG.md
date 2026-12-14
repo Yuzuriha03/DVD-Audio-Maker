@@ -1,28 +1,31 @@
 # Update log
 
-## v1.3.3 (2026-12-13)
+## v1.3.3 (2026-12-14)
 
 ### 中文
 
 **Windows 版**
 
 - 主窗口改用 Mica Alt 系统背景质感，修复窗口最大化时标题栏按钮悬停区域的颜色溢出，并确保主题切换后 Slint 全局配色、系统对比度模式与版本徽章对比度始终保持一致。
-- 重排桌面应用图标使光盘圆心严格处于画布正中心，保留中心通孔与前景音频徽章层次，并同步更新多分辨率 ICO 与高清 PNG 资源。
+- 全面支持实时跟随 Windows 系统主题色：读取 `Explorer\Accent\AccentPalette` 7 阶色板（缺省回退 `DWM\AccentColor` 与 Win11 蓝）并监听 `WM_DWMCOLORIZATIONCOLORCHANGED` 实现免重启实时切换；替换 Slint 内置写死蓝色的 `Button`、`Switch`、`LineEdit`、`ComboBox`、`Spinner` 为绑定实时强调色与 WCAG 2.1 对比度前景色的 WinUI 3 Fluent 2 控件，同步覆盖日志选区高亮、导航激活条、分段控件、滑块、进度条与徽章（完整保留高对比度模式覆盖）。
+- 重排桌面应用图标使光盘圆心严格居中，将盘面高光升级为平滑无接缝的纯白羽化各向异性光学光泽（同步更新 `svg`、`png` 与 10 帧 `ico`）；新增纯 Rust 实时 2×2 超采样动态图标渲染器，使主窗口标题栏/任务栏、关于页大图标及许可证窗口图标随 Windows 主题色与深浅/高对比度模式即时变色，并根据背景亮度自动维持声波条高对比度。
 - 消除对话框回调重入崩溃风险，支持确认对话框顺序排队、`Escape` 键关闭、原生文件选择器互斥保护及窗口句柄归属；为程序清单补充 Windows 10/11 兼容性声明与 `longPathAware` 长路径支持，多语言本地化日志导出提示，并修复更新检查 EOF 判定与打包脚本缺陷。
 - 加速启动与界面运行时响应：优化内嵌组件校验与展开逻辑，节流桌面端系统视觉状态轮询，并将日志面板改为增量追加刷新；修复 `NumberBox` 数值输入框宽度溢出，恢复日志区手动拖动 10 秒暂停自动滚底（拖回底部即时恢复），统一屏蔽详细日志与底部活动栏中的原始 JSON 载荷，并移除 2,500 行内存日志截断上限以保留整场任务完整记录。
 - 启用桌面端原生 SIMD 与汇编加速：x64 Rust 默认构建基线开启 `SSE4.1 / SSE4.2 / POPCNT` 指令集；Windows x64 与 Windows ARM64 内置 FFmpeg 9.1 静态库分别开启 NASM x86asm（移除 `--enable-small` 体积裁剪）与基于 `clang-cl` 的 AArch64 / NEON 汇编优化。
 
 **Android 版**
 
-- 应用图标改用 Google 风格圆角方形构图并将光盘圆心严格置于几何正中心，参考 Windows 端光学质感为光盘面增加 120° 立体光影、三叶光学反光、数据轨道细环与透明夹持中心环，同步更新自适应桌面前景/背景矢量、Android 13+ 单色主题轮廓、状态栏通知小图标、品牌图标与「关于」页实时动态重绘（完整兼容 Material You 动态取色）。
+- 应用图标改用 Google 风格圆角方形构图并将光盘圆心严格置于几何正中心，盘面采用 120° 立体光影、连续无接缝中性纯白扫描光学光泽（消除明暗双模式下扇形硬边界）、数据轨道细环与透明夹持中心环，同步更新自适应桌面前景/背景矢量、Android 13+ 单色主题轮廓、状态栏通知小图标、品牌图标与「关于」页实时动态重绘（完整兼容 Material You 动态取色）。
+- 深度打磨 Material 3 Expressive 动效与交互响应：按钮改用 `SpringCurve.fastEffects` 与标准 M3 `InkRipple` 涟漪反馈（消除点击拖沓感），补齐页面切换、任务头部状态变形、Split FAB / 下拉菜单、音频模式切换、对话框及折叠屏导航过渡并保留弹簧速度连续性；修复自定义光盘容量输入框标题位置偏移、窄屏 Split FAB 纵向拉伸、横竖屏头部溢出、安全区与无障碍审查问题，并在 WSA 环境下启用 Skia 规避冷启动黑块。
+- 优化任务进度反馈：重平衡构建阶段权重并将 `ensure_ready` 纳入 `run_build` 区间（修复进度直接跳变至 76%/82%），细分 ISO 写入、校验与清理阶段提示，同步底部活动摘要，并在重新开始任务时重置任务页滚动位置。
 - 新增专用 `dataSync` 前台服务，在长时间编码制作期间可靠维护后台运行与进度通知（含快速完成态同步与后台限制回退），关闭明文 HTTP 流量，并为终态与异常详情补充 TalkBack `liveRegion` 无障碍播报。
-- 加固 SAF 目录导出/相对路径校验、跨边界文件复制回退、私有目录初始化保护、跨线程状态同步、返回手势行为与横竖屏头部溢出适配；为 Android 内置 FFmpeg 9.1 启用 `fd` 协议并改用 `fcntl(F_DUPFD_CLOEXEC)` + `fstat` + `pread` 统一处理 SAF 描述符音频探测、缓存指纹与菜单封面解码（保持 `dvda-image` 全程无 `unsafe`），收敛 SAF 描述符并发读取上限并修复 AArch64 日志回调 `va_list` ABI、窄屏 Split FAB 纵向拉伸变形及跨音源目录切换时残留「继续制作」与旧任务状态的问题。
+- 加固 SAF 目录导出/相对路径校验、跨边界文件复制回退、私有目录初始化保护、跨线程状态同步与返回手势行为；为 Android 内置 FFmpeg 9.1 启用 `fd` 协议并改用 `fcntl(F_DUPFD_CLOEXEC)` + `fstat` + `pread` 统一处理 SAF 描述符音频探测、缓存指纹与菜单封面解码（保持 `dvda-image` 全程无 `unsafe`），收敛 SAF 描述符并发读取上限并修复 AArch64 日志回调 `va_list` ABI 及跨音源目录切换时残留「继续制作」与旧任务状态的问题。
 - 升级至 Flutter 3.50.3 与 Dart SDK `^3.13.0`（同步升级 `material_ui 1.13.0` 与 `shared_preferences ^2.5.6`），为 `dvda-android` 发布构建启用 `opt-level = 3` 与 Fat LTO 优化，优化日志面板增量渲染、波形进度条重绘、控制器刷新开销与 SAF 文档 I/O，并同步共用跨平台 JSON/噪声过滤规则且移除 300 行内存日志缓冲上限以保留完整任务日志。
 
 **底层性能、媒体、合规与构建**
 
 - 全链路零本地常驻缓存性能优化：消除 ISO、MLP、校验、日志与断点恢复路径上的无缓冲 I/O 风暴、冗余临时文件 `sync_all` 刷盘及重复哈希计算；优化 Rust MLP 预测/搜索/残差/熵编码热循环、PCM 解码与 FFmpeg 缓冲区复用；重构光栅合成、快速 PNG 掩码、进程内文本/字形布局缓存、Y4M 流式输出、无多余分配的 AOB/SPU 封包路径、查表式 CRC 计算、多页共享内存菜单字体及并行封面预处理。
-- 加固 ISO 解析与工作区租约锁定（支持非 Windows 环境 `flock`、Android `F_DUPFD_CLOEXEC` 及一致的磁盘空间挂载点估算）、按音源目录隔离未完成任务进度并在续跑时刷新 SAF 描述符映射、静默预检阶段可自动修复的 ALAC 缺尾标误报、MLP 输出路径防遍历与重名拦截、校验多生产端反压队列，以及 FFmpeg/menu/SPU/VM 边界检查。
+- 加固 ISO 解析与工作区租约锁定（支持非 Windows 环境 `flock`、Android `F_DUPFD_CLOEXEC` 及一致的磁盘空间挂载点估算）、按音源目录隔离未完成任务进度并在续跑及 ALAC 修复/缓存复用期间保留逻辑 SAF 源路径与实时描述符映射、静默预检阶段可自动修复的 ALAC 缺尾标误报、MLP 输出路径防遍历与重名拦截、校验多生产端反压队列，以及 FFmpeg/menu/SPU/VM 边界检查。
 - 三平台内置静态 FFmpeg 统一升级至 **9.1**（Windows x64、Windows ARM64 与 Android ARM64 全线启用对应架构汇编优化），同步升级 Rust 依赖（含 `rfd 0.18.0`、`unicode-segmentation 1.14` 等传递依赖），并全面校对 `FFMPEG-LICENSE.txt`（FFmpeg 9.1 GPL-3.0-or-later 与 `libsoxr 0.1.3` LGPL-2.1-or-later）、`NOTICE-Image.txt`、`NOTICE-Menu.txt`（附带 Noto CJK SIL OFL 1.1 与 `lzma-rust2` Apache-2.0 全文）及双端第三方声明文本。
 - 收紧 GitHub Actions 工作流权限与独立签名隔离，固定全部引用 Action 至不可变 Commit SHA 并升级至最新版本（`checkout v7.0.1`、`setup-python v7.1.0`、`setup-java v6.3.0`、`upload-artifact v7`、`download-artifact v8`），同时修复 `publish-release` 在复用绿色 CI Android APK 时被跳过的问题。
 
@@ -35,22 +38,25 @@
 **Windows**
 
 - Switched the main desktop window backdrop to Mica Alt, eliminated maximized caption-button hover bleed, ensured Slint color-scheme globals always follow resolved theme transitions, and improved version badge contrast.
-- Centered the optical disc in the Fluent desktop icon (`svg`, `png`, and 10-frame `ico`) while keeping the transparent spindle cutout and crisp audio waveform badge alignment.
+- Added live Windows system accent color support: reads the 7-step `Explorer\Accent\AccentPalette` (falling back to `DWM\AccentColor` HSL synthesis and Windows 11 blue), listens to `WM_DWMCOLORIZATIONCOLORCHANGED` for instant updates without restarting, computes WCAG 2.1 contrast foregrounds, preserves High Contrast overrides, and replaces Slint's hardcoded-blue `Button`, `Switch`, `LineEdit`, `ComboBox`, and `Spinner` with live-accent WinUI 3 Fluent 2 implementations alongside live log selection, nav indicators, segmented controls, sliders, progress bars, and badges.
+- Centered the optical disc in the Fluent desktop icon (`svg`, `png`, and 10-frame `ico`) with smooth feathered pure-white anisotropic optical reflections, and added a pure-Rust 2×2 supersampled dynamic icon renderer so the main window titlebar/taskbar, About hero emblem, and License window icon tint live with the active Windows accent color, light/dark mode, and High Contrast palette while keeping waveform bars legible.
 - Eliminated `RefCell` dialog re-entrancy crashes with queued confirmations, `Escape` dismissal, native picker mutual exclusion, and proper window ownership; added `longPathAware` and Windows 10/11 compatibility declarations to `app.manifest`, localized log export status text, fixed update-check EOF handling, and repaired `tools/win-build` packaging bugs.
 - Improved startup and runtime UI responsiveness with faster embedded resource validation/staging, throttled OS visual polling, and incremental desktop log updates; fixed `NumberBox` width overflow, restored the 10-second manual log-scroll hold (resuming immediately when scrolled back to the bottom), prevented raw JSON payload leaks in both detailed logs and the activity bar, and removed the 2,500-line in-memory log cap so full task sessions remain visible.
 - Enabled native SIMD and assembly acceleration: activated `SSE4.1 / SSE4.2 / POPCNT` as the Windows x64 Rust baseline, enabled Windows x64 FFmpeg 9.1 NASM assembly (dropping `--enable-small`), and enabled Windows ARM64 FFmpeg 9.1 AArch64/NEON assembly via `clang-cl`.
 
 **Android**
 
-- Redesigned the rounded-square launcher and in-app emblem with the optical disc centered cleanly at the viewport midpoint and enhanced with Windows-matched 120° ambient lighting, 3-lobe specular reflections, a subtle data track ring, and a translucent clamping hub across adaptive foreground vectors, Android 13+ monochrome icons, notification glyphs, `app_icon.png`, and `ExpressiveAppLogo` (with full Material You dynamic color compatibility).
+- Redesigned the rounded-square launcher and in-app emblem with the optical disc centered cleanly at the viewport midpoint, featuring 120° ambient lighting, continuous neutral-white sweep optical sheen (eliminating hard pie-slice seams in both Light and Dark modes), a subtle data track ring, and a translucent clamping hub across adaptive foreground vectors, Android 13+ monochrome icons, notification glyphs, `app_icon.png`, and `ExpressiveAppLogo` (with full Material You dynamic color compatibility).
+- Polished Material 3 Expressive motion, responsiveness, and layout: switched buttons to `SpringCurve.fastEffects` and M3 `InkRipple` (removing sluggish tap fade-in), smoothed page/dialog/control/split-FAB/menu/audio-mode/task-hero/foldable transitions while preserving spring velocity, fixed custom disc capacity `SettingTextField` label placement, narrow-screen Split FAB vertical stretching, responsive header/safe-area/validation/a11y audit findings, and used Skia on WSA to prevent cold-start black regions.
+- Refined build progress reporting by rebalancing stage weights, scoping `ensure_ready` inside `run_build` (preventing 76%/82% progress jumps), distinguishing ISO writes, verification, and cleanup stages, syncing the activity summary, and resetting task scroll (`PageStorageKey`) when a new task starts.
 - Added a dedicated `dataSync` foreground service (`BuildForegroundService`) for reliable long-running build notifications and completion handoff, disabled cleartext network traffic (`usesCleartextTraffic="false"`), and added TalkBack `liveRegion` announcements for terminal build details.
-- Hardened SAF relative-path validation, private-directory initialization, atomic task state synchronization, back navigation handling, and responsive page headers; enabled the FFmpeg 9.1 `fd` protocol on Android ARM64, switched SAF descriptor audio probing, cache fingerprinting, and cover decoding to `fcntl(F_DUPFD_CLOEXEC)` + `fstat` + `pread` (keeping `dvda-image` `#![forbid(unsafe_code)]`), bounded Android SAF descriptor worker concurrency, and fixed AArch64 `va_list` log callback ABI, narrow-screen Split FAB vertical stretching, and stale cancelled/resume state when switching source folders.
+- Hardened SAF relative-path validation, private-directory initialization, atomic task state synchronization, and back navigation handling; enabled the FFmpeg 9.1 `fd` protocol on Android ARM64, switched SAF descriptor audio probing, cache fingerprinting, and cover decoding to `fcntl(F_DUPFD_CLOEXEC)` + `fstat` + `pread` (keeping `dvda-image` `#![forbid(unsafe_code)]`), bounded Android SAF descriptor worker concurrency, and fixed AArch64 `va_list` log callback ABI and stale cancelled/resume state when switching source folders.
 - Upgraded to Flutter 3.50.3 and Dart SDK `^3.13.0` (`material_ui 1.13.0`, `shared_preferences ^2.5.6`), enabled `opt-level = 3` and Fat LTO for `dvda-android` release builds, optimized incremental log rendering, wavy progress indicator repaints, controller refresh overhead, and SAF document I/O, and aligned with shared JSON/noise log filtering while removing the 300-line in-memory log ring cap.
 
 **Performance, Core, Media, Compliance & CI**
 
 - End-to-end performance overhaul with zero persistent local caches: eliminated unbuffered I/O storms, redundant temporary-file `sync_all` calls, and duplicate hashing across ISO, MLP, verification, logging, and resume paths; optimized Rust MLP prediction/search/residual/entropy/encoding hot loops, PCM decoding, and FFmpeg buffer reuse; optimized raster compositing, fast PNG masks, in-memory text/glyph layout caching, streaming Y4M output, allocation-free AOB/SPU packet paths, table-driven CRCs, shared in-memory menu fonts across pages, and parallel cover preparation.
-- Hardened ISO directory traversal/cycle limits, cross-platform workspace leases (`flock` on Unix), `F_DUPFD_CLOEXEC` descriptor duplication on Android, source-folder-scoped unfinished progress with live SAF descriptor refresh on resume, pre-repair suppression of speculative decode stderr for repairable ALAC tracks, `st_dev` volume-root grouping, non-hardlink copy fallback, MLP output uniqueness checks, bounded verification backpressure, and FFmpeg/menu SPU & VM bounds checks.
+- Hardened ISO directory traversal/cycle limits, cross-platform workspace leases (`flock` on Unix), `F_DUPFD_CLOEXEC` descriptor duplication on Android, source-folder-scoped unfinished progress with live SAF descriptor refresh and preserved logical SAF source paths during ALAC repair and cache reuse, pre-repair suppression of speculative decode stderr for repairable ALAC tracks, `st_dev` volume-root grouping, non-hardlink copy fallback, MLP output uniqueness checks, bounded verification backpressure, and FFmpeg/menu SPU & VM bounds checks.
 - Upgraded bundled static FFmpeg to **9.1** across all three platforms (with architecture-specific assembly enabled on Windows x64, Windows ARM64, and Android ARM64), updated Rust dependencies (`rfd 0.18.0`, `unicode-segmentation 1.14`, transitive crates), and aligned `FFMPEG-LICENSE.txt` (GPL-3.0-or-later FFmpeg 9.1 + LGPL-2.1-or-later `libsoxr 0.1.3`), `NOTICE-Image.txt`, `NOTICE-Menu.txt` (including SIL OFL 1.1 and Apache-2.0 for `lzma-rust2`), and third-party attribution files across Windows and Android.
 - Scoped GitHub Actions workflow permissions, isolated APK signing artifacts, pinned updated workflow actions to immutable commit SHAs (`checkout v7.0.1`, `setup-python v7.1.0`, `setup-java v6.3.0`, `upload-artifact v7`, `download-artifact v8`), and fixed `publish-release` skipping when reusing a green CI Android APK.
 
@@ -63,22 +69,25 @@
 **Windows 版**
 
 - メインウィンドウの背景に Mica Alt を適用し、最大化時のキャプションボタン周辺の色滲みを解消しました。テーマ切り替え時に Slint の配色グローバルとバージョンバッジのコントラストが常に同期するよう改善しました。
-- デスクトップアプリアイコンの光ディスク中心をキャンバス中央に配置し直し、センターホールとオーディオ波形バッジの視認性を維持したまま SVG / PNG / 10 サイズ対応 ICO を再生成しました。
+- Windows システムアクセントカラーへのリアルタイム追従を実装しました。`Explorer\Accent\AccentPalette` の 7 段階パレット（フォールバックとして `DWM\AccentColor` と Windows 11 ブルー）を読み取り、`WM_DWMCOLORIZATIONCOLORCHANGED` の監視により再起動なしで即時反映します。Slint 標準の固定ブルーだった `Button` / `Switch` / `LineEdit` / `ComboBox` / `Spinner` をライブアクセント・WCAG 2.1 コントラスト対応の WinUI 3 Fluent 2 コンポーネントへ置き換え、ログ選択ハイライト・ナビゲーション指標・セグメント・スライダー・プログレスバーまで全面連動させました（ハイコントラストモード対応を維持）。
+- デスクトップアプリアイコンの光ディスク中心をキャンバス中央に配置し直し、継ぎ目のない滑らかな純白フェザー光学光沢へ刷新しました（SVG / PNG / 10 サイズ ICO を再生成）。さらに Rust 製の 2×2 スーパーサンプリング動的アイコンレンダラーを導入し、タイトルバー・タスクバー・「このアプリについて」ページ・ライセンスウィンドウのアイコンもシステムアクセント色・明暗・ハイコントラストに合わせてリアルタイムに変化します。
 - ダイアログの `RefCell` 再入クラッシュを解消し、確認ダイアログの順次キュー処理、`Escape` キーでの閉じる動作、ネイティブファイル選択の排他制御および親ウィンドウ紐付けを実装しました。あわせてマニフェストへの長パス（`longPathAware`）と Windows 10/11 互換性宣言の追加、ログ出力メッセージの多言語化、更新確認の EOF 判定順序およびビルドスクリプトの不具合を修正しました。
 - 起動とランタイムの応答性を高速化し、内蔵コンポーネントの検証・展開処理の最適化、OS 視覚設定ポーリングの間引き制御、およびデスクトップログの差分追記更新を実装しました。あわせて `NumberBox` の幅オーバーフロー修正、手動スクロール時の 10 秒間自動追従停止（最下部への復帰で即時再開）、詳細ログとアクティビティバーでの生 JSON 露出防止、および 2,500 行のメモリ内ログ上限撤廃によりタスク全体のログを欠損なく保持できるようにしました。
 - ネイティブ SIMD とアセンブリ最適化を有効化しました。Windows x64 の Rust ビルド基準に `SSE4.1 / SSE4.2 / POPCNT` を有効化し、内蔵 FFmpeg 9.1 静的ライブラリでは Windows x64 向け NASM アセンブリ（`--enable-small` を撤廃）および Windows ARM64 向け `clang-cl` AArch64 / NEON アセンブリを有効化しています。
 
 **Android 版**
 
-- 角丸スクエアアイコン全体の光学ディスク中心をキャンバス中央に揃えて再設計し、Windows 版と調和する 120° 立体ライティング、3 葉の光学反射、データトラック細環、半透明クランプハブを加えて、108dp アダプティブアイコン、`monochrome` シルエット、通知アイコン、`app_icon.png`、およびアプリ内 `ExpressiveAppLogo` を同期更新しました（Material You ダイナミックカラー完全対応）。
+- 角丸スクエアアイコン全体の光学ディスク中心をキャンバス中央に揃えて再設計し、120° 立体ライティング、明暗両モードで継ぎ目の出ない連続スイープ純白光学光沢、データトラック細環、半透明クランプハブを備え、108dp アダプティブアイコン、`monochrome` シルエット、通知アイコン、`app_icon.png`、およびアプリ内 `ExpressiveAppLogo` を同期更新しました（Material You ダイナミックカラー完全対応）。
+- Material 3 Expressive のモーション・応答性・レイアウトを全面的に磨き上げました。ボタンに `SpringCurve.fastEffects` と標準 M3 `InkRipple` を採用してタップ時のもたつきを解消し、画面遷移・タスクヒーロー状態変化・Split FAB／メニュー・音声モード切替・ダイアログ・折りたたみナビゲーションの遷移をスプリング速度を保持したまま滑らかに統合しました。カスタム容量入力欄のタイトル位置ずれ、狭幅画面での Split FAB 縦伸び、ヘッダー／セーフエリア／入力検証／アクセシビリティ監査項目を修正し、WSA 環境では Skia を使用してコールドスタート時の黒画面領域を回避しています。
+- ビルド進捗の精度を改善し、ステージ重みの再調整、`run_build` 内への `ensure_ready` スコープ統合（76%/82% への急な進捗ジャンプを解消）、ISO 書き込み／検証／クリーンアップ段階の明確化、アクティビティ要約の同期、および新規開始時のタスク画面スクロール位置リセットを実装しました。
 - 長時間ビルドを安定動作させる `dataSync` フォアグラウンドサービス（`BuildForegroundService`）を導入して高速完了時の通知競合を解消し、平文 HTTP 通信（`usesCleartextTraffic="false"`）を無効化するとともに、終了状態詳細の TalkBack `liveRegion` 読み上げを追加しました。
-- SAF パス検証、プライベートディレクトリの初期化保護、スレッド間状態同期、戻るナビゲーションおよび画面ヘッダーのレイアウト適応を強化しました。あわせて Android ARM64 内蔵 FFmpeg 9.1 で `fd` プロトコルを有効化し、SAF 記述子の音声解析・キャッシュ指紋・カバー画像デコードを `fcntl(F_DUPFD_CLOEXEC)` + `fstat` + `pread` ベースへ統一（`dvda-image` の `unsafe` 禁止を維持）、SAF 記述子並列数の上限制御、AArch64 ログコールバックの `va_list` ABI 修正、狭幅画面での Split FAB 縦伸び不具合、および音源フォルダ切替時に以前の未完了・キャンセル状態が残留する問題を修正しました。
+- SAF パス検証、プライベートディレクトリの初期化保護、スレッド間状態同期および戻るナビゲーションを強化しました。あわせて Android ARM64 内蔵 FFmpeg 9.1 で `fd` プロトコルを有効化し、SAF 記述子の音声解析・キャッシュ指紋・カバー画像デコードを `fcntl(F_DUPFD_CLOEXEC)` + `fstat` + `pread` ベースへ統一（`dvda-image` の `unsafe` 禁止を維持）、SAF 記述子並列数の上限制御、AArch64 ログコールバックの `va_list` ABI 修正、および音源フォルダ切替時に以前の未完了・キャンセル状態が残留する問題を修正しました。
 - Flutter 3.50.3 および Dart SDK `^3.13.0`（`material_ui 1.13.0`・`shared_preferences ^2.5.6`）へ更新し、`dvda-android` リリースビルドで `opt-level = 3` と Fat LTO を有効化するとともに、ログパネルの増分描画、波形プログレスバーの再描画、コントローラー更新処理、および SAF ドキュメント I/O を最適化しました。さらに共通の JSON／ノイズフィルタリングへ統一し、300 行のメモリ内ログ上限を撤廃しています。
 
 **パフォーマンス・コア基盤・ライセンス・CI**
 
 - ローカル永続キャッシュを一切残さずに処理全体を高速化しました。ISO / MLP / 検証 / ログ / レジューム処理における無緩衝 I/O・過剰な `sync_all` 呼び出し・重複ハッシュ計算を削減し、Rust MLP の予測・探索・残差・エントロピー・エンコード処理、PCM デコードおよび FFmpeg バッファ再利用を最適化しました。さらにラスター合成、高速 PNG マスク生成、メモリ内テキスト/グリフレイアウトキャッシュ、Y4M ストリーミング出力、低アロケーションの AOB/SPU パケット処理、テーブル駆動 CRC、複数メニューページ間でのフォントメモリ共有、およびカバー画像の並列前処理を実装しています。
-- ISO 構造検証、クロスプラットフォームのワークスペース排他ロック（Unix `flock` 対応）、Android での `F_DUPFD_CLOEXEC` 複製、音源フォルダ単位の未完了進捗分離と再開時の最新 SAF 記述子引き継ぎ、自動修復可能な ALAC 曲の事前検査エラー出力抑制、ボリューム単位の空き容量集約、MLP 出力重複検証、検証バックプレッシャー制御、および FFmpeg / メニュー SPU・VM の境界チェックを強化しました。
+- ISO 構造検証、クロスプラットフォームのワークスペース排他ロック（Unix `flock` 対応）、Android での `F_DUPFD_CLOEXEC` 複製、音源フォルダ単位の未完了進捗分離と再開・ALAC 修復・キャッシュ再利用時の論理 SAF ソースパスおよび最新記述子引き継ぎ、自動修復可能な ALAC 曲の事前検査エラー出力抑制、ボリューム単位の空き容量集約、MLP 出力重複検証、検証バックプレッシャー制御、および FFmpeg / メニュー SPU・VM の境界チェックを強化しました。
 - 3 プラットフォームの内蔵静的 FFmpeg を **9.1** へ刷新して各アーキテクチャ向けアセンブリ最適化を有効化し、Rust 依存クレート（`rfd 0.18.0`、`unicode-segmentation 1.14` ほか）を更新するとともに、`FFMPEG-LICENSE.txt`（FFmpeg 9.1 GPL-3.0-or-later と `libsoxr 0.1.3` LGPL-2.1-or-later）、`NOTICE-Image.txt`、`NOTICE-Menu.txt`（Noto CJK SIL OFL 1.1 および `lzma-rust2` Apache-2.0 全文を含む）と各種サードパーティ表記を現行構成に一致させました。
 - GitHub Actions の最小権限設定と署名分離を徹底して利用 Action（`checkout v7.0.1`、`setup-python v7.1.0`、`setup-java v6.3.0`、`upload-artifact v7`、`download-artifact v8`）を新しいコミット SHA で固定し、合格済み CI の Android APK 再利用時に `publish-release` がスキップされる不具合を修正しました。
 
