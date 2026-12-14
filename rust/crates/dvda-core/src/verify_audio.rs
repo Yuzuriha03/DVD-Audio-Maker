@@ -128,7 +128,12 @@ mod tests {
     };
 
     struct SilentCallbacks;
-    impl Callbacks for SilentCallbacks {}
+    impl Callbacks for SilentCallbacks {
+        fn emit(&mut self, _: i32, _: &str) {}
+        fn cancelled(&mut self) -> bool {
+            false
+        }
+    }
 
     fn write_test_24bit_wav(path: &Path, rate: u32, channels: u16, frames: usize) {
         let block_align = channels * 3;

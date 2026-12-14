@@ -42,6 +42,43 @@ fn title_ends(disc: &Value, mode: &str) -> Result<Map<String, Value>, String> {
         .cloned()
         .ok_or("Invalid title boundary result".into())
 }
+fn track_index_entry(
+    track: &Value,
+    default_dither: bool,
+    ends: &Map<String, Value>,
+) -> (String, Value) {
+    let path = text(track, "MlpPath");
+    let track_source = text(track, "MlpSource");
+    let track_dither = if track_source == "external" {
+        false
+    } else {
+        field(track, "Dither").as_bool().unwrap_or(default_dither)
+    };
+    let lpcm_title_end = if track_source == "lpcm" {
+        ends.get(&path).cloned().unwrap_or(Value::Null)
+    } else {
+        Value::Null
+    };
+    let entry = json!({
+        "src": node(track, "SourcePath"),
+        "dur": node(track, "Duration"),
+        "sr": node(track, "SampleRate"),
+        "bits": node(track, "Bits"),
+        "ch": node(track, "Channels"),
+        "channel_mask": node(track, "ChannelMask"),
+        "src_rate": node(track, "SourceSampleRate"),
+        "src_bits": node(track, "SourceBits"),
+        "resample_to": node(track, "ResampleTo"),
+        "mlp_source": node(track, "MlpSource"),
+        "dither": track_dither,
+        "ext_resampled": node(track, "ExternalResampled"),
+        "ext_rebitded": node(track, "ExternalRebitded"),
+        "param_changed": node(track, "ParametersChanged"),
+        "title": node(track, "Title"),
+        "lpcm_title_end": lpcm_title_end,
+    });
+    (path, entry)
+}
 fn write_index(request: &Value) -> Result<Value, String> {
     let path = text(request, "Path");
     let plan = field(request, "Plan");
@@ -123,22 +160,8 @@ fn write_index(request: &Value) -> Result<Value, String> {
     }
     root.insert("__discs__".into(), Value::Array(disc_nodes));
     for track in all_tracks {
-        let path = text(&track, "MlpPath");
-        let track_source = text(&track, "MlpSource");
-        let track_dither = if track_source == "external" {
-            false
-        } else {
-            field(&track, "Dither").as_bool().unwrap_or(dither)
-        };
-        root.insert(path.clone(),json!({"src":node(&track,"SourcePath"),"dur":node(&track,"Duration"),
-            "sr":node(&track,"SampleRate"),"bits":node(&track,"Bits"),"ch":node(&track,"Channels"),
-            "channel_mask":node(&track,"ChannelMask"),"src_rate":node(&track,"SourceSampleRate"),
-            "src_bits":node(&track,"SourceBits"),"resample_to":node(&track,"ResampleTo"),
-            "mlp_source":node(&track,"MlpSource"),"dither":track_dither,
-            "ext_resampled":node(&track,"ExternalResampled"),
-            "ext_rebitded":node(&track,"ExternalRebitded"),"param_changed":node(&track,"ParametersChanged"),
-            "title":node(&track,"Title"),"lpcm_title_end":if track_source=="lpcm" {
-                ends.get(&path).cloned().unwrap_or(Value::Null)} else {Value::Null}}));
+        let (path, entry) = track_index_entry(&track, dither, &ends);
+        root.insert(path, entry);
     }
     let parent = Path::new(&path)
         .parent()
