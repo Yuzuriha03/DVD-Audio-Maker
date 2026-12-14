@@ -10,6 +10,7 @@ for:
 """
 
 from pathlib import Path
+import math
 
 from PIL import Image, ImageChops, ImageDraw
 
@@ -46,52 +47,28 @@ LIGHT_DISC = (0x00, 0x66, 0x85, 255)
 LIGHT_BADGE = (0x47, 0x5E, 0x8A, 255)
 LIGHT_BARS = (0xFF, 0xFF, 0xFF, 255)
 
-# Windows-matched optical reflections, ambient lighting, track ring, and hub ring.
+# Neutral pure-white continuous anisotropic optical disc reflection, track ring, and hub.
 # Mirrors res/drawable/ic_launcher_foreground.xml & res/values/colors.xml.
 AMBIENT_STOPS = (
-    (0.0, (0xFF, 0xFF, 0xFF, 0x2E)),
-    (0.42, (0xFF, 0xFF, 0xFF, 0x00)),
-    (1.0, (0x00, 0x1E, 0x38, 0x26)),
+    (0.0, (0xFF, 0xFF, 0xFF, 0x22)),
+    (0.5, (0xFF, 0xFF, 0xFF, 0x00)),
+    (1.0, (0x00, 0x00, 0x00, 0x1A)),
 )
-DISC_SHEENS = (
-    (
-        195.01,
-        257.99,
-        (34.26, 36.53),
-        (55.59, 55.59),
-        (
-            (0.0, (0xFF, 0xFF, 0xFF, 0x8A)),
-            (0.55, (0xC9, 0xEC, 0xFF, 0x2E)),
-            (1.0, (0x88, 0xCE, 0xFF, 0x00)),
-        ),
-    ),
-    (
-        289.99,
-        344.99,
-        (72.83, 38.35),
-        (54.00, 54.00),
-        (
-            (0.0, (0x60, 0xE8, 0xD8, 0x57)),
-            (0.55, (0x5C, 0xC8, 0xFF, 0x24)),
-            (1.0, (0xFF, 0xFF, 0xFF, 0x00)),
-        ),
-    ),
-    (
-        105.01,
-        162.00,
-        (37.21, 71.69),
-        (54.00, 54.00),
-        (
-            (0.0, (0x7F, 0xD8, 0xFF, 0x4D)),
-            (0.55, (0x4F, 0xA7, 0xEE, 0x1A)),
-            (1.0, (0xFF, 0xFF, 0xFF, 0x00)),
-        ),
-    ),
+SWEEP_STOPS = (
+    (0.000, (0xFF, 0xFF, 0xFF, 0x10)),
+    (0.125, (0xFF, 0xFF, 0xFF, 0x2E)),
+    (0.250, (0xFF, 0xFF, 0xFF, 0x08)),
+    (0.375, (0xFF, 0xFF, 0xFF, 0x2E)),
+    (0.500, (0xFF, 0xFF, 0xFF, 0x08)),
+    (0.625, (0xFF, 0xFF, 0xFF, 0x5C)),
+    (0.750, (0xFF, 0xFF, 0xFF, 0x08)),
+    (0.875, (0xFF, 0xFF, 0xFF, 0x2E)),
+    (1.000, (0xFF, 0xFF, 0xFF, 0x10)),
 )
-TRACK_RING_COLOR = (0xFF, 0xFF, 0xFF, 0x38)
+TRACK_RING_COLOR = (0xFF, 0xFF, 0xFF, 0x2C)
 HUB_STOPS = (
-    (0.0, (0xE4, 0xF4, 0xFF, 0x85)),
-    (1.0, (0x8F, 0xC9, 0xF8, 0x38)),
+    (0.0, (0xFF, 0xFF, 0xFF, 0x5C)),
+    (1.0, (0xFF, 0xFF, 0xFF, 0x24)),
 )
 
 
@@ -135,6 +112,56 @@ def _linear_gradient_rgba(
         for x in range(grid_size):
             t = ((x + 0.5 - sx) * dx + base_dot) * inv_len2
             idx = 0 if t <= 0.0 else (255 if t >= 1.0 else int(t * 255.0 + 0.5))
+            r, g, b, a = lut[idx]
+            buf[offset] = r
+            buf[offset + 1] = g
+            buf[offset + 2] = b
+            buf[offset + 3] = a
+            offset += 4
+    small = Image.frombytes("RGBA", (grid_size, grid_size), bytes(buf))
+    return small.resize((canvas_size, canvas_size), Image.Resampling.BILINEAR)
+
+
+def _sweep_gradient_rgba(
+    canvas_size: int,
+    center_xy: tuple[float, float],
+    stops: tuple[tuple[float, tuple[int, int, int, int]], ...],
+    grid_size: int = 256,
+) -> Image.Image:
+    """Render a continuous clockwise sweep gradient matching Android/Flutter SweepGradient."""
+    ratio = grid_size / canvas_size
+    cx, cy = center_xy[0] * ratio, center_xy[1] * ratio
+
+    lut: list[tuple[int, int, int, int]] = []
+    for i in range(360):
+        t = i / 360.0
+        for s_idx in range(len(stops) - 1):
+            t0, c0 = stops[s_idx]
+            t1, c1 = stops[s_idx + 1]
+            if t <= t1 or s_idx == len(stops) - 2:
+                f = 0.0 if t1 <= t0 else max(0.0, min(1.0, (t - t0) / (t1 - t0)))
+                f = f * f * (3.0 - 2.0 * f)
+                lut.append(
+                    (
+                        int(round(c0[0] + (c1[0] - c0[0]) * f)),
+                        int(round(c0[1] + (c1[1] - c0[1]) * f)),
+                        int(round(c0[2] + (c1[2] - c0[2]) * f)),
+                        int(round(c0[3] + (c1[3] - c0[3]) * f)),
+                    )
+                )
+                break
+
+    buf = bytearray(grid_size * grid_size * 4)
+    offset = 0
+    two_pi = 2.0 * math.pi
+    for y in range(grid_size):
+        dy = y + 0.5 - cy
+        for x in range(grid_size):
+            dx = x + 0.5 - cx
+            angle = math.atan2(dy, dx)
+            if angle < 0.0:
+                angle += two_pi
+            idx = int(angle / two_pi * 360.0) % 360
             r, g, b, a = lut[idx]
             buf[offset] = r
             buf[offset + 1] = g
@@ -198,14 +225,9 @@ def render_master_launcher(canvas_size: int = SUPERSAMPLE) -> Image.Image:
     )
     comp = _composite_masked_gradient(comp, disc_alpha, ambient_grad)
 
-    # Windows-matched 3-lobe optical disc reflections clipped to the disc
-    disc_box = box(DISC_CX - DISC_R, DISC_CY - DISC_R, DISC_CX + DISC_R, DISC_CY + DISC_R)
-    for start_deg, end_deg, g_start, g_end, stops in DISC_SHEENS:
-        wedge_mask = Image.new("L", (canvas_size, canvas_size), 0)
-        ImageDraw.Draw(wedge_mask).pieslice(disc_box, start=start_deg, end=end_deg, fill=255)
-        clipped_mask = ImageChops.multiply(wedge_mask, disc_alpha)
-        grad = _linear_gradient_rgba(canvas_size, px(*g_start), px(*g_end), stops)
-        comp = _composite_masked_gradient(comp, clipped_mask, grad)
+    # Continuous anisotropic optical disc sweep reflection clipped to the disc
+    sweep_grad = _sweep_gradient_rgba(canvas_size, px(DISC_CX, DISC_CY), SWEEP_STOPS)
+    comp = _composite_masked_gradient(comp, disc_alpha, sweep_grad)
 
     # Subtle data track ring clipped to the disc
     track_mask = Image.new("L", (canvas_size, canvas_size), 0)

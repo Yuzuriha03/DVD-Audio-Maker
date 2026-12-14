@@ -1,4 +1,3 @@
-import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/services.dart';
@@ -58,17 +57,15 @@ class _ExpressiveAppLogoState extends State<ExpressiveAppLogo> {
     final palette = ExpressiveLogoPalette(
       background: dark ? scheme.onPrimary : scheme.surfaceContainerLow,
       disc: scheme.primary,
-      ambientLight: dark ? const Color(0x33FFFFFF) : const Color(0x2EFFFFFF),
-      ambientShadow: dark ? const Color(0x33001E38) : const Color(0x26001E38),
-      sheenTlStart: dark ? const Color(0x99FFFFFF) : const Color(0x8AFFFFFF),
-      sheenTlMid: dark ? const Color(0x38C9ECFF) : const Color(0x2EC9ECFF),
-      sheenTrStart: dark ? const Color(0x6660E8D8) : const Color(0x5760E8D8),
-      sheenTrMid: dark ? const Color(0x2E5CC8FF) : const Color(0x245CC8FF),
-      sheenBlStart: dark ? const Color(0x5C7FD8FF) : const Color(0x4D7FD8FF),
-      sheenBlMid: dark ? const Color(0x244FA7EE) : const Color(0x1A4FA7EE),
-      trackRing: dark ? const Color(0x42FFFFFF) : const Color(0x38FFFFFF),
-      hubStart: dark ? const Color(0x7AE4F4FF) : const Color(0x85E4F4FF),
-      hubEnd: dark ? const Color(0x338FC9F8) : const Color(0x388FC9F8),
+      ambientLight: dark ? const Color(0x28FFFFFF) : const Color(0x22FFFFFF),
+      ambientShadow: dark ? const Color(0x24000000) : const Color(0x1A000000),
+      sheenPeak: dark ? const Color(0x6BFFFFFF) : const Color(0x5CFFFFFF),
+      sheenMid: dark ? const Color(0x36FFFFFF) : const Color(0x2EFFFFFF),
+      sheenBase: dark ? const Color(0x14FFFFFF) : const Color(0x10FFFFFF),
+      sheenLow: dark ? const Color(0x0AFFFFFF) : const Color(0x08FFFFFF),
+      trackRing: dark ? const Color(0x38FFFFFF) : const Color(0x2CFFFFFF),
+      hubStart: dark ? const Color(0x54FFFFFF) : const Color(0x5CFFFFFF),
+      hubEnd: dark ? const Color(0x20FFFFFF) : const Color(0x24FFFFFF),
       badge: scheme.tertiary,
       bars: scheme.onTertiary,
       border: scheme.outlineVariant.withAlpha(dark ? 110 : 80),
@@ -117,12 +114,10 @@ class ExpressiveLogoPalette {
     required this.disc,
     required this.ambientLight,
     required this.ambientShadow,
-    required this.sheenTlStart,
-    required this.sheenTlMid,
-    required this.sheenTrStart,
-    required this.sheenTrMid,
-    required this.sheenBlStart,
-    required this.sheenBlMid,
+    required this.sheenPeak,
+    required this.sheenMid,
+    required this.sheenBase,
+    required this.sheenLow,
     required this.trackRing,
     required this.hubStart,
     required this.hubEnd,
@@ -135,12 +130,10 @@ class ExpressiveLogoPalette {
   final Color disc;
   final Color ambientLight;
   final Color ambientShadow;
-  final Color sheenTlStart;
-  final Color sheenTlMid;
-  final Color sheenTrStart;
-  final Color sheenTrMid;
-  final Color sheenBlStart;
-  final Color sheenBlMid;
+  final Color sheenPeak;
+  final Color sheenMid;
+  final Color sheenBase;
+  final Color sheenLow;
   final Color trackRing;
   final Color hubStart;
   final Color hubEnd;
@@ -156,12 +149,10 @@ class ExpressiveLogoPalette {
           other.disc == disc &&
           other.ambientLight == ambientLight &&
           other.ambientShadow == ambientShadow &&
-          other.sheenTlStart == sheenTlStart &&
-          other.sheenTlMid == sheenTlMid &&
-          other.sheenTrStart == sheenTrStart &&
-          other.sheenTrMid == sheenTrMid &&
-          other.sheenBlStart == sheenBlStart &&
-          other.sheenBlMid == sheenBlMid &&
+          other.sheenPeak == sheenPeak &&
+          other.sheenMid == sheenMid &&
+          other.sheenBase == sheenBase &&
+          other.sheenLow == sheenLow &&
           other.trackRing == trackRing &&
           other.hubStart == hubStart &&
           other.hubEnd == hubEnd &&
@@ -175,12 +166,10 @@ class ExpressiveLogoPalette {
     disc,
     ambientLight,
     ambientShadow,
-    sheenTlStart,
-    sheenTlMid,
-    sheenTrStart,
-    sheenTrMid,
-    sheenBlStart,
-    sheenBlMid,
+    sheenPeak,
+    sheenMid,
+    sheenBase,
+    sheenLow,
     trackRing,
     hubStart,
     hubEnd,
@@ -273,66 +262,27 @@ class ExpressiveAppLogoPainter extends CustomPainter {
             const Color(0x00FFFFFF),
             palette.ambientShadow,
           ],
-          const <double>[0.0, 0.42, 1.0],
+          const <double>[0.0, 0.5, 1.0],
         ),
     );
-    final outerRect = Rect.fromCircle(
-      center: discCenter,
-      radius: _discR * scale,
-    );
-    void paintWedge(
-      double startDeg,
-      double endDeg,
-      Offset gradStart,
-      Offset gradEnd,
-      Color c0,
-      Color cMid,
-      Color cEnd,
-    ) {
-      final startRad = startDeg * math.pi / 180.0;
-      final sweepRad = (endDeg - startDeg) * math.pi / 180.0;
-      final wedge = Path()
-        ..moveTo(discCenter.dx, discCenter.dy)
-        ..arcTo(outerRect, startRad, sweepRad, false)
-        ..close();
-      canvas.drawPath(
-        wedge,
-        Paint()
-          ..shader = ui.Gradient.linear(
-            gradStart,
-            gradEnd,
-            <Color>[c0, cMid, cEnd],
-            const <double>[0.0, 0.55, 1.0],
-          ),
-      );
-    }
-
-    paintWedge(
-      195.01,
-      257.99,
-      map(34.26, 36.53),
-      map(55.59, 55.59),
-      palette.sheenTlStart,
-      palette.sheenTlMid,
-      const Color(0x0088CEFF),
-    );
-    paintWedge(
-      289.99,
-      344.99,
-      map(72.83, 38.35),
-      map(54.00, 54.00),
-      palette.sheenTrStart,
-      palette.sheenTrMid,
-      const Color(0x00FFFFFF),
-    );
-    paintWedge(
-      105.01,
-      162.00,
-      map(37.21, 71.69),
-      map(54.00, 54.00),
-      palette.sheenBlStart,
-      palette.sheenBlMid,
-      const Color(0x00FFFFFF),
+    canvas.drawPath(
+      discPath,
+      Paint()
+        ..shader = ui.Gradient.sweep(
+          discCenter,
+          <Color>[
+            palette.sheenBase,
+            palette.sheenMid,
+            palette.sheenLow,
+            palette.sheenMid,
+            palette.sheenLow,
+            palette.sheenPeak,
+            palette.sheenLow,
+            palette.sheenMid,
+            palette.sheenBase,
+          ],
+          const <double>[0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.0],
+        ),
     );
 
     final trackPath = Path()

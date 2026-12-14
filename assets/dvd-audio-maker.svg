@@ -9,29 +9,40 @@
       <stop offset="100%" stop-color="#174D94"/>
     </linearGradient>
 
-    <!-- Soft Fluent optical reflections across the disc surface -->
+    <!-- Continuous smooth pure-white optical reflections (feathered to eliminate pie-slice hard edges) -->
     <linearGradient id="disc-sheen-tl" x1="82" y1="102" x2="270" y2="270" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.54"/>
-      <stop offset="55%" stop-color="#C9ECFF" stop-opacity="0.18"/>
-      <stop offset="100%" stop-color="#88CEFF" stop-opacity="0"/>
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.44"/>
+      <stop offset="60%" stop-color="#FFFFFF" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
     </linearGradient>
 
     <linearGradient id="disc-sheen-tr" x1="422" y1="118" x2="256" y2="256" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#60E8D8" stop-opacity="0.34"/>
-      <stop offset="55%" stop-color="#5CC8FF" stop-opacity="0.14"/>
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.24"/>
+      <stop offset="60%" stop-color="#FFFFFF" stop-opacity="0.08"/>
       <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
     </linearGradient>
 
     <linearGradient id="disc-sheen-bl" x1="108" y1="412" x2="256" y2="256" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#7FD8FF" stop-opacity="0.30"/>
-      <stop offset="55%" stop-color="#4FA7EE" stop-opacity="0.10"/>
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.22"/>
+      <stop offset="60%" stop-color="#FFFFFF" stop-opacity="0.08"/>
       <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
     </linearGradient>
 
+    <linearGradient id="disc-sheen-br" x1="410" y1="410" x2="256" y2="256" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.24"/>
+      <stop offset="60%" stop-color="#FFFFFF" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Feathers angular lobe boundaries into continuous anisotropic optical sheen inside disc-clip -->
+    <filter id="disc-sheen-blur" x="-15%" y="-15%" width="130%" height="130%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="26"/>
+    </filter>
+
     <!-- Translucent acrylic clamping hub ring -->
     <linearGradient id="hub-ring" x1="196" y1="182" x2="316" y2="330" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#E4F4FF" stop-opacity="0.52"/>
-      <stop offset="100%" stop-color="#8FC9F8" stop-opacity="0.22"/>
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.40"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.16"/>
     </linearGradient>
 
     <!-- Outer disc rim specular highlight -->
@@ -81,12 +92,15 @@
   <g>
     <path d="M256 40 A216 216 0 1 0 256 472 A216 216 0 1 0 256 40 Z M256 208 A48 48 0 1 1 256 304 A48 48 0 1 1 256 208 Z" fill="url(#disc-base)" fill-rule="evenodd"/>
 
-    <!-- Soft Fluent optical reflections and data track ring clipped to disc -->
+    <!-- Smooth feathered optical reflections and data track ring clipped to disc -->
     <g clip-path="url(#disc-clip)">
-      <path d="M256 256 L41.6 198.5 A222 222 0 0 1 209.8 38.9 Z" fill="url(#disc-sheen-tl)"/>
-      <path d="M256 256 L331.9 47.4 A222 222 0 0 1 470.4 198.5 Z" fill="url(#disc-sheen-tr)"/>
-      <path d="M256 256 L198.5 470.4 A222 222 0 0 1 44.9 324.6 Z" fill="url(#disc-sheen-bl)"/>
-      <circle cx="256" cy="256" r="152" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="2.5"/>
+      <g filter="url(#disc-sheen-blur)">
+        <path d="M256 256 L18 192 A246 246 0 0 1 192 18 Z" fill="url(#disc-sheen-tl)"/>
+        <path d="M256 256 L320 18 A246 246 0 0 1 494 192 Z" fill="url(#disc-sheen-tr)"/>
+        <path d="M256 256 L192 494 A246 246 0 0 1 18 320 Z" fill="url(#disc-sheen-bl)"/>
+        <path d="M256 256 L494 320 A246 246 0 0 1 320 494 Z" fill="url(#disc-sheen-br)"/>
+      </g>
+      <circle cx="256" cy="256" r="152" stroke="#FFFFFF" stroke-opacity="0.20" stroke-width="2.5"/>
     </g>
 
     <!-- Translucent clamping hub around spindle hole -->

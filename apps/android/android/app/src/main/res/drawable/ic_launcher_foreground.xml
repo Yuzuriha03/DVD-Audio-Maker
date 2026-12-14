@@ -25,73 +25,48 @@
                     android:offset="0.0" />
                 <item
                     android:color="#00FFFFFF"
-                    android:offset="0.42" />
+                    android:offset="0.5" />
                 <item
                     android:color="@color/ic_logo_ambient_shadow"
                     android:offset="1.0" />
             </gradient>
         </aapt:attr>
     </path>
-    <!-- Soft 3-lobe optical reflections matching assets/dvd-audio-maker.svg -->
+    <!-- Continuous anisotropic optical disc sweep reflection (zero hard edges) -->
     <path
-        android:pathData="M 48.20,52.45 L 30.34,47.65 A 24.50,24.50 0 0,1 48.90,30.04 L 52.75,48.13 A 6.00,6.00 0 0,0 48.20,52.45 Z">
+        android:fillType="evenOdd"
+        android:pathData="M 58.87,78.01 A 24.50,24.50 0 1,1 78.01,58.87 A 8.20,8.20 0 0,0 72.80,57.00 L 65.20,57.00 A 8.20,8.20 0 0,0 57.00,65.20 L 57.00,72.80 A 8.20,8.20 0 0,0 58.87,78.01 Z M 60.00,54.00 A 6.00,6.00 0 1,0 48.00,54.00 A 6.00,6.00 0 1,0 60.00,54.00 Z">
         <aapt:attr name="android:fillColor">
             <gradient
-                android:endX="55.59"
-                android:endY="55.59"
-                android:startX="34.26"
-                android:startY="36.53"
-                android:type="linear">
+                android:centerX="54"
+                android:centerY="54"
+                android:type="sweep">
                 <item
-                    android:color="@color/ic_logo_sheen_tl_start"
+                    android:color="@color/ic_logo_sheen_base"
                     android:offset="0.0" />
                 <item
-                    android:color="@color/ic_logo_sheen_tl_mid"
-                    android:offset="0.55" />
+                    android:color="@color/ic_logo_sheen_mid"
+                    android:offset="0.125" />
                 <item
-                    android:color="#0088CEFF"
-                    android:offset="1.0" />
-            </gradient>
-        </aapt:attr>
-    </path>
-    <path
-        android:pathData="M 56.05,48.36 L 62.38,30.98 A 24.50,24.50 0 0,1 77.66,47.65 L 59.80,52.45 A 6.00,6.00 0 0,0 56.05,48.36 Z">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:endX="54.00"
-                android:endY="54.00"
-                android:startX="72.83"
-                android:startY="38.35"
-                android:type="linear">
+                    android:color="@color/ic_logo_sheen_low"
+                    android:offset="0.25" />
                 <item
-                    android:color="@color/ic_logo_sheen_tr_start"
-                    android:offset="0.0" />
+                    android:color="@color/ic_logo_sheen_mid"
+                    android:offset="0.375" />
                 <item
-                    android:color="@color/ic_logo_sheen_tr_mid"
-                    android:offset="0.55" />
+                    android:color="@color/ic_logo_sheen_low"
+                    android:offset="0.5" />
                 <item
-                    android:color="#00FFFFFF"
-                    android:offset="1.0" />
-            </gradient>
-        </aapt:attr>
-    </path>
-    <path
-        android:pathData="M 52.45,59.80 L 47.65,77.66 A 24.50,24.50 0 0,1 30.70,61.57 L 48.29,55.85 A 6.00,6.00 0 0,0 52.45,59.80 Z">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:endX="54.00"
-                android:endY="54.00"
-                android:startX="37.21"
-                android:startY="71.69"
-                android:type="linear">
+                    android:color="@color/ic_logo_sheen_peak"
+                    android:offset="0.625" />
                 <item
-                    android:color="@color/ic_logo_sheen_bl_start"
-                    android:offset="0.0" />
+                    android:color="@color/ic_logo_sheen_low"
+                    android:offset="0.75" />
                 <item
-                    android:color="@color/ic_logo_sheen_bl_mid"
-                    android:offset="0.55" />
+                    android:color="@color/ic_logo_sheen_mid"
+                    android:offset="0.875" />
                 <item
-                    android:color="#00FFFFFF"
+                    android:color="@color/ic_logo_sheen_base"
                     android:offset="1.0" />
             </gradient>
         </aapt:attr>

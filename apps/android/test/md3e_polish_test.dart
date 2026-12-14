@@ -202,39 +202,36 @@ void main() {
   setUp(AppBridge.resetInitializationForTests);
 
   group('Vibrant theme & 5-seed Material You palette', () {
-    test(
-      'AppTheme uses DynamicSchemeVariant.vibrant, w800 editorial headlines, and 20dp rounded menuTheme',
-      () {
-        final lightTheme = AppTheme.light();
-        final tonalSpot = ColorScheme.fromSeed(
-          seedColor: AppTheme.brandSeed,
-          brightness: Brightness.light,
-        );
-        final explicitVibrant = ColorScheme.fromSeed(
-          seedColor: AppTheme.brandSeed,
-          brightness: Brightness.light,
-          dynamicSchemeVariant: DynamicSchemeVariant.vibrant,
-        );
+    test('AppTheme uses DynamicSchemeVariant.vibrant, w800 editorial headlines, and 20dp rounded menuTheme', () {
+      final lightTheme = AppTheme.light();
+      final tonalSpot = ColorScheme.fromSeed(
+        seedColor: AppTheme.brandSeed,
+        brightness: Brightness.light,
+      );
+      final explicitVibrant = ColorScheme.fromSeed(
+        seedColor: AppTheme.brandSeed,
+        brightness: Brightness.light,
+        dynamicSchemeVariant: DynamicSchemeVariant.vibrant,
+      );
 
-        expect(lightTheme.colorScheme.primary, explicitVibrant.primary);
-        expect(lightTheme.colorScheme.secondary, isNot(tonalSpot.secondary));
+      expect(lightTheme.colorScheme.primary, explicitVibrant.primary);
+      expect(lightTheme.colorScheme.secondary, isNot(tonalSpot.secondary));
 
-        final headlineLarge = lightTheme.textTheme.headlineLarge!;
-        expect(headlineLarge.fontWeight, FontWeight.w800);
-        expect(headlineLarge.letterSpacing, closeTo(-0.5, 0.001));
+      final headlineLarge = lightTheme.textTheme.headlineLarge!;
+      expect(headlineLarge.fontWeight, FontWeight.w800);
+      expect(headlineLarge.letterSpacing, closeTo(-0.5, 0.001));
 
-        final displayLarge = lightTheme.textTheme.displayLarge!;
-        expect(displayLarge.fontWeight, FontWeight.w800);
-        expect(displayLarge.letterSpacing, closeTo(-0.8, 0.001));
+      final displayLarge = lightTheme.textTheme.displayLarge!;
+      expect(displayLarge.fontWeight, FontWeight.w800);
+      expect(displayLarge.letterSpacing, closeTo(-0.8, 0.001));
 
-        final menuShape = lightTheme.menuTheme.style?.shape?.resolve(
-          <WidgetState>{},
-        );
-        expect(menuShape, isA<RoundedRectangleBorder>());
-        final rounded = menuShape! as RoundedRectangleBorder;
-        expect(rounded.borderRadius, BorderRadius.circular(20));
-      },
-    );
+      final menuShape = lightTheme.menuTheme.style?.shape?.resolve(
+        <WidgetState>{},
+      );
+      expect(menuShape, isA<RoundedRectangleBorder>());
+      final rounded = menuShape! as RoundedRectangleBorder;
+      expect(rounded.borderRadius, BorderRadius.circular(20));
+    });
 
     test(
       'AppTheme.light preserves distinct 5-seed secondary and tertiary hues',
@@ -310,7 +307,9 @@ void main() {
           }
           return null;
         });
-        addTearDown(() => messenger.setMockMethodCallHandler(testChannel, null));
+        addTearDown(
+          () => messenger.setMockMethodCallHandler(testChannel, null),
+        );
 
         final platform = PlatformService(channel: testChannel);
         final controller = await _createController(
@@ -343,7 +342,11 @@ void main() {
         final encoded = const StandardMethodCodec().encodeMethodCall(
           MethodCall('systemPaletteChanged', pushedPaletteMap),
         );
-        await messenger.handlePlatformMessage(testChannel.name, encoded, (_) {});
+        await messenger.handlePlatformMessage(
+          testChannel.name,
+          encoded,
+          (_) {},
+        );
         await tester.pumpAndSettle();
 
         final pushedPrimary = tester
@@ -365,7 +368,9 @@ void main() {
           'neutral': 0xFF455A64,
           'neutralVariant': 0xFF546E7A,
         };
-        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
         await tester.pumpAndSettle();
 
         expect(paletteFetchCount, greaterThan(countBeforeResume));
@@ -528,11 +533,14 @@ void main() {
       (tester) async {
         final messenger =
             TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-        messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        messenger.setMockMethodCallHandler(SystemChannels.platform, (
+          call,
+        ) async {
           return null;
         });
         addTearDown(
-          () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+          () =>
+              messenger.setMockMethodCallHandler(SystemChannels.platform, null),
         );
 
         final controller = await _createController(
@@ -575,12 +583,18 @@ void main() {
         expect(find.byKey(const ValueKey('log-filter-group')), findsOneWidget);
         expect(find.byType(SegmentedButton<bool>), findsNothing);
         expect(find.textContaining('Scanning tracks'), findsOneWidget);
-        expect(find.textContaining('ERROR: corrupt frame header'), findsOneWidget);
+        expect(
+          find.textContaining('ERROR: corrupt frame header'),
+          findsOneWidget,
+        );
 
         await tester.tap(find.text(controller.strings.onlyIssues));
         await tester.pumpAndSettle();
         expect(find.textContaining('Scanning tracks'), findsNothing);
-        expect(find.textContaining('ERROR: corrupt frame header'), findsOneWidget);
+        expect(
+          find.textContaining('ERROR: corrupt frame header'),
+          findsOneWidget,
+        );
 
         await tester.pumpWidget(
           MaterialApp(
@@ -608,7 +622,10 @@ void main() {
         await tester.tap(filterButton);
         await tester.pumpAndSettle();
         expect(find.textContaining('Scanning tracks'), findsNothing);
-        expect(find.textContaining('ERROR: corrupt frame header'), findsOneWidget);
+        expect(
+          find.textContaining('ERROR: corrupt frame header'),
+          findsOneWidget,
+        );
       },
     );
   });
@@ -878,186 +895,181 @@ void main() {
   });
 
   group('AndroidManifest & DESIGN.md formal validation', () {
-    test(
-      'AndroidManifest enables predictive back and DESIGN.md satisfies Stitch spec & code parity',
-      () {
-        final dirs = _resolveDirectories();
-        final manifestFile = File(
-          '${dirs.androidDir.path}/android/app/src/main/AndroidManifest.xml',
-        );
-        expect(manifestFile.existsSync(), isTrue);
-        final manifest = manifestFile.readAsStringSync();
-        expect(
-          manifest,
-          contains('android:enableOnBackInvokedCallback="true"'),
-        );
+    test('AndroidManifest enables predictive back and DESIGN.md satisfies Stitch spec & code parity', () {
+      final dirs = _resolveDirectories();
+      final manifestFile = File(
+        '${dirs.androidDir.path}/android/app/src/main/AndroidManifest.xml',
+      );
+      expect(manifestFile.existsSync(), isTrue);
+      final manifest = manifestFile.readAsStringSync();
+      expect(manifest, contains('android:enableOnBackInvokedCallback="true"'));
 
-        final designFile = File('${dirs.repoRoot.path}/DESIGN.md');
-        expect(designFile.existsSync(), isTrue);
-        final rawDesign = designFile.readAsStringSync().replaceAll('\r\n', '\n');
-        expect(rawDesign.startsWith('---\n'), isTrue);
+      final designFile = File('${dirs.repoRoot.path}/DESIGN.md');
+      expect(designFile.existsSync(), isTrue);
+      final rawDesign = designFile.readAsStringSync().replaceAll('\r\n', '\n');
+      expect(rawDesign.startsWith('---\n'), isTrue);
 
-        final closeIndex = rawDesign.indexOf('\n---\n', 4);
-        expect(closeIndex, greaterThan(4));
+      final closeIndex = rawDesign.indexOf('\n---\n', 4);
+      expect(closeIndex, greaterThan(4));
 
-        final yamlText = rawDesign.substring(4, closeIndex);
-        final yamlLines = yamlText.split('\n');
-        final body = rawDesign.substring(closeIndex + 5);
+      final yamlText = rawDesign.substring(4, closeIndex);
+      final yamlLines = yamlText.split('\n');
+      final body = rawDesign.substring(closeIndex + 5);
 
-        const allowedTopKeys = <String>{
-          'version',
-          'name',
-          'description',
-          'omitted',
-          'colors',
-          'typography',
-          'rounded',
-          'spacing',
-          'motion',
-          'components',
-        };
-        final seenTopKeys = <String>{};
-        for (final line in yamlLines) {
-          if (line.trim().isEmpty || line.trim().startsWith('#')) {
-            continue;
-          }
-          if (!line.startsWith(' ') && !line.startsWith('\t')) {
-            final idx = line.indexOf(':');
-            expect(idx, greaterThan(0));
-            final key = line.substring(0, idx).trim();
-            expect(
-              allowedTopKeys,
-              contains(key),
-              reason: 'Unexpected YAML top-level key: $key',
-            );
-            expect(
-              seenTopKeys.add(key),
-              isTrue,
-              reason: 'Duplicate YAML top-level key: $key',
-            );
-          }
+      const allowedTopKeys = <String>{
+        'version',
+        'name',
+        'description',
+        'omitted',
+        'colors',
+        'typography',
+        'rounded',
+        'spacing',
+        'motion',
+        'components',
+      };
+      final seenTopKeys = <String>{};
+      for (final line in yamlLines) {
+        if (line.trim().isEmpty || line.trim().startsWith('#')) {
+          continue;
         }
-
-        final parsedYaml = _parseYamlMap(yamlLines);
-
-        final tokenRefRegex = RegExp(r'\{([a-zA-Z0-9_.-]+)\}');
-        for (final match in tokenRefRegex.allMatches(yamlText)) {
-          final path = match.group(1)!;
+        if (!line.startsWith(' ') && !line.startsWith('\t')) {
+          final idx = line.indexOf(':');
+          expect(idx, greaterThan(0));
+          final key = line.substring(0, idx).trim();
           expect(
-            _lookupYamlPath(parsedYaml, path),
-            isNotNull,
-            reason: 'Unresolved DESIGN.md token reference: {$path}',
+            allowedTopKeys,
+            contains(key),
+            reason: 'Unexpected YAML top-level key: $key',
           );
-        }
-
-        final flattenedCssVars = <String>{};
-        void checkCollisions(Map<String, Object?> map, String prefix) {
-          for (final entry in map.entries) {
-            final joined = prefix.isEmpty ? entry.key : '$prefix-${entry.key}';
-            final val = entry.value;
-            if (val is Map<String, Object?>) {
-              checkCollisions(val, joined);
-            } else {
-              expect(
-                flattenedCssVars.add(joined),
-                isTrue,
-                reason: 'CSS property collision on: $joined',
-              );
-            }
-          }
-        }
-        checkCollisions(parsedYaml, '');
-
-        final expectedSections = <String>[
-          'Overview',
-          'Colors',
-          'Typography',
-          'Layout',
-          'Elevation & Depth',
-          'Shapes',
-          'Motion & Micro-interaction',
-          'Voice & Content Strategy',
-          'Components',
-          "Do's and Don'ts",
-        ];
-        final foundSections = <String>[];
-        var inFence = false;
-        for (final line in body.split('\n')) {
-          if (line.trimLeft().startsWith('```')) {
-            if (!inFence) {
-              expect(
-                line.trim().toLowerCase(),
-                isNot('```yaml'),
-                reason: 'Body must not declare extra YAML token blocks',
-              );
-            }
-            inFence = !inFence;
-            continue;
-          }
-          if (!inFence && line.startsWith('## ')) {
-            foundSections.add(line.substring(3).trim());
-          }
-        }
-        expect(foundSections, expectedSections);
-
-        final fileRefRegex = RegExp(r'`@([^`]+)`');
-        final refs = fileRefRegex.allMatches(body).toList();
-        expect(refs, isNotEmpty);
-        for (final match in refs) {
-          final rawRef = match.group(1)!;
           expect(
-            rawRef.startsWith('/'),
-            isFalse,
-            reason: '@ref must not have leading slash: $rawRef',
-          );
-          final pathOnly = rawRef.split('#').first;
-          expect(
-            File('${dirs.repoRoot.path}/$pathOnly').existsSync(),
+            seenTopKeys.add(key),
             isTrue,
-            reason: 'Missing @ref file in repository: $pathOnly',
+            reason: 'Duplicate YAML top-level key: $key',
           );
         }
+      }
 
+      final parsedYaml = _parseYamlMap(yamlLines);
+
+      final tokenRefRegex = RegExp(r'\{([a-zA-Z0-9_.-]+)\}');
+      for (final match in tokenRefRegex.allMatches(yamlText)) {
+        final path = match.group(1)!;
         expect(
-          _lookupYamlPath(parsedYaml, 'colors.brand-seed'),
-          _hexRgb(AppTheme.brandSeed),
+          _lookupYamlPath(parsedYaml, path),
+          isNotNull,
+          reason: 'Unresolved DESIGN.md token reference: {$path}',
         );
-        final lightScheme = AppTheme.light().colorScheme;
-        final darkScheme = AppTheme.dark().colorScheme;
-        final lightChecks = <String, Color>{
-          'primary': lightScheme.primary,
-          'on-primary': lightScheme.onPrimary,
-          'primary-container': lightScheme.primaryContainer,
-          'secondary': lightScheme.secondary,
-          'tertiary': lightScheme.tertiary,
-          'surface-container': lightScheme.surfaceContainer,
-          'surface-bright': lightScheme.surfaceBright,
-        };
-        for (final e in lightChecks.entries) {
-          expect(
-            _lookupYamlPath(parsedYaml, 'colors.light.${e.key}'),
-            _hexRgb(e.value),
-            reason: 'Light color mismatch for ${e.key}',
-          );
+      }
+
+      final flattenedCssVars = <String>{};
+      void checkCollisions(Map<String, Object?> map, String prefix) {
+        for (final entry in map.entries) {
+          final joined = prefix.isEmpty ? entry.key : '$prefix-${entry.key}';
+          final val = entry.value;
+          if (val is Map<String, Object?>) {
+            checkCollisions(val, joined);
+          } else {
+            expect(
+              flattenedCssVars.add(joined),
+              isTrue,
+              reason: 'CSS property collision on: $joined',
+            );
+          }
         }
-        final darkChecks = <String, Color>{
-          'primary': darkScheme.primary,
-          'on-primary': darkScheme.onPrimary,
-          'primary-container': darkScheme.primaryContainer,
-          'secondary': darkScheme.secondary,
-          'tertiary': darkScheme.tertiary,
-          'surface-container': darkScheme.surfaceContainer,
-          'surface-bright': darkScheme.surfaceBright,
-        };
-        for (final e in darkChecks.entries) {
-          expect(
-            _lookupYamlPath(parsedYaml, 'colors.dark.${e.key}'),
-            _hexRgb(e.value),
-            reason: 'Dark color mismatch for ${e.key}',
-          );
+      }
+
+      checkCollisions(parsedYaml, '');
+
+      final expectedSections = <String>[
+        'Overview',
+        'Colors',
+        'Typography',
+        'Layout',
+        'Elevation & Depth',
+        'Shapes',
+        'Motion & Micro-interaction',
+        'Voice & Content Strategy',
+        'Components',
+        "Do's and Don'ts",
+      ];
+      final foundSections = <String>[];
+      var inFence = false;
+      for (final line in body.split('\n')) {
+        if (line.trimLeft().startsWith('```')) {
+          if (!inFence) {
+            expect(
+              line.trim().toLowerCase(),
+              isNot('```yaml'),
+              reason: 'Body must not declare extra YAML token blocks',
+            );
+          }
+          inFence = !inFence;
+          continue;
         }
-      },
-    );
+        if (!inFence && line.startsWith('## ')) {
+          foundSections.add(line.substring(3).trim());
+        }
+      }
+      expect(foundSections, expectedSections);
+
+      final fileRefRegex = RegExp(r'`@([^`]+)`');
+      final refs = fileRefRegex.allMatches(body).toList();
+      expect(refs, isNotEmpty);
+      for (final match in refs) {
+        final rawRef = match.group(1)!;
+        expect(
+          rawRef.startsWith('/'),
+          isFalse,
+          reason: '@ref must not have leading slash: $rawRef',
+        );
+        final pathOnly = rawRef.split('#').first;
+        expect(
+          File('${dirs.repoRoot.path}/$pathOnly').existsSync(),
+          isTrue,
+          reason: 'Missing @ref file in repository: $pathOnly',
+        );
+      }
+
+      expect(
+        _lookupYamlPath(parsedYaml, 'colors.brand-seed'),
+        _hexRgb(AppTheme.brandSeed),
+      );
+      final lightScheme = AppTheme.light().colorScheme;
+      final darkScheme = AppTheme.dark().colorScheme;
+      final lightChecks = <String, Color>{
+        'primary': lightScheme.primary,
+        'on-primary': lightScheme.onPrimary,
+        'primary-container': lightScheme.primaryContainer,
+        'secondary': lightScheme.secondary,
+        'tertiary': lightScheme.tertiary,
+        'surface-container': lightScheme.surfaceContainer,
+        'surface-bright': lightScheme.surfaceBright,
+      };
+      for (final e in lightChecks.entries) {
+        expect(
+          _lookupYamlPath(parsedYaml, 'colors.light.${e.key}'),
+          _hexRgb(e.value),
+          reason: 'Light color mismatch for ${e.key}',
+        );
+      }
+      final darkChecks = <String, Color>{
+        'primary': darkScheme.primary,
+        'on-primary': darkScheme.onPrimary,
+        'primary-container': darkScheme.primaryContainer,
+        'secondary': darkScheme.secondary,
+        'tertiary': darkScheme.tertiary,
+        'surface-container': darkScheme.surfaceContainer,
+        'surface-bright': darkScheme.surfaceBright,
+      };
+      for (final e in darkChecks.entries) {
+        expect(
+          _lookupYamlPath(parsedYaml, 'colors.dark.${e.key}'),
+          _hexRgb(e.value),
+          reason: 'Dark color mismatch for ${e.key}',
+        );
+      }
+    });
   });
 
   group('MD3E dynamic app logo & adaptive launcher resources', () {
@@ -1102,17 +1114,11 @@ void main() {
             tester.widget<CustomPaint>(customPaintFinder).painter!
                 as ExpressiveAppLogoPainter;
         expect(darkPainter.palette, isNot(lightPainter.palette));
+        expect(darkPainter.palette.disc, AppTheme.dark().colorScheme.primary);
+        expect(darkPainter.palette.badge, AppTheme.dark().colorScheme.tertiary);
         expect(
-          darkPainter.palette.disc,
-          AppTheme.dark().colorScheme.primary,
-        );
-        expect(
-          darkPainter.palette.badge,
-          AppTheme.dark().colorScheme.tertiary,
-        );
-        expect(
-          darkPainter.palette.sheenTlStart.a,
-          greaterThan(lightPainter.palette.sheenTlStart.a),
+          darkPainter.palette.sheenPeak.a,
+          greaterThan(lightPainter.palette.sheenPeak.a),
         );
 
         const greenPalette = SystemDynamicPalette(
@@ -1144,76 +1150,68 @@ void main() {
       },
     );
 
-    test(
-      'Adaptive launcher XML, Material You v31 dynamic color bindings, and monochrome silhouette are valid',
-      () {
-        final dirs = _resolveDirectories();
-        final resDir = Directory(
-          '${dirs.androidDir.path}/android/app/src/main/res',
+    test('Adaptive launcher XML, Material You v31 dynamic color bindings, and monochrome silhouette are valid', () {
+      final dirs = _resolveDirectories();
+      final resDir = Directory(
+        '${dirs.androidDir.path}/android/app/src/main/res',
+      );
+
+      final adaptiveXml = File(
+        '${resDir.path}/mipmap-anydpi-v26/ic_launcher.xml',
+      ).readAsStringSync();
+      expect(adaptiveXml, contains('<adaptive-icon'));
+      expect(adaptiveXml, contains('@drawable/ic_launcher_background'));
+      expect(adaptiveXml, contains('@drawable/ic_launcher_foreground'));
+      expect(adaptiveXml, contains('<monochrome'));
+      expect(adaptiveXml, contains('@drawable/ic_launcher_monochrome'));
+
+      final bgXml = File('${resDir.path}/drawable/ic_launcher_background.xml')
+          .readAsStringSync();
+      expect(bgXml, contains('@color/ic_logo_bg'));
+      expect(bgXml, isNot(contains('ic_logo_bg_halo')));
+
+      final fgXml = File('${resDir.path}/drawable/ic_launcher_foreground.xml')
+          .readAsStringSync();
+      expect(fgXml, contains('@color/ic_logo_disc'));
+      expect(fgXml, contains('@color/ic_logo_ambient_light'));
+      expect(fgXml, contains('@color/ic_logo_sheen_peak'));
+      expect(fgXml, contains('@color/ic_logo_sheen_mid'));
+      expect(fgXml, contains('@color/ic_logo_sheen_base'));
+      expect(fgXml, contains('@color/ic_logo_sheen_low'));
+      expect(fgXml, contains('@color/ic_logo_track_ring'));
+      expect(fgXml, contains('@color/ic_logo_hub_start'));
+      expect(fgXml, contains('android:type="linear"'));
+      expect(fgXml, contains('android:type="sweep"'));
+      expect(fgXml, contains('@color/ic_logo_badge'));
+      expect(fgXml, contains('@color/ic_logo_bars'));
+      expect(fgXml, isNot(contains('stroke')));
+
+      final monoXml = File('${resDir.path}/drawable/ic_launcher_monochrome.xml')
+          .readAsStringSync();
+      expect(monoXml, contains('#FFFFFFFF'));
+      expect(monoXml, contains('android:fillType="evenOdd"'));
+      expect(monoXml, isNot(contains('stroke')));
+
+      for (final folder in <String>[
+        'values',
+        'values-night',
+        'values-v31',
+        'values-night-v31',
+      ]) {
+        expect(File('${resDir.path}/$folder/colors.xml').existsSync(), isTrue);
+      }
+      for (final v31Folder in <String>['values-v31', 'values-night-v31']) {
+        final v31Colors = File('${resDir.path}/$v31Folder/colors.xml')
+            .readAsStringSync();
+        expect(v31Colors, contains('@android:color/system_accent1_'));
+        expect(v31Colors, contains('@android:color/system_accent3_'));
+        expect(v31Colors, contains('@android:color/system_neutral1_'));
+        expect(
+          File('${resDir.path}/$v31Folder/styles.xml').readAsStringSync(),
+          contains('windowSplashScreenBackground'),
         );
-
-        final adaptiveXml = File(
-          '${resDir.path}/mipmap-anydpi-v26/ic_launcher.xml',
-        ).readAsStringSync();
-        expect(adaptiveXml, contains('<adaptive-icon'));
-        expect(adaptiveXml, contains('@drawable/ic_launcher_background'));
-        expect(adaptiveXml, contains('@drawable/ic_launcher_foreground'));
-        expect(adaptiveXml, contains('<monochrome'));
-        expect(adaptiveXml, contains('@drawable/ic_launcher_monochrome'));
-
-        final bgXml = File(
-          '${resDir.path}/drawable/ic_launcher_background.xml',
-        ).readAsStringSync();
-        expect(bgXml, contains('@color/ic_logo_bg'));
-        expect(bgXml, isNot(contains('ic_logo_bg_halo')));
-
-        final fgXml = File(
-          '${resDir.path}/drawable/ic_launcher_foreground.xml',
-        ).readAsStringSync();
-        expect(fgXml, contains('@color/ic_logo_disc'));
-        expect(fgXml, contains('@color/ic_logo_ambient_light'));
-        expect(fgXml, contains('@color/ic_logo_sheen_tl_start'));
-        expect(fgXml, contains('@color/ic_logo_sheen_tr_start'));
-        expect(fgXml, contains('@color/ic_logo_sheen_bl_start'));
-        expect(fgXml, contains('@color/ic_logo_track_ring'));
-        expect(fgXml, contains('@color/ic_logo_hub_start'));
-        expect(fgXml, contains('android:type="linear"'));
-        expect(fgXml, contains('@color/ic_logo_badge'));
-        expect(fgXml, contains('@color/ic_logo_bars'));
-        expect(fgXml, isNot(contains('stroke')));
-
-        final monoXml = File(
-          '${resDir.path}/drawable/ic_launcher_monochrome.xml',
-        ).readAsStringSync();
-        expect(monoXml, contains('#FFFFFFFF'));
-        expect(monoXml, contains('android:fillType="evenOdd"'));
-        expect(monoXml, isNot(contains('stroke')));
-
-        for (final folder in <String>[
-          'values',
-          'values-night',
-          'values-v31',
-          'values-night-v31',
-        ]) {
-          expect(
-            File('${resDir.path}/$folder/colors.xml').existsSync(),
-            isTrue,
-          );
-        }
-        for (final v31Folder in <String>['values-v31', 'values-night-v31']) {
-          final v31Colors = File(
-            '${resDir.path}/$v31Folder/colors.xml',
-          ).readAsStringSync();
-          expect(v31Colors, contains('@android:color/system_accent1_'));
-          expect(v31Colors, contains('@android:color/system_accent3_'));
-          expect(v31Colors, contains('@android:color/system_neutral1_'));
-          expect(
-            File('${resDir.path}/$v31Folder/styles.xml').readAsStringSync(),
-            contains('windowSplashScreenBackground'),
-          );
-        }
-      },
-    );
+      }
+    });
   });
 }
 
