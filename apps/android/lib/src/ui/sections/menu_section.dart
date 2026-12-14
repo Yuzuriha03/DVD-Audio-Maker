@@ -69,9 +69,8 @@ class _MenuSectionState extends State<MenuSection> {
       }
     } catch (error) {
       if (context.mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(error.toString())));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.toString())));
       }
     }
   }
@@ -154,19 +153,39 @@ class _MenuSectionState extends State<MenuSection> {
                       onChanged: (value) =>
                           controller.update(() => settings.stills = value),
                     ),
-                    SettingTile(
-                      icon: Icons.format_list_numbered_rounded,
-                      title: strings.tracksPerPage,
-                      trailing: NumberStepper(
-                        value: settings.tracksPerPage,
-                        min: 1,
-                        max: 32,
-                        decreaseTooltip: strings.decrease,
-                        increaseTooltip: strings.increase,
-                        onChanged: (value) => controller.update(
-                          () => settings.tracksPerPage = value,
-                        ),
-                      ),
+                    LayoutBuilder(
+                      builder: (context, constraints) {
+                        final textScale =
+                            MediaQuery.textScalerOf(context).scale(16) / 16;
+                        final compact =
+                            constraints.maxWidth <
+                            420 + 60 * (textScale - 1).clamp(0.0, 1.0);
+                        final stepper = NumberStepper(
+                          value: settings.tracksPerPage,
+                          min: 1,
+                          max: 32,
+                          decreaseTooltip: strings.decrease,
+                          increaseTooltip: strings.increase,
+                          onChanged: (value) => controller.update(
+                            () => settings.tracksPerPage = value,
+                          ),
+                        );
+                        return SettingTile(
+                          icon: Icons.format_list_numbered_rounded,
+                          title: strings.tracksPerPage,
+                          trailing: compact ? null : stepper,
+                          below: compact
+                              ? Align(
+                                  alignment: AlignmentDirectional.centerStart,
+                                  child: FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    alignment: AlignmentDirectional.centerStart,
+                                    child: stepper,
+                                  ),
+                                )
+                              : null,
+                        );
+                      },
                     ),
                     SettingTile(
                       icon: Icons.tv_rounded,
@@ -197,8 +216,10 @@ class _MenuSectionState extends State<MenuSection> {
                         value: settings.coverDimValue.toDouble(),
                         min: 0,
                         max: 100,
+                        divisions: 100,
                         label: '${settings.coverDimValue}%',
-                        semanticFormatterCallback: (value) => '${value.round()}%',
+                        semanticFormatterCallback: (value) =>
+                            '${value.round()}%',
                         onChanged: (value) => controller.update(
                           () => settings.coverDim = value.round().toString(),
                         ),

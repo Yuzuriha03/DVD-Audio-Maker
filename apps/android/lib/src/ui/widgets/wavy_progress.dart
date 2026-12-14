@@ -89,6 +89,7 @@ class _WavyCircularProgressState extends State<WavyCircularProgress>
     return Semantics(
       label: widget.semanticsLabel,
       value: widget.semanticsValue,
+      excludeSemantics: widget.semanticsValue != null,
       child: SizedBox.square(
         dimension: widget.size,
         child: SpringValue(

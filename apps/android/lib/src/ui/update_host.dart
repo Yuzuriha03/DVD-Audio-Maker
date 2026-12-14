@@ -82,14 +82,25 @@ class UpdateHost extends StatelessWidget {
                       ),
                       child: Padding(
                         padding: const EdgeInsets.fromLTRB(16, 8, 6, 8),
-                        child: Row(
-                          children: <Widget>[
-                            Icon(
-                              Icons.system_update_rounded,
+                        child: LayoutBuilder(
+                          builder: (context, constraints) {
+                            final textScale = media.textScaler.scale(14) / 14;
+                            final stackAction =
+                                constraints.maxWidth < 380 || textScale >= 1.35;
+                            final downloadButton = SpringButton(
+                              builder: (states) => FilledButton(
+                                statesController: states,
+                                onPressed: _download,
+                                child: Text(strings.updateDownload),
+                              ),
+                            );
+                            final closeButton = IconButton(
+                              tooltip: strings.cancel,
+                              onPressed: service.dismissInAppNotice,
                               color: scheme.onTertiaryContainer,
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
+                              icon: const Icon(Icons.close_rounded),
+                            );
+                            final message = Expanded(
                               child: Text(
                                 strings.updateAvailable(version),
                                 style: theme.textTheme.bodyMedium?.copyWith(
@@ -97,21 +108,53 @@ class UpdateHost extends StatelessWidget {
                                   fontWeight: FontWeight.w600,
                                 ),
                               ),
-                            ),
-                            SpringButton(
-                              builder: (states) => FilledButton(
-                                statesController: states,
-                                onPressed: _download,
-                                child: Text(strings.updateDownload),
-                              ),
-                            ),
-                            IconButton(
-                              tooltip: strings.cancel,
-                              onPressed: service.dismissInAppNotice,
-                              color: scheme.onTertiaryContainer,
-                              icon: const Icon(Icons.close_rounded),
-                            ),
-                          ],
+                            );
+                            if (stackAction) {
+                              return Column(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: <Widget>[
+                                  Row(
+                                    children: <Widget>[
+                                      Icon(
+                                        Icons.system_update_rounded,
+                                        color: scheme.onTertiaryContainer,
+                                      ),
+                                      const SizedBox(width: 12),
+                                      message,
+                                      const SizedBox(width: 4),
+                                      closeButton,
+                                    ],
+                                  ),
+                                  Padding(
+                                    padding: const EdgeInsetsDirectional.only(
+                                      top: 8,
+                                      end: 10,
+                                      bottom: 4,
+                                    ),
+                                    child: Align(
+                                      alignment: AlignmentDirectional.centerEnd,
+                                      child: downloadButton,
+                                    ),
+                                  ),
+                                ],
+                              );
+                            }
+                            return Row(
+                              children: <Widget>[
+                                Icon(
+                                  Icons.system_update_rounded,
+                                  color: scheme.onTertiaryContainer,
+                                ),
+                                const SizedBox(width: 12),
+                                message,
+                                const SizedBox(width: 12),
+                                downloadButton,
+                                const SizedBox(width: 4),
+                                closeButton,
+                              ],
+                            );
+                          },
                         ),
                       ),
                     ),

@@ -276,7 +276,8 @@ class _PageHeaderDelegate extends SliverPersistentHeaderDelegate {
 
   static const double _left = 20;
   static const double _collapsedLeadingLeft = 60;
-  static const double _actionsWidth = 60;
+  static const double _actionSlotWidth = 48;
+  static const double _actionsEndMargin = 4;
 
   @override
   double get minExtent => metrics.minExtent;
@@ -291,6 +292,14 @@ class _PageHeaderDelegate extends SliverPersistentHeaderDelegate {
     bool overlapsContent,
   ) {
     final scheme = Theme.of(context).colorScheme;
+    final direction = Directionality.of(context);
+    final mediaPadding = MediaQuery.paddingOf(context);
+    final startInset = direction == TextDirection.rtl
+        ? mediaPadding.right
+        : mediaPadding.left;
+    final endInset = direction == TextDirection.rtl
+        ? mediaPadding.left
+        : mediaPadding.right;
     final distance = metrics.morphDistance;
     final t = distance <= 0 ? 1.0 : (shrinkOffset / distance).clamp(0.0, 1.0);
     // Ease the scroll fraction so the morph starts and lands softly.
@@ -304,9 +313,15 @@ class _PageHeaderDelegate extends SliverPersistentHeaderDelegate {
     final collapsedTitleTop =
         top + (metrics.toolbarHeight - metrics.largeHeight * scale) / 2;
     final titleTop = lerpDouble(expandedTitleTop, collapsedTitleTop, eased)!;
-    final titleLeft = metrics.hasLeading
-        ? lerpDouble(_left, _collapsedLeadingLeft, Curves.easeOut.transform(t))!
-        : _left;
+    final titleLeft =
+        startInset +
+        (metrics.hasLeading
+            ? lerpDouble(
+                _left,
+                _collapsedLeadingLeft,
+                Curves.easeOut.transform(t),
+              )!
+            : _left);
     final subtitleTop =
         titleTop + metrics.largeHeight * scale + _HeaderMetrics.gap;
     // The description leaves over the first ~45% of the morph, before the
@@ -335,16 +350,25 @@ class _PageHeaderDelegate extends SliverPersistentHeaderDelegate {
         final width = constraints.maxWidth.isFinite
             ? constraints.maxWidth
             : MediaQuery.sizeOf(context).width;
+        final safeWidth = math.max(0.0, width - startInset - endInset);
         final actionsReserve = actions.isEmpty
             ? 20.0
-            : math.min(width * 0.5, actions.length * _actionsWidth);
-        // The unscaled title may use the available width minus the actions;
-        // scaling happens around its leading edge so it never runs under them.
-        final titleWidth = math.max(0.0, width - titleLeft - actionsReserve);
+            : math.min(
+                safeWidth * 0.5,
+                actions.length * _actionSlotWidth + _actionsEndMargin + 8,
+              );
+        // The title scales down around its leading edge while collapsing.
+        // Dividing its layout width by scale keeps the painted text spanning
+        // the full available width without early truncation or overlapping actions.
+        final titleWidth = math.max(
+          0.0,
+          width - titleLeft - endInset - actionsReserve,
+        );
+        final layoutTitleWidth = scale > 0 ? titleWidth / scale : titleWidth;
         final showSubtitle =
             subtitleText != null &&
             subtitleOpacity > 0 &&
-            width > _left + actionsReserve + 12;
+            safeWidth > _left + actionsReserve + 12;
 
         return Material(
           color: background,
@@ -354,7 +378,7 @@ class _PageHeaderDelegate extends SliverPersistentHeaderDelegate {
               children: <Widget>[
                 if (leading != null)
                   PositionedDirectional(
-                    start: 4,
+                    start: startInset + 4,
                     top: top + (metrics.toolbarHeight - 48) / 2,
                     width: 48,
                     height: 48,
@@ -363,8 +387,8 @@ class _PageHeaderDelegate extends SliverPersistentHeaderDelegate {
                 if (showSubtitle)
                   PositionedDirectional(
                     top: subtitleTop,
-                    start: _left,
-                    end: actionsReserve + 12,
+                    start: startInset + _left,
+                    end: endInset + actionsReserve + 12,
                     child: Opacity(
                       opacity: subtitleOpacity,
                       child: Text(
@@ -380,12 +404,10 @@ class _PageHeaderDelegate extends SliverPersistentHeaderDelegate {
                 PositionedDirectional(
                   top: titleTop,
                   start: titleLeft,
-                  width: titleWidth,
+                  width: layoutTitleWidth,
                   child: Transform.scale(
                     scale: scale,
-                    alignment: AlignmentDirectional.topStart.resolve(
-                      Directionality.of(context),
-                    ),
+                    alignment: AlignmentDirectional.topStart.resolve(direction),
                     child: Semantics(
                       header: true,
                       child: Text(
@@ -399,7 +421,7 @@ class _PageHeaderDelegate extends SliverPersistentHeaderDelegate {
                 ),
                 if (actions.isNotEmpty)
                   PositionedDirectional(
-                    end: 0,
+                    end: endInset + _actionsEndMargin,
                     top: actionsCenter - 24,
                     height: 48,
                     child: Row(

@@ -68,8 +68,7 @@ class AppStrings {
     'moreSettings': 'More settings',
     'authorCredits': 'About',
     'authorRole': 'Independent developer · project maintainer',
-    'authorBio':
-        'Creator of DVD-Audio Maker. Maintains the Rust core plus the Windows and Android clients.',
+    'authorBio': 'Creator of DVD-Audio Maker. Maintains the Rust core plus the Windows and Android clients.',
     'projectHome': 'Project home',
     'flutterLicenses': 'View Flutter package licenses',
     'ffmpegLicenses': 'FFmpeg license',
@@ -83,28 +82,22 @@ class AppStrings {
         'The update check failed (invalid response or error). Try again later.',
     'updateCurrentVersion': 'Current version: {version}',
     'updateDownload': 'Download',
-    'updateNetworkFailed':
-        'Network unavailable or the request timed out. Check the connection and try again.',
+    'updateNetworkFailed': 'Network unavailable or the request timed out. Check the connection and try again.',
     'updateClose': 'OK',
     'updateNotificationTitle': 'Update available',
     'updateNotificationText':
         'Version {version} is available. Tap to download.',
-    'advancedSettingsHint':
-        'Controls disc grouping, image prefix, menu fonts and other advanced options.',
-    'advancedHint':
-        'These settings are enough for a first disc. Enable “Show advanced settings” above for work paths, menu fonts and other advanced options.',
-    'mlpNote':
-        'MLP lossless compression suits most DVD-Audio projects. Sample rate and bit depth follow the selected settings.',
-    'lpcmNote':
-        'LPCM is faster but uncompressed and uses more space. Check the disc capacity.',
+    'advancedSettingsHint': 'Controls disc grouping, image prefix, menu fonts and other advanced options.',
+    'advancedHint': 'These settings are enough for a first disc. Enable “Show advanced settings” above for work paths, menu fonts and other advanced options.',
+    'mlpNote': 'MLP lossless compression suits most DVD-Audio projects. Sample rate and bit depth follow the selected settings.',
+    'lpcmNote': 'LPCM is faster but uncompressed and uses more space. Check the disc capacity.',
     'isoPrefix': 'Image filename prefix',
     'groupTrackLimit': 'Max tracks per group',
     'titleMode': 'Title grouping',
     'titleModeHelp': 'album, one, or a positive integer',
     'albumLimit': 'Album limit (0 = unlimited)',
     'keepTmp': 'Keep temporary files',
-    'resumeHint':
-        'Interrupted builds can be resumed; you will be asked when a build starts.',
+    'resumeHint': 'Interrupted builds can be resumed; you will be asked when a build starts.',
     'browse': 'Browse',
     'audioMode': 'Encoding mode',
     'modeMlp': 'MLP',
@@ -118,8 +111,7 @@ class AppStrings {
     'ditherHint': 'Recommended when outputting 16-bit audio.',
     'makeMenu': 'Create navigation menus (album index + track pages)',
     'menuStills': 'Show album cover during playback',
-    'menuHint':
-        'Off plays directly without menus. On creates track pages and adds a first-level album index when the album-page threshold is reached.',
+    'menuHint': 'Off plays directly without menus. On creates track pages and adds a first-level album index when the album-page threshold is reached.',
     'stillsHint':
         'Only adds playback stills; it does not control menu backgrounds.',
     'tracksPerPage': 'Tracks per page (track menu)',
@@ -146,14 +138,11 @@ class AppStrings {
     'statusFailed': 'Failed',
     'statusCancelled': 'Cancelled',
     'statusBuildFailed': 'Production failed',
-    'cancelledHint':
-        'You stopped this task. The unfinished progress was kept; you can delete it from the settings.',
+    'cancelledHint': 'You stopped this task. The unfinished progress was kept; you can delete it from the settings.',
     'retentionCancelledTitle': 'Cancelled',
-    'retentionCancelledBody':
-        "You stopped this task. Keep progress to continue next time? Deleting progress removes only this task's intermediate files, not the sources or already exported ISOs.",
+    'retentionCancelledBody': "You stopped this task. Keep progress to continue next time? Deleting progress removes only this task's intermediate files, not the sources or already exported ISOs.",
     'retentionFailedTitle': 'Production failed',
-    'retentionFailedBody':
-        "Production failed: {error}. Keep progress to continue next time? Deleting progress removes only this task's intermediate files, not the sources or already exported ISOs.",
+    'retentionFailedBody': "Production failed: {error}. Keep progress to continue next time? Deleting progress removes only this task's intermediate files, not the sources or already exported ISOs.",
     'copyLog': 'Copy current view',
     'exportLog': 'Export full log...',
     'logCopied': 'Log copied',
@@ -179,21 +168,18 @@ class AppStrings {
     'logPcmStarted': 'Preparing audio: {0}',
     'logPcmProgress': 'Preparing audio: {0} ({1}%)',
     'logPcmFinished': 'Audio ready. Starting MLP encoding: {0}',
-    'logEncoded':
-        'MLP encoding completed: {0}; {1} Hz / {2} bit / {3} channels, {4} bytes',
+    'logEncoded': 'MLP encoding completed: {0}; {1} Hz / {2} bit / {3} channels, {4} bytes',
     'logPcmError': 'Audio conversion message: {0}; {1}',
     'progressLabel': 'Progress',
     'logLabel': 'Log',
     'logEmpty': 'No log yet.',
     'diagnosticsLabel': 'Diagnostics',
     'unfinishedTitle': 'Unfinished build found',
-    'unfinishedBody':
-        'Resume validates and reuses saved progress. Restart deletes this task intermediate files and starts over. Source audio and finished ISO files are never deleted.',
+    'unfinishedBody': 'Resume validates and reuses saved progress. Restart deletes this task intermediate files and starts over. Source audio and finished ISO files are never deleted.',
     'buildContinue': 'Resume',
     'buildRestart': 'Restart',
     'retentionTitle': 'Build unfinished',
-    'retentionBody':
-        'Keep this progress so you can resume later? Discarding only removes this task intermediate files; source audio and finished ISO files are kept.',
+    'retentionBody': 'Keep this progress so you can resume later? Discarding only removes this task intermediate files; source audio and finished ISO files are kept.',
     'keepProgress': 'Keep progress',
     'deleteProgress': 'Delete progress',
     'resultSuccess': 'Done',
@@ -212,21 +198,17 @@ class AppStrings {
     'verifyIsoProgress': 'Verifying ISO {done}/{total}',
     'finalizingOutput': 'Saving the verified ISO files...',
     'cleaningWorkspace': 'Cleaning up the workspace...',
-    'sourceSpaceInsufficient':
-        'Not enough internal storage to prepare the selected folder. Free some space and try again.',
-    'cleanupFailedRetained':
-        'The disc was exported, but cleaning up the internal workspace failed. The workspace was kept so you can retry the cleanup.',
+    'sourceSpaceInsufficient': 'Not enough internal storage to prepare the selected folder. Free some space and try again.',
+    'cleanupFailedRetained': 'The disc was exported, but cleaning up the internal workspace failed. The workspace was kept so you can retry the cleanup.',
     'retryCleanup': 'Retry cleanup',
     'cleanupRetrying': 'Retrying the internal cleanup...',
     'cleanupInternalCaches': 'Clean internal caches / old copies...',
-    'cleanupInternalCachesBody':
-        'Removes only rebuildable app-private data from older versions: SAF source mirrors, verification ISO mirrors and the old internal output folder. Your granted folders, exported ISOs and unfinished task workspace are kept. This does not replace the normal cleanup after a build.',
+    'cleanupInternalCachesBody': 'Removes only rebuildable app-private data from older versions: SAF source mirrors, verification ISO mirrors and the old internal output folder. Your granted folders, exported ISOs and unfinished task workspace are kept. This does not replace the normal cleanup after a build.',
     'cleanupInternalCachesDone': 'Cleaned internal caches: {size}',
     'cleanupInternalCachesNothing': 'No internal caches to clean',
     'cleanupInternalCachesFailed': 'Could not clean the internal caches',
     'discardAndCleanup': 'Delete progress and clean up...',
-    'discardAndCleanupBody':
-        'Deletes the unfinished task workspace and rebuildable app-private data (SAF source mirrors, verification ISO mirrors and the old internal output folder). Your granted folders and exported ISOs are kept.',
+    'discardAndCleanupBody': 'Deletes the unfinished task workspace and rebuildable app-private data (SAF source mirrors, verification ISO mirrors and the old internal output folder). Your granted folders and exported ISOs are kept.',
     'discardAndCleanupAction': 'Delete and clean',
     'discardAndCleanupDone': 'Progress deleted; internal cleanup freed {size}',
     'discardAndCleanupNothing':
@@ -263,8 +245,7 @@ class AppStrings {
     'logAll': 'All',
     'logFullscreen': 'Full screen',
     'openSettings': 'Open settings',
-    'advancedHiddenHint':
-        'Grouping, image prefix and menu fonts are hidden. Turn on advanced settings to change them.',
+    'advancedHiddenHint': 'Grouping, image prefix and menu fonts are hidden. Turn on advanced settings to change them.',
     'openProject': 'Open project page',
     'copyLink': 'Copy link',
     'linkCopied': 'Link copied',
@@ -277,6 +258,11 @@ class AppStrings {
     'themeOptionSystem': 'System',
     'themeOptionLight': 'Light',
     'themeOptionDark': 'Dark',
+    'invalidBits':
+        'MLP bit depth must be 16, 20, or 24; LPCM bit depth must be 16 or 24.',
+    'invalidSampleRate': 'The MLP target sample rate is invalid.',
+    'initFontError': 'Cannot install the bundled menu font: {reason}',
+    'initPathsError': 'Cannot access the app-private working directories',
   });
 
   static const AppStrings simplifiedChinese = AppStrings._(<String, String>{
@@ -361,6 +347,9 @@ class AppStrings {
     'tracksPerPage': '每页曲目数（选曲菜单）',
     'coverDim': '菜单背景封面暗化',
     'norm': '菜单视频制式',
+    'normPal': 'PAL',
+    'normSecam': 'SECAM',
+    'normNtsc': 'NTSC',
     'fontSc': '中文菜单字体',
     'fontJp': '日文菜单字体',
     'fontKr': '韩文菜单字体',
@@ -443,14 +432,12 @@ class AppStrings {
     'retryCleanup': '重试清理',
     'cleanupRetrying': '正在重试内部清理...',
     'cleanupInternalCaches': '清理内部缓存/旧副本...',
-    'cleanupInternalCachesBody':
-        '仅删除旧版本留下的可重建应用内部数据：SAF 音源镜像、验证用 ISO 镜像和旧内部输出目录。不会删除你授权的文件夹、已导出的 ISO 和未完成任务工作区；此入口也不能代替制作结束时的正常清理。',
+    'cleanupInternalCachesBody': '仅删除旧版本留下的可重建应用内部数据：SAF 音源镜像、验证用 ISO 镜像和旧内部输出目录。不会删除你授权的文件夹、已导出的 ISO 和未完成任务工作区；此入口也不能代替制作结束时的正常清理。',
     'cleanupInternalCachesDone': '已清理内部缓存：{size}',
     'cleanupInternalCachesNothing': '没有可清理的内部缓存',
     'cleanupInternalCachesFailed': '清理内部缓存失败',
     'discardAndCleanup': '删除进度并清理...',
-    'discardAndCleanupBody':
-        '删除未完成任务工作区，以及可重建的应用内部数据（SAF 音源镜像、验证用 ISO 镜像和旧内部输出目录）。不会删除你授权的文件夹和已导出的 ISO。',
+    'discardAndCleanupBody': '删除未完成任务工作区，以及可重建的应用内部数据（SAF 音源镜像、验证用 ISO 镜像和旧内部输出目录）。不会删除你授权的文件夹和已导出的 ISO。',
     'discardAndCleanupAction': '删除并清理',
     'discardAndCleanupDone': '已删除进度并清理内部数据：{size}',
     'discardAndCleanupNothing': '已删除进度，没有可清理的内部数据',
@@ -498,6 +485,10 @@ class AppStrings {
     'themeOptionSystem': '跟随系统',
     'themeOptionLight': '浅色',
     'themeOptionDark': '深色',
+    'invalidBits': 'MLP 位深必须为 16、20 或 24；LPCM 位深必须为 16 或 24。',
+    'invalidSampleRate': 'MLP 目标采样率无效。',
+    'initFontError': '无法安装内置菜单字体：{reason}',
+    'initPathsError': '无法访问应用私有工作目录',
   });
 
   static const AppStrings traditionalChinese = AppStrings._(<String, String>{
@@ -582,6 +573,9 @@ class AppStrings {
     'tracksPerPage': '每頁曲目數（選曲選單）',
     'coverDim': '選單背景封面暗化',
     'norm': '選單視訊標準',
+    'normPal': 'PAL',
+    'normSecam': 'SECAM',
+    'normNtsc': 'NTSC',
     'fontSc': '中文選單字型',
     'fontJp': '日文選單字型',
     'fontKr': '韓文選單字型',
@@ -664,14 +658,12 @@ class AppStrings {
     'retryCleanup': '重試清理',
     'cleanupRetrying': '正在重試內部清理...',
     'cleanupInternalCaches': '清理內部快取/舊副本...',
-    'cleanupInternalCachesBody':
-        '僅刪除舊版本留下的可重建應用程式內部資料：SAF 音源鏡像、驗證用 ISO 鏡像和舊內部輸出目錄。不會刪除你授權的資料夾、已匯出的 ISO 和未完成任務工作區；此入口也不能代替製作結束時的正常清理。',
+    'cleanupInternalCachesBody': '僅刪除舊版本留下的可重建應用程式內部資料：SAF 音源鏡像、驗證用 ISO 鏡像和舊內部輸出目錄。不會刪除你授權的資料夾、已匯出的 ISO 和未完成任務工作區；此入口也不能代替製作結束時的正常清理。',
     'cleanupInternalCachesDone': '已清理內部快取：{size}',
     'cleanupInternalCachesNothing': '沒有可清理的內部快取',
     'cleanupInternalCachesFailed': '清理內部快取失敗',
     'discardAndCleanup': '刪除進度並清理...',
-    'discardAndCleanupBody':
-        '刪除未完成任務工作區，以及可重建的應用程式內部資料（SAF 音源鏡像、驗證用 ISO 鏡像和舊內部輸出目錄）。不會刪除你授權的資料夾和已匯出的 ISO。',
+    'discardAndCleanupBody': '刪除未完成任務工作區，以及可重建的應用程式內部資料（SAF 音源鏡像、驗證用 ISO 鏡像和舊內部輸出目錄）。不會刪除你授權的資料夾和已匯出的 ISO。',
     'discardAndCleanupAction': '刪除並清理',
     'discardAndCleanupDone': '已刪除進度並清理內部資料：{size}',
     'discardAndCleanupNothing': '已刪除進度，沒有可清理的內部資料',
@@ -719,6 +711,10 @@ class AppStrings {
     'themeOptionSystem': '跟隨系統',
     'themeOptionLight': '淺色',
     'themeOptionDark': '深色',
+    'invalidBits': 'MLP 位深必須為 16、20 或 24；LPCM 位深必須為 16 或 24。',
+    'invalidSampleRate': 'MLP 目標取樣率無效。',
+    'initFontError': '無法安裝內建選單字型：{reason}',
+    'initPathsError': '無法存取應用程式私有工作目錄',
   });
 
   static const AppStrings japanese = AppStrings._(<String, String>{
@@ -776,8 +772,7 @@ class AppStrings {
     'updateNotificationTitle': 'アップデートがあります',
     'updateNotificationText': 'バージョン {version} が公開されました。タップしてダウンロード。',
     'advancedSettingsHint': 'ディスクのグループ化、イメージ接頭辞、メニューフォントなどを制御します。',
-    'advancedHint':
-        'これらの設定だけで最初のディスクを作成できます。作業パスやメニューフォントなどを変更する場合は、上部の「詳細設定を表示」を有効にしてください。',
+    'advancedHint': 'これらの設定だけで最初のディスクを作成できます。作業パスやメニューフォントなどを変更する場合は、上部の「詳細設定を表示」を有効にしてください。',
     'mlpNote':
         'MLP はロスレス圧縮で、ほとんどの DVD-Audio 制作に適しています。サンプルレートとビット深度は選択した設定に従います。',
     'lpcmNote': 'LPCM は高速ですが無圧縮のため容量を多く使用します。ディスク容量を確認してください。',
@@ -807,6 +802,9 @@ class AppStrings {
     'tracksPerPage': '1 ページの曲数（曲目メニュー）',
     'coverDim': 'メニュー背景画像の暗さ',
     'norm': 'メニュー映像方式',
+    'normPal': 'PAL',
+    'normSecam': 'SECAM',
+    'normNtsc': 'NTSC',
     'fontSc': '中国語メニューフォント',
     'fontJp': '日本語メニューフォント',
     'fontKr': '韓国語メニューフォント',
@@ -827,11 +825,9 @@ class AppStrings {
     'statusBuildFailed': '作成失敗',
     'cancelledHint': 'ユーザーが今回のタスクを停止しました。未完了の進捗は保持され、設定から削除できます。',
     'retentionCancelledTitle': 'キャンセルしました',
-    'retentionCancelledBody':
-        'ユーザーが今回のタスクを停止しました。次回再開するため進捗を保存しますか？削除するのはタスクの一時ファイルのみで、音源や出力済み ISO は削除しません。',
+    'retentionCancelledBody': 'ユーザーが今回のタスクを停止しました。次回再開するため進捗を保存しますか？削除するのはタスクの一時ファイルのみで、音源や出力済み ISO は削除しません。',
     'retentionFailedTitle': '作成に失敗しました',
-    'retentionFailedBody':
-        '今回の作成に失敗しました：{error}。次回再開するため進捗を保存しますか？削除するのはタスクの一時ファイルのみで、音源や出力済み ISO は削除しません。',
+    'retentionFailedBody': '今回の作成に失敗しました：{error}。次回再開するため進捗を保存しますか？削除するのはタスクの一時ファイルのみで、音源や出力済み ISO は削除しません。',
     'copyLog': '表示をコピー',
     'exportLog': 'ログを保存...',
     'logCopied': 'ログをコピーしました',
@@ -860,8 +856,7 @@ class AppStrings {
     'logEmpty': 'ログはまだありません。',
     'diagnosticsLabel': '診断情報',
     'unfinishedTitle': '未完了の制作があります',
-    'unfinishedBody':
-        '制作を再開すると保存済みの進捗を検証して使用します。作り直すとこのタスクの中間ファイルを削除して最初からやり直します。音源と出力済み ISO は削除されません。',
+    'unfinishedBody': '制作を再開すると保存済みの進捗を検証して使用します。作り直すとこのタスクの中間ファイルを削除して最初からやり直します。音源と出力済み ISO は削除されません。',
     'buildContinue': '制作を再開',
     'buildRestart': '作り直す',
     'retentionTitle': '制作が未完了です',
@@ -892,14 +887,12 @@ class AppStrings {
     'retryCleanup': '後片付けを再試行',
     'cleanupRetrying': '内部の後片付けを再試行しています...',
     'cleanupInternalCaches': '内部キャッシュ/旧コピーを削除...',
-    'cleanupInternalCachesBody':
-        '古いバージョンが残した再生成可能なアプリ内部データ（SAF ソースミラー、検証用 ISO ミラー、旧内部出力フォルダー）だけを削除します。許可したフォルダー、エクスポート済み ISO、未完了タスクのワークスペースは削除しません。制作終了時の通常の後片付けの代わりにはなりません。',
+    'cleanupInternalCachesBody': '古いバージョンが残した再生成可能なアプリ内部データ（SAF ソースミラー、検証用 ISO ミラー、旧内部出力フォルダー）だけを削除します。許可したフォルダー、エクスポート済み ISO、未完了タスクのワークスペースは削除しません。制作終了時の通常の後片付けの代わりにはなりません。',
     'cleanupInternalCachesDone': '内部キャッシュを削除しました：{size}',
     'cleanupInternalCachesNothing': '削除できる内部キャッシュはありません',
     'cleanupInternalCachesFailed': '内部キャッシュを削除できませんでした',
     'discardAndCleanup': '進捗を削除して後片付け...',
-    'discardAndCleanupBody':
-        '未完了タスクのワークスペースと、再生成可能なアプリ内部データ（SAF ソースミラー、検証用 ISO ミラー、旧内部出力フォルダー）を削除します。許可したフォルダーとエクスポート済み ISO は削除しません。',
+    'discardAndCleanupBody': '未完了タスクのワークスペースと、再生成可能なアプリ内部データ（SAF ソースミラー、検証用 ISO ミラー、旧内部出力フォルダー）を削除します。許可したフォルダーとエクスポート済み ISO は削除しません。',
     'discardAndCleanupAction': '削除して後片付け',
     'discardAndCleanupDone': '進捗を削除し、内部データを整理しました：{size}',
     'discardAndCleanupNothing': '進捗を削除しました。整理する内部データはありません',
@@ -947,6 +940,10 @@ class AppStrings {
     'themeOptionSystem': 'システム',
     'themeOptionLight': 'ライト',
     'themeOptionDark': 'ダーク',
+    'invalidBits': 'MLP のビット深度は 16、20、24 のいずれか、LPCM は 16 または 24 です。',
+    'invalidSampleRate': 'MLP の目標サンプルレートが無効です。',
+    'initFontError': '内蔵メニューフォントをインストールできません：{reason}',
+    'initPathsError': 'アプリ専用の作業ディレクトリにアクセスできません',
   });
 
   static const AppStrings korean = AppStrings._(<String, String>{
@@ -985,8 +982,7 @@ class AppStrings {
     'moreSettings': '추가 설정',
     'authorCredits': '정보',
     'authorRole': '독립 개발자 · 프로젝트 유지관리자',
-    'authorBio':
-        'DVD-Audio Maker의 제작자입니다. Rust 코어와 Windows 및 Android 클라이언트를 개발하고 유지관리합니다.',
+    'authorBio': 'DVD-Audio Maker의 제작자입니다. Rust 코어와 Windows 및 Android 클라이언트를 개발하고 유지관리합니다.',
     'projectHome': '프로젝트 홈',
     'flutterLicenses': 'Flutter 패키지 라이선스 보기',
     'ffmpegLicenses': 'FFmpeg 라이선스',
@@ -1035,6 +1031,9 @@ class AppStrings {
     'tracksPerPage': '페이지당 트랙 수(트랙 메뉴)',
     'coverDim': '메뉴 배경 표지 어둡기',
     'norm': '메뉴 비디오 표준',
+    'normPal': 'PAL',
+    'normSecam': 'SECAM',
+    'normNtsc': 'NTSC',
     'fontSc': '중국어 메뉴 글꼴',
     'fontJp': '일본어 메뉴 글꼴',
     'fontKr': '한국어 메뉴 글꼴',
@@ -1055,11 +1054,9 @@ class AppStrings {
     'statusBuildFailed': '제작 실패',
     'cancelledHint': '사용자가 이번 작업을 중지했습니다. 미완료 진행 상황은 유지되며 설정에서 삭제할 수 있습니다.',
     'retentionCancelledTitle': '취소됨',
-    'retentionCancelledBody':
-        '사용자가 이번 작업을 중지했습니다. 다음에 계속할 수 있도록 진행 상황을 보관할까요? 삭제 시 이 작업의 중간 파일만 삭제하며 음원과 출력된 ISO는 삭제하지 않습니다.',
+    'retentionCancelledBody': '사용자가 이번 작업을 중지했습니다. 다음에 계속할 수 있도록 진행 상황을 보관할까요? 삭제 시 이 작업의 중간 파일만 삭제하며 음원과 출력된 ISO는 삭제하지 않습니다.',
     'retentionFailedTitle': '제작 실패',
-    'retentionFailedBody':
-        '이번 제작에 실패했습니다: {error}. 다음에 계속할 수 있도록 진행 상황을 보관할까요? 삭제 시 이 작업의 중간 파일만 삭제하며 음원과 출력된 ISO는 삭제하지 않습니다.',
+    'retentionFailedBody': '이번 제작에 실패했습니다: {error}. 다음에 계속할 수 있도록 진행 상황을 보관할까요? 삭제 시 이 작업의 중간 파일만 삭제하며 음원과 출력된 ISO는 삭제하지 않습니다.',
     'copyLog': '현재 보기 복사',
     'exportLog': '전체 로그 남겨두기...',
     'logCopied': '로그를 복사했습니다',
@@ -1088,8 +1085,7 @@ class AppStrings {
     'logEmpty': '아직 로그가 없습니다.',
     'diagnosticsLabel': '진단 정보',
     'unfinishedTitle': '미완료 빌드 발견',
-    'unfinishedBody':
-        '이어서 빌드하면 저장된 진행 상황을 검증해 사용합니다. 다시 만들면 이 작업의 중간 파일을 삭제하고 처음부터 시작합니다. 소스와 출력된 ISO는 삭제되지 않습니다.',
+    'unfinishedBody': '이어서 빌드하면 저장된 진행 상황을 검증해 사용합니다. 다시 만들면 이 작업의 중간 파일을 삭제하고 처음부터 시작합니다. 소스와 출력된 ISO는 삭제되지 않습니다.',
     'buildContinue': '이어서 빌드',
     'buildRestart': '다시 빌드',
     'retentionTitle': '빌드 미완료',
@@ -1120,14 +1116,12 @@ class AppStrings {
     'retryCleanup': '정리 다시 시도',
     'cleanupRetrying': '내부 정리를 다시 시도하는 중...',
     'cleanupInternalCaches': '내부 캐시/이전 복사본 정리...',
-    'cleanupInternalCachesBody':
-        '이전 버전이 남긴 재생성 가능한 앱 내부 데이터(SAF 소스 미러, 검증용 ISO 미러, 이전 내부 출력 폴더)만 삭제합니다. 권한을 부여한 폴더, 내보낸 ISO, 미완료 작업 공간은 삭제하지 않습니다. 이 항목은 빌드 종료 시의 일반 정리를 대신하지 않습니다.',
+    'cleanupInternalCachesBody': '이전 버전이 남긴 재생성 가능한 앱 내부 데이터(SAF 소스 미러, 검증용 ISO 미러, 이전 내부 출력 폴더)만 삭제합니다. 권한을 부여한 폴더, 내보낸 ISO, 미완료 작업 공간은 삭제하지 않습니다. 이 항목은 빌드 종료 시의 일반 정리를 대신하지 않습니다.',
     'cleanupInternalCachesDone': '내부 캐시를 정리했습니다: {size}',
     'cleanupInternalCachesNothing': '정리할 내부 캐시가 없습니다',
     'cleanupInternalCachesFailed': '내부 캐시를 정리하지 못했습니다',
     'discardAndCleanup': '진행 삭제 및 정리...',
-    'discardAndCleanupBody':
-        '미완료 작업 공간과 재생성 가능한 앱 내부 데이터(SAF 소스 미러, 검증용 ISO 미러, 이전 내부 출력 폴더)를 삭제합니다. 권한을 부여한 폴더와 내보낸 ISO는 삭제하지 않습니다.',
+    'discardAndCleanupBody': '미완료 작업 공간과 재생성 가능한 앱 내부 데이터(SAF 소스 미러, 검증용 ISO 미러, 이전 내부 출력 폴더)를 삭제합니다. 권한을 부여한 폴더와 내보낸 ISO는 삭제하지 않습니다.',
     'discardAndCleanupAction': '삭제 및 정리',
     'discardAndCleanupDone': '진행을 삭제하고 내부 데이터를 정리했습니다: {size}',
     'discardAndCleanupNothing': '진행을 삭제했습니다. 정리할 내부 데이터가 없습니다',
@@ -1176,6 +1170,10 @@ class AppStrings {
     'themeOptionSystem': '시스템',
     'themeOptionLight': '라이트',
     'themeOptionDark': '다크',
+    'invalidBits': 'MLP 비트 깊이는 16, 20 또는 24, LPCM은 16 또는 24여야 합니다.',
+    'invalidSampleRate': 'MLP 대상 샘플 레이트가 올바르지 않습니다.',
+    'initFontError': '내장 메뉴 글꼴을 설치할 수 없습니다: {reason}',
+    'initPathsError': '앱 전용 작업 디렉터리에 접근할 수 없습니다',
   });
 
   static AppStrings forCode(String code) {
@@ -1201,9 +1199,10 @@ class AppStrings {
   String progressPercent(int percent) =>
       _text('progressPercent').replaceAll('{percent}', percent.toString());
 
-  String _isoProgress(String key, int done, int total) => _text(key)
-      .replaceAll('{done}', done.toString())
-      .replaceAll('{total}', total.toString());
+  String _isoProgress(String key, int done, int total) =>
+      _text(key)
+          .replaceAll('{done}', done.toString())
+          .replaceAll('{total}', total.toString());
 
   String exportProgress(int done, int total) =>
       _isoProgress('exportProgress', done, total);
@@ -1478,4 +1477,9 @@ class AppStrings {
   String get themeOptionSystem => _text('themeOptionSystem');
   String get themeOptionLight => _text('themeOptionLight');
   String get themeOptionDark => _text('themeOptionDark');
+  String get invalidBits => _text('invalidBits');
+  String get invalidSampleRate => _text('invalidSampleRate');
+  String initFontError(String reason) =>
+      _text('initFontError').replaceAll('{reason}', reason);
+  String get initPathsError => _text('initPathsError');
 }

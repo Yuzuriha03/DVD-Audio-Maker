@@ -275,6 +275,7 @@ class SettingTile extends StatelessWidget {
     this.dimBelow = true,
     this.onTap,
     this.enabled = true,
+    this.destructive = false,
     this.highlightPulse = 0,
     this.highlightDelay = Duration.zero,
     this.subtitleColor,
@@ -295,6 +296,7 @@ class SettingTile extends StatelessWidget {
   final bool dimBelow;
   final VoidCallback? onTap;
   final bool enabled;
+  final bool destructive;
   final int highlightPulse;
   final Duration highlightDelay;
   final Color? subtitleColor;
@@ -321,7 +323,7 @@ class SettingTile extends StatelessWidget {
           title,
           style: theme.textTheme.bodyLarge?.copyWith(
             fontWeight: FontWeight.w500,
-            color: scheme.onSurface,
+            color: destructive ? scheme.error : scheme.onSurface,
           ),
         ),
         FadeThroughSwap(
@@ -358,7 +360,11 @@ class SettingTile extends StatelessWidget {
                     from: highlightPulse > 0 ? 0.82 : 1.0,
                     delay: highlightDelay,
                     animateOnMount: highlightPulse > 0,
-                    child: ShapeIcon(icon: leading),
+                    child: ShapeIcon(
+                      icon: leading,
+                      background: destructive ? scheme.errorContainer : null,
+                      foreground: destructive ? scheme.onErrorContainer : null,
+                    ),
                   ),
                 ),
                 const SizedBox(width: 16),
@@ -391,7 +397,7 @@ class SettingTile extends StatelessWidget {
         child: HighlightPulse(
           pulse: highlightPulse,
           delay: highlightDelay,
-          color: scheme.primary,
+          color: destructive ? scheme.error : scheme.primary,
           child: IgnorePointer(ignoring: !enabled, child: content),
         ),
       ),
@@ -496,11 +502,15 @@ class PathTile extends StatelessWidget {
       trailing = SpringButton(
         builder: (states) => FilledButton.tonal(
           statesController: states,
+          style: const ButtonStyle(
+            padding: WidgetStatePropertyAll<EdgeInsetsGeometry>(
+              EdgeInsets.symmetric(horizontal: 14),
+            ),
+          ),
           onPressed: enabled ? onBrowse : null,
-          child: Text(
-            chooseLabel,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(chooseLabel, maxLines: 1),
           ),
         ),
       );
@@ -519,6 +529,8 @@ class PathTile extends StatelessWidget {
         icon: const Icon(Icons.edit_outlined),
       );
     }
+    final slotWidth = (44 + 4 * MediaQuery.textScalerOf(context).scale(15))
+        .clamp(104.0, 128.0);
     return SettingTile(
       title: title,
       subtitle: empty ? emptyLabel : value,
@@ -531,14 +543,16 @@ class PathTile extends StatelessWidget {
       dimTrailing: false,
       // Reserve the label slot while swapping controls. Otherwise a long
       // path rewraps on every frame as the action changes width.
-      trailing: SizedBox(
-        width: (44 + 4 * MediaQuery.textScalerOf(context).scale(15)).clamp(
-          104.0,
-          128.0,
+      trailing: ConstrainedBox(
+        constraints: BoxConstraints(
+          minWidth: slotWidth,
+          maxWidth: slotWidth,
+          minHeight: 48,
         ),
-        height: 48,
         child: Align(
           alignment: AlignmentDirectional.centerEnd,
+          widthFactor: 1,
+          heightFactor: 1,
           child: FadeThroughSwap(
             alignment: AlignmentDirectional.centerEnd,
             enterOffset: Offset.zero,
@@ -862,7 +876,11 @@ class _ConnectedButtonGroupState<T> extends State<ConnectedButtonGroup<T>>
         .where((entry) => !entry.exiting)
         .toList(growable: false);
     final activeCount = activeEntries.length;
-    final minWidth = widget.minSegmentWidth;
+    final textScale = (MediaQuery.textScalerOf(context).scale(14) / 14).clamp(
+      1.0,
+      2.0,
+    );
+    final minWidth = widget.minSegmentWidth * textScale;
     return LayoutBuilder(
       builder: (context, constraints) {
         if (!constraints.hasBoundedWidth) {
@@ -888,7 +906,7 @@ class _ConnectedButtonGroupState<T> extends State<ConnectedButtonGroup<T>>
         // their height instead of squeezing a departing grid item into the row.
         final entries = fits(_entries.length) ? _entries : activeEntries;
         final grid = !fits(activeCount)
-            ? _buildGrid(activeEntries, width)
+            ? _buildGrid(activeEntries, width, minWidth)
             : null;
         return AnimatedBuilder(
           animation: Listenable.merge(<Listenable>[
@@ -909,11 +927,12 @@ class _ConnectedButtonGroupState<T> extends State<ConnectedButtonGroup<T>>
     );
   }
 
-  Widget _buildGrid(List<_SegmentEntry<T>> entries, double width) {
-    final perRow = math.max(
-      1,
-      ((width + 8) / (widget.minSegmentWidth + 8)).floor(),
-    );
+  Widget _buildGrid(
+    List<_SegmentEntry<T>> entries,
+    double width,
+    double minWidth,
+  ) {
+    final perRow = math.max(1, ((width + 8) / (minWidth + 8)).floor());
     return Column(
       key: ValueKey((perRow, entries.length)),
       mainAxisSize: MainAxisSize.min,
@@ -1289,8 +1308,8 @@ class _ChoiceCardState extends State<ChoiceCard> {
         shape: selected
             ? (widget.selectedShape ?? MaterialShapes.cookie9Sided)
             : MaterialShapes.circle,
-        background: selected ? scheme.primary : scheme.surfaceContainerHighest,
-        foreground: selected ? scheme.onPrimary : scheme.onSurfaceVariant,
+        background: selected ? scheme.tertiary : scheme.surfaceContainerHighest,
+        foreground: selected ? scheme.onTertiary : scheme.onSurfaceVariant,
       ),
     );
     final indicator = FadeScaleSwitch(
@@ -1299,7 +1318,7 @@ class _ChoiceCardState extends State<ChoiceCard> {
             ? Icons.check_circle_rounded
             : Icons.radio_button_unchecked_rounded,
         key: ValueKey(selected),
-        color: selected ? scheme.primary : scheme.outline,
+        color: selected ? scheme.tertiary : scheme.outline,
       ),
     );
     return Semantics(
@@ -1318,7 +1337,7 @@ class _ChoiceCardState extends State<ChoiceCard> {
             final t = amount.clamp(0.0, 1.0);
             final fill = Color.lerp(
               groupItemColor(scheme),
-              scheme.primaryContainer,
+              scheme.tertiaryContainer,
               t,
             )!;
             final labels = Column(
@@ -1329,7 +1348,7 @@ class _ChoiceCardState extends State<ChoiceCard> {
                   style: theme.textTheme.titleMedium?.copyWith(
                     color: Color.lerp(
                       scheme.onSurface,
-                      scheme.onPrimaryContainer,
+                      scheme.onTertiaryContainer,
                       t,
                     ),
                   ),
@@ -1340,7 +1359,7 @@ class _ChoiceCardState extends State<ChoiceCard> {
                   style: theme.textTheme.bodyMedium?.copyWith(
                     color: Color.lerp(
                       scheme.onSurfaceVariant,
-                      scheme.onPrimaryContainer.withAlpha(204),
+                      scheme.onTertiaryContainer.withAlpha(204),
                       t,
                     ),
                   ),
@@ -2058,14 +2077,22 @@ class StatBlock extends StatelessWidget {
                   trigger: highlight ? value : null,
                   from: highlight ? 0.90 : 1,
                   animateOnMount: false,
-                  child: Text(
-                    value,
-                    maxLines: 1,
-                    style: theme.textTheme.headlineSmall?.copyWith(
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: -0.4,
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                      color: Color.lerp(scheme.onSurface, scheme.onTertiary, t),
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: AlignmentDirectional.centerStart,
+                    child: Text(
+                      value,
+                      maxLines: 1,
+                      style: theme.textTheme.headlineSmall?.copyWith(
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -0.4,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                        color: Color.lerp(
+                          scheme.onSurface,
+                          scheme.onTertiary,
+                          t,
+                        ),
+                      ),
                     ),
                   ),
                 ),

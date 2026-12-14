@@ -179,9 +179,8 @@ class _AuthorCreditsPageState extends State<AuthorCreditsPage> {
     if (!mounted) {
       return;
     }
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text(widget.strings.linkCopied)));
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(widget.strings.linkCopied)));
   }
 
   Future<void> _check() async {
@@ -444,9 +443,9 @@ class _AuthorCreditsPageState extends State<AuthorCreditsPage> {
             ),
             SliverPadding(
               padding: EdgeInsets.fromLTRB(
-                16,
+                16 + MediaQuery.paddingOf(context).left,
                 8,
-                16,
+                16 + MediaQuery.paddingOf(context).right,
                 28 + MediaQuery.paddingOf(context).bottom,
               ),
               sliver: SliverToBoxAdapter(

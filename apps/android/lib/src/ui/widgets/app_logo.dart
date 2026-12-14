@@ -95,18 +95,18 @@ class _ExpressiveAppLogoState extends State<ExpressiveAppLogo> {
       );
     }
 
+    Widget result = SizedBox.square(dimension: widget.size, child: logo);
     if (widget.semanticLabel != null && widget.semanticLabel!.isNotEmpty) {
-      logo = Semantics(
+      result = Semantics(
+        container: true,
         image: true,
-        button: widget.interactive,
-        onTap: widget.interactive ? _handleTap : null,
         label: widget.semanticLabel,
         excludeSemantics: true,
-        child: logo,
+        child: result,
       );
     }
 
-    return SizedBox.square(dimension: widget.size, child: logo);
+    return result;
   }
 }
 
@@ -249,9 +249,7 @@ class ExpressiveAppLogoPainter extends CustomPainter {
     final outerDiscPath = Path()
       ..addOval(Rect.fromCircle(center: discCenter, radius: _discR * scale));
     final spindleHolePath = Path()
-      ..addOval(
-        Rect.fromCircle(center: discCenter, radius: _spindleR * scale),
-      );
+      ..addOval(Rect.fromCircle(center: discCenter, radius: _spindleR * scale));
 
     final discPath = Path.combine(
       PathOperation.difference,

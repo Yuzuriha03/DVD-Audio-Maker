@@ -95,7 +95,7 @@ class _AudioSectionState extends State<AudioSection> {
       final DirectorySelection? picked = await controller.pickDirectory(
         current,
       );
-      if (picked == null) {
+      if (picked == null || picked.isEmpty) {
         return;
       }
       controller.update(() {
@@ -139,13 +139,13 @@ class _AudioSectionState extends State<AudioSection> {
           strings.modeExternal,
           strings.modeExternalDesc,
           Icons.drive_folder_upload_outlined,
-          MaterialShapes.clover4Leaf,
+          MaterialShapes.cookie9Sided,
         ),
         _ when mode.startsWith('mlp') => (
           strings.modeMlp,
           strings.modeMlpDesc,
           Icons.compress_rounded,
-          MaterialShapes.cookie9Sided,
+          MaterialShapes.clover4Leaf,
         ),
         // A loaded profile may hold a value outside the shared list; Rust
         // validation reports it when a task starts.
@@ -166,6 +166,8 @@ class _AudioSectionState extends State<AudioSection> {
     );
     final showDither = !imported && settings.bits == '16';
     final scheme = Theme.of(context).colorScheme;
+    final sampleRateIssue = imported ? null : controller.sampleRateIssue;
+    final bitsIssue = imported ? null : controller.bitsIssue;
 
     return PageColumn(
       children: <Widget>[
@@ -309,6 +311,10 @@ class _AudioSectionState extends State<AudioSection> {
                     key: const ValueKey<String>('sample-rate-tile'),
                     icon: Icons.speed_rounded,
                     title: strings.sampleRate,
+                    subtitle: sampleRateIssue,
+                    subtitleColor: sampleRateIssue == null
+                        ? null
+                        : scheme.error,
                     enabled: !imported,
                     dimBelow: false,
                     highlightPulse:
@@ -336,6 +342,8 @@ class _AudioSectionState extends State<AudioSection> {
                     key: const ValueKey<String>('bits-tile'),
                     icon: Icons.stacked_bar_chart_rounded,
                     title: strings.bits,
+                    subtitle: bitsIssue,
+                    subtitleColor: bitsIssue == null ? null : scheme.error,
                     enabled: !imported,
                     dimBelow: false,
                     highlightPulse: widget.focusTarget == AudioFocusTarget.bits

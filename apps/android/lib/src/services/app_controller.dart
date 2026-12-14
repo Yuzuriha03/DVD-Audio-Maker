@@ -271,6 +271,7 @@ class AppController extends ChangeNotifier {
     required this.platform,
     this.logFormatter = defaultLogFormatter,
     LineFormatter? lineFormatter,
+    this.bridgeInit,
     TaskBridgeRunner? bridgeRunProfile,
     ProfileIssueValidator? bridgeValidateProfile,
     ProfileIssueText? bridgeIssueMessage,
@@ -297,6 +298,7 @@ class AppController extends ChangeNotifier {
   final PlatformService platform;
   final LogFormatter logFormatter;
   final LineFormatter _lineFormatter;
+  final Future<void> Function()? bridgeInit;
   final TaskBridgeRunner _bridgeRunProfile;
   final ProfileIssueValidator _bridgeValidateProfile;
   final ProfileIssueText _bridgeIssueMessage;
@@ -321,6 +323,8 @@ class AppController extends ChangeNotifier {
   bool _rustBuildInFlight = false;
   bool _cleanupRunning = false;
   String? _initError;
+  String? _initErrorCode;
+  String _initErrorDetail = '';
   Timer? _pollTimer;
   Timer? _saveTimer;
   Timer? _elapsedTimer;
@@ -393,7 +397,54 @@ class AppController extends ChangeNotifier {
   String get message => _message;
   List<AppDiagnostic> get diagnostics => _diagnostics;
   bool get cancelRequested => _cancelRequested;
-  String? get initError => _initError;
+  String? get initError {
+    if (_initError != null) {
+      return _initError;
+    }
+    return switch (_initErrorCode) {
+      'font' => strings.initFontError(_initErrorDetail),
+      'paths' => strings.initPathsError,
+      _ => null,
+    };
+  }
+
+  bool get hasValidSampleRate =>
+      settings.audioMode == 'external' ||
+      settings.sampleRates.contains(settings.sampleRate);
+
+  bool get hasValidBits {
+    if (settings.audioMode == 'external') {
+      return true;
+    }
+    final allowed = settings.audioMode == 'lpcm'
+        ? settings.lpcmBits
+        : settings.mlpBits;
+    return allowed.contains(settings.bits);
+  }
+
+  String? get sampleRateIssue =>
+      hasValidSampleRate ? null : profileIssueMessage('invalid_sample_rate');
+
+  String? get bitsIssue =>
+      hasValidBits ? null : profileIssueMessage('invalid_bits');
+
+  String profileIssueMessage(String code) {
+    try {
+      final text = _bridgeIssueMessage(settings.language, code).trim();
+      if (text.isNotEmpty && text != code) {
+        return text;
+      }
+    } catch (_) {
+      // Fall back to localized Flutter copy when the native bridge is
+      // unavailable (for example in host widget tests).
+    }
+    return switch (code) {
+      'invalid_bits' => strings.invalidBits,
+      'invalid_sample_rate' => strings.invalidSampleRate,
+      _ => code,
+    };
+  }
+
   bool get isRunning => _phase == TaskPhase.running;
   bool get isCancelled => _phase == TaskPhase.cancelled;
 
@@ -461,12 +512,17 @@ class AppController extends ChangeNotifier {
     String? bridgeError;
     String? pathsError;
     Map<String, String>? paths;
+    final customBridgeInit = bridgeInit;
     await Future.wait<void>(<Future<void>>[
-      if (!_bridgeInitialized)
+      if (customBridgeInit != null || !_bridgeInitialized)
         () async {
           try {
-            await AppBridge.init();
-            _bridgeInitialized = true;
+            if (customBridgeInit != null) {
+              await customBridgeInit();
+            } else {
+              await AppBridge.init();
+              _bridgeInitialized = true;
+            }
           } catch (error) {
             bridgeError = error.toString();
           }
@@ -494,8 +550,11 @@ class AppController extends ChangeNotifier {
       if (fonts != null && fonts['path'] is String) {
         _runtimeFontsVerified = true;
       } else if (fonts != null && fonts['path'] is! String) {
-        final reason = fonts['error'] ?? 'unknown error';
-        _initError ??= 'Cannot install the bundled menu font: $reason';
+        final reason = (fonts['error'] ?? 'unknown error').toString();
+        if (_initError == null && _initErrorCode == null) {
+          _initErrorCode = 'font';
+          _initErrorDetail = reason;
+        }
       }
     } catch (error) {
       _initError ??= error.toString();
@@ -511,7 +570,9 @@ class AppController extends ChangeNotifier {
       settings.appWorkDir = build;
     } else {
       _runtimePathsReady = false;
-      _initError ??= 'Cannot access the app-private working directories';
+      if (_initError == null && _initErrorCode == null) {
+        _initErrorCode = 'paths';
+      }
     }
     _normalizeFontPaths();
     // Appearance only: never let the wallpaper color delay or block startup.
@@ -866,16 +927,12 @@ class AppController extends ChangeNotifier {
     _normalizeFontPaths();
     final validationError = _validateAction(action);
     if (validationError != null) {
-      _phase = TaskPhase.failure;
-      _progressText = '';
-      _message = validationError;
-      _logText = validationError;
-      _notify();
-      return TaskOutcome.failure(validationError);
+      return _failBeforeTask(validationError, action: action);
     }
     if (!_runtimePathsReady) {
       return _failBeforeTask(
-        _initError ?? 'Cannot access the app-private working directories',
+        initError ?? strings.initPathsError,
+        action: action,
       );
     }
     // Claim the running state before the first await so a double tap cannot
@@ -1150,9 +1207,18 @@ class AppController extends ChangeNotifier {
     });
   }
 
-  TaskOutcome _failBeforeTask(String message) {
+  TaskOutcome _failBeforeTask(String message, {String? action}) {
     _stopPolling();
     _elapsedTimer?.cancel();
+    _done = 0;
+    _total = 0;
+    _elapsedSeconds = 0;
+    _diagnostics = const <AppDiagnostic>[];
+    if (action != null) {
+      _failureAction = action;
+    } else if (_activeAction.isNotEmpty) {
+      _failureAction = _activeAction;
+    }
     _progressText = '';
     _cancelRequested = false;
     _phase = TaskPhase.failure;

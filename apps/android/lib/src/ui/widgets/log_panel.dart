@@ -180,10 +180,12 @@ class LogViewerPage extends StatefulWidget {
     super.key,
     required this.controller,
     this.issuesOnly = false,
+    this.onIssuesOnlyChanged,
   });
 
   final AppController controller;
   final bool issuesOnly;
+  final ValueChanged<bool>? onIssuesOnlyChanged;
 
   @override
   State<LogViewerPage> createState() => _LogViewerPageState();
@@ -191,6 +193,19 @@ class LogViewerPage extends StatefulWidget {
 
 class _LogViewerPageState extends State<LogViewerPage> {
   late bool _issuesOnly = widget.issuesOnly;
+
+  void _showSnackBar(BuildContext context, String message) {
+    final bottomInset = MediaQuery.paddingOf(context).bottom;
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        behavior: SnackBarBehavior.floating,
+        margin: EdgeInsets.fromLTRB(16, 0, 16, 84 + bottomInset),
+        content: Text(message),
+      ),
+    );
+  }
 
   Widget _toolbar(BuildContext context, String text) {
     final controller = widget.controller;
@@ -203,7 +218,11 @@ class _LogViewerPageState extends State<LogViewerPage> {
           label: strings.onlyIssues,
           selected: _issuesOnly,
           showLabel: true,
-          onPressed: () => setState(() => _issuesOnly = !_issuesOnly),
+          onPressed: () {
+            final next = !_issuesOnly;
+            setState(() => _issuesOnly = next);
+            widget.onIssuesOnlyChanged?.call(next);
+          },
         ),
         ExpressiveToolbarAction(
           icon: Icons.copy_rounded,
@@ -213,9 +232,7 @@ class _LogViewerPageState extends State<LogViewerPage> {
               : () async {
                   await Clipboard.setData(ClipboardData(text: text));
                   if (context.mounted) {
-                    ScaffoldMessenger.of(
-                      context,
-                    ).showSnackBar(SnackBar(content: Text(strings.logCopied)));
+                    _showSnackBar(context, strings.logCopied);
                   }
                 },
         ),
@@ -228,15 +245,11 @@ class _LogViewerPageState extends State<LogViewerPage> {
                   try {
                     final saved = await controller.exportLog();
                     if (context.mounted && saved) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text(strings.logExported)),
-                      );
+                      _showSnackBar(context, strings.logExported);
                     }
                   } catch (_) {
                     if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text(strings.logExportFailed)),
-                      );
+                      _showSnackBar(context, strings.logExportFailed);
                     }
                   }
                 },
@@ -248,6 +261,7 @@ class _LogViewerPageState extends State<LogViewerPage> {
   @override
   Widget build(BuildContext context) {
     final controller = widget.controller;
+    final bottomInset = MediaQuery.paddingOf(context).bottom;
     return AnimatedBuilder(
       animation: controller,
       builder: (context, _) {
@@ -277,11 +291,11 @@ class _LogViewerPageState extends State<LogViewerPage> {
                         emptyLabel: strings.logEmpty,
                         issuesOnly: _issuesOnly,
                         expand: true,
-                        contentPadding: const EdgeInsets.fromLTRB(
+                        contentPadding: EdgeInsets.fromLTRB(
                           14,
                           14,
                           14,
-                          96,
+                          96 + bottomInset,
                         ),
                       ),
                     ),

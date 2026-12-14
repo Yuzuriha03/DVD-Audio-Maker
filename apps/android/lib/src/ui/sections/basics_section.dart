@@ -232,14 +232,14 @@ class _BasicsSectionState extends State<BasicsSection> {
                   selected: settings.capacityOption,
                   onSelected: (value) => controller.update(() {
                     settings.capacity = switch (value) {
-                      'dvd9' => 1,
-                      'custom' => 2,
-                      _ => 0,
+                      'dvd9' => settings.catalog.dvd9Index,
+                      'custom' => settings.catalog.customIndex,
+                      _ => settings.catalog.dvd5Index,
                     };
                   }),
                 ),
                 AnimatedReveal(
-                  visible: settings.capacity == 2,
+                  visible: settings.capacity == settings.catalog.customIndex,
                   child: Padding(
                     padding: const EdgeInsets.only(top: 12),
                     child: SettingTextField(
@@ -274,18 +274,39 @@ class _BasicsSectionState extends State<BasicsSection> {
                       controller.update(() => settings.isoPrefix = value),
                 ),
               ),
-              SettingTile(
-                icon: Icons.format_list_numbered_rounded,
-                title: strings.groupTrackLimit,
-                trailing: NumberStepper(
-                  value: settings.groupTrackLimit,
-                  min: 1,
-                  max: 99,
-                  decreaseTooltip: strings.decrease,
-                  increaseTooltip: strings.increase,
-                  onChanged: (value) =>
-                      controller.update(() => settings.groupTrackLimit = value),
-                ),
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final textScale =
+                      MediaQuery.textScalerOf(context).scale(16) / 16;
+                  final compact =
+                      constraints.maxWidth <
+                      420 + 60 * (textScale - 1).clamp(0.0, 1.0);
+                  final stepper = NumberStepper(
+                    value: settings.groupTrackLimit,
+                    min: 1,
+                    max: 99,
+                    decreaseTooltip: strings.decrease,
+                    increaseTooltip: strings.increase,
+                    onChanged: (value) => controller.update(
+                      () => settings.groupTrackLimit = value,
+                    ),
+                  );
+                  return SettingTile(
+                    icon: Icons.format_list_numbered_rounded,
+                    title: strings.groupTrackLimit,
+                    trailing: compact ? null : stepper,
+                    below: compact
+                        ? Align(
+                            alignment: AlignmentDirectional.centerStart,
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: AlignmentDirectional.centerStart,
+                              child: stepper,
+                            ),
+                          )
+                        : null,
+                  );
+                },
               ),
               SwitchTile(
                 icon: Icons.folder_copy_outlined,
@@ -361,18 +382,26 @@ class ReadinessCard extends StatelessWidget {
         settings.externalDir.trim().isNotEmpty &&
         (settings.externalTreeUri.isNotEmpty ||
             settings.externalStagingPath.isNotEmpty);
+    final sampleRateIssue = external ? null : controller.sampleRateIssue;
+    final bitsIssue = external ? null : controller.bitsIssue;
+    final validSampleRate = sampleRateIssue == null;
+    final validBits = bitsIssue == null;
     final ready =
-        checks.every((check) => check.$3) && (!external || externalReady);
-    final chips = <(ReadinessTarget, String)>[
-      (ReadinessTarget.audioMode, _modeLabel(settings.audioMode)),
-      if (!external) ..._formatChips(),
+        checks.every((check) => check.$3) &&
+        (!external || externalReady) &&
+        validSampleRate &&
+        validBits;
+    final chips = <(ReadinessTarget, String, bool)>[
+      (ReadinessTarget.audioMode, _modeLabel(settings.audioMode), false),
+      if (!external) ..._formatChips(validSampleRate, validBits),
       (
         ReadinessTarget.discCapacity,
         settings.capacityOption == 'custom'
             ? formatGigabytes(settings.discBytes)
             : settings.capacityOption.toUpperCase(),
+        false,
       ),
-      if (settings.menu) (ReadinessTarget.menu, strings.tabMenu),
+      if (settings.menu) (ReadinessTarget.menu, strings.tabMenu, false),
     ];
     return SpringValue(
       value: ready ? 1 : 0,
@@ -452,7 +481,7 @@ class ReadinessCard extends StatelessWidget {
                   ),
                 ],
               ),
-              // The checklist collapses smoothly once every folder is chosen.
+              // The checklist collapses smoothly once every requirement is met.
               AnimatedReveal(
                 visible: !ready,
                 child: Column(
@@ -471,10 +500,32 @@ class ReadinessCard extends StatelessWidget {
                         foreground,
                       ),
                     ),
+                    AnimatedReveal(
+                      visible: !validSampleRate,
+                      child: _check(
+                        context,
+                        ReadinessTarget.sampleRate,
+                        sampleRateIssue ?? strings.sampleRate,
+                        false,
+                        foreground,
+                        error: true,
+                      ),
+                    ),
+                    AnimatedReveal(
+                      visible: !validBits,
+                      child: _check(
+                        context,
+                        ReadinessTarget.bits,
+                        bitsIssue ?? strings.bits,
+                        false,
+                        foreground,
+                        error: true,
+                      ),
+                    ),
                   ],
                 ),
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 12),
               FadeThroughSwap(
                 animateSize: true,
                 enterOffset: const Offset(0, 4),
@@ -490,11 +541,17 @@ class ReadinessCard extends StatelessWidget {
                   width: double.infinity,
                   child: Wrap(
                     spacing: 6,
-                    runSpacing: 6,
+                    runSpacing: 0,
                     children: [
-                      for (final (target, label) in chips)
+                      for (final (target, label, invalid) in chips)
                         if (label.isNotEmpty)
-                          _chip(context, target, label, chipFill, foreground),
+                          _chip(
+                            context,
+                            target,
+                            label,
+                            invalid ? scheme.errorContainer : chipFill,
+                            invalid ? scheme.onErrorContainer : foreground,
+                          ),
                     ],
                   ),
                 ),
@@ -511,75 +568,96 @@ class ReadinessCard extends StatelessWidget {
     ReadinessTarget target,
     String label,
     bool done,
-    Color foreground,
-  ) {
+    Color foreground, {
+    bool error = false,
+  }) {
     final scheme = Theme.of(context).colorScheme;
     final theme = Theme.of(context);
+    final textColor = error ? scheme.error : foreground;
+    final iconColor = error
+        ? scheme.error
+        : (done ? scheme.primary : scheme.outline);
+    final tap = onSelectTarget == null
+        ? null
+        : () {
+            HapticFeedback.selectionClick();
+            onSelectTarget!(target);
+          };
     return Padding(
       padding: const EdgeInsets.only(top: 2),
-      child: Material(
-        type: MaterialType.transparency,
-        child: InkWell(
-          key: ValueKey<String>('readiness-step-${target.name}'),
-          borderRadius: BorderRadius.circular(14),
-          splashColor: scheme.primary.withAlpha(28),
-          highlightColor: scheme.primary.withAlpha(18),
-          onTap: onSelectTarget == null
-              ? null
-              : () {
-                  HapticFeedback.selectionClick();
-                  onSelectTarget!(target);
-                },
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
-            child: SpringValue(
-              value: done ? 1 : 0,
-              spring: SpringCurve.defaultEffects,
-              child: FadeScaleSwitch(
-                child: Icon(
-                  done
-                      ? Icons.check_circle_rounded
-                      : Icons.radio_button_unchecked_rounded,
-                  key: ValueKey(done),
-                  size: 20,
-                  color: done ? scheme.primary : scheme.outline,
+      child: Semantics(
+        container: true,
+        button: tap != null,
+        checked: done,
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            key: ValueKey<String>('readiness-step-${target.name}'),
+            borderRadius: BorderRadius.circular(14),
+            splashColor: scheme.primary.withAlpha(28),
+            highlightColor: scheme.primary.withAlpha(18),
+            onTap: tap,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 48),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 8,
+                  vertical: 10,
                 ),
-              ),
-              builder: (context, value, icon) {
-                final progress = value.clamp(0.0, 1.0);
-                return Row(
-                  children: <Widget>[
-                    icon!,
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        label,
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: foreground,
-                          decoration: progress > 0
-                              ? TextDecoration.lineThrough
-                              : null,
-                          decorationColor: foreground.withAlpha(
-                            (128 * progress).round(),
+                child: SpringValue(
+                  value: done ? 1 : 0,
+                  spring: SpringCurve.defaultEffects,
+                  child: FadeScaleSwitch(
+                    child: Icon(
+                      error
+                          ? Icons.error_outline_rounded
+                          : done
+                          ? Icons.check_circle_rounded
+                          : Icons.radio_button_unchecked_rounded,
+                      key: ValueKey((error, done)),
+                      size: 20,
+                      color: iconColor,
+                    ),
+                  ),
+                  builder: (context, value, icon) {
+                    final progress = value.clamp(0.0, 1.0);
+                    return Row(
+                      children: <Widget>[
+                        icon!,
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            label,
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: textColor,
+                              decoration: progress > 0
+                                  ? TextDecoration.lineThrough
+                                  : null,
+                              decorationColor: foreground.withAlpha(
+                                (128 * progress).round(),
+                              ),
+                            ),
                           ),
                         ),
-                      ),
-                    ),
-                    if (onSelectTarget != null) ...<Widget>[
-                      const SizedBox(width: 8),
-                      Icon(
-                        Icons.chevron_right_rounded,
-                        size: 18,
-                        color: Color.lerp(
-                          scheme.primary,
-                          scheme.outline,
-                          progress,
-                        ),
-                      ),
-                    ],
-                  ],
-                );
-              },
+                        if (onSelectTarget != null) ...<Widget>[
+                          const SizedBox(width: 8),
+                          Icon(
+                            Icons.chevron_right_rounded,
+                            size: 18,
+                            color: error
+                                ? scheme.error
+                                : Color.lerp(
+                                    scheme.primary,
+                                    scheme.outline,
+                                    progress,
+                                  ),
+                          ),
+                        ],
+                      ],
+                    );
+                  },
+                ),
+              ),
             ),
           ),
         ),
@@ -596,29 +674,51 @@ class ReadinessCard extends StatelessWidget {
   ) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    return Material(
-      color: fill,
-      animationDuration: Duration.zero,
-      borderRadius: BorderRadius.circular(999),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        key: ValueKey<String>('readiness-chip-${target.name}'),
-        borderRadius: BorderRadius.circular(999),
-        splashColor: scheme.primary.withAlpha(32),
-        highlightColor: scheme.primary.withAlpha(20),
-        onTap: onSelectTarget == null
-            ? null
-            : () {
-                HapticFeedback.selectionClick();
-                onSelectTarget!(target);
-              },
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-          child: Text(
-            label,
-            style: theme.textTheme.labelMedium?.copyWith(
-              color: foreground,
-              fontWeight: FontWeight.w600,
+    final tap = onSelectTarget == null
+        ? null
+        : () {
+            HapticFeedback.selectionClick();
+            onSelectTarget!(target);
+          };
+    return Semantics(
+      container: true,
+      button: tap != null,
+      label: label,
+      onTap: tap,
+      excludeSemantics: true,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: tap,
+          child: Center(
+            widthFactor: 1,
+            heightFactor: 1,
+            child: Material(
+              color: fill,
+              animationDuration: Duration.zero,
+              borderRadius: BorderRadius.circular(999),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                key: ValueKey<String>('readiness-chip-${target.name}'),
+                borderRadius: BorderRadius.circular(999),
+                splashColor: scheme.primary.withAlpha(32),
+                highlightColor: scheme.primary.withAlpha(20),
+                onTap: tap,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
+                  child: Text(
+                    label,
+                    style: theme.textTheme.labelMedium?.copyWith(
+                      color: foreground,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
             ),
           ),
         ),
@@ -632,19 +732,36 @@ class ReadinessCard extends StatelessWidget {
       'lpcm' => strings.modeLpcm,
       'external' => strings.modeExternal,
       '' => '',
-      _ when mode.startsWith('mlp') => 'MLP',
+      _ when mode.startsWith('mlp') => strings.modeMlp,
       _ => mode,
     };
   }
 
-  List<(ReadinessTarget, String)> _formatChips() {
+  List<(ReadinessTarget, String, bool)> _formatChips(
+    bool validSampleRate,
+    bool validBits,
+  ) {
     final settings = controller.settings;
     final rateIndex = settings.sampleRates.indexOf(settings.sampleRate);
-    return <(ReadinessTarget, String)>[
+    final bits = settings.bits.trim();
+    final bitsIndex = settings.mlpBits.indexOf(bits);
+    final bitsLabel = bitsIndex >= 0
+        ? settings.bitDepthLabels[bitsIndex]
+        : (bits.isEmpty ? '' : '$bits bit');
+    return <(ReadinessTarget, String, bool)>[
       if (rateIndex >= 0)
-        (ReadinessTarget.sampleRate, settings.sampleRateLabels[rateIndex]),
-      if (settings.bits.isNotEmpty)
-        (ReadinessTarget.bits, '${settings.bits} bit'),
+        (
+          ReadinessTarget.sampleRate,
+          settings.sampleRateLabels[rateIndex],
+          !validSampleRate,
+        )
+      else if (settings.sampleRate.trim().isNotEmpty)
+        (
+          ReadinessTarget.sampleRate,
+          settings.sampleRate.trim(),
+          !validSampleRate,
+        ),
+      if (bitsLabel.isNotEmpty) (ReadinessTarget.bits, bitsLabel, !validBits),
     ];
   }
 }

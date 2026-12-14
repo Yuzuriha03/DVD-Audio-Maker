@@ -288,11 +288,15 @@ class _HomeScreenState extends State<HomeScreen> {
   }) {
     // Room below the content so the floating action button never covers the
     // last control on phones (Scaffold already reserves the navigation bar).
-    final padding = EdgeInsets.lerp(
+    final mediaPadding = MediaQuery.paddingOf(context);
+    final basePadding = EdgeInsets.lerp(
       const EdgeInsets.fromLTRB(16, 4, 16, 112),
       const EdgeInsets.fromLTRB(24, 4, 24, 36),
       railAmount,
     )!;
+    final padding =
+        basePadding +
+        EdgeInsets.only(left: mediaPadding.left, right: mediaPadding.right);
     final pageKey = _pageContentKey;
     final scroll = NotificationListener<ScrollNotification>(
       onNotification: (notification) {
@@ -323,7 +327,6 @@ class _HomeScreenState extends State<HomeScreen> {
                 icon: const Icon(Icons.settings_outlined),
                 onPressed: _openSettings,
               ),
-              const SizedBox(width: 4),
             ],
           ),
           SliverPadding(
@@ -1005,15 +1008,22 @@ class _PageSurface extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final media = MediaQuery.of(context).removePadding(removeBottom: true);
-    // Transfer the status inset from PageHeader to the rounded surface.
+    final rtl = Directionality.of(context) == TextDirection.rtl;
+    final endInset = rtl ? media.padding.left : media.padding.right;
+    // Transfer the status and trailing edge insets from the inner page to the
+    // rounded surface when the navigation rail is active.
     // Scaffold already reserves the visible portion of the bottom bar.
     final top = media.padding.top * amount;
-    final wide = media.removePadding(removeLeft: true, removeTop: true);
+    final wide = media.removePadding(
+      removeLeft: true,
+      removeRight: true,
+      removeTop: true,
+    );
     return Padding(
       padding: EdgeInsetsDirectional.fromSTEB(
         0,
         top + 8 * amount,
-        8 * amount,
+        (8 + endInset) * amount,
         (8 + bottomInset) * amount,
       ),
       child: ClipRRect(

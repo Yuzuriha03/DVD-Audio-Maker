@@ -1207,12 +1207,18 @@ class _HighlightPulseState extends State<HighlightPulse>
   late final AnimationController _controller = AnimationController(vsync: this);
   int _lastStartedPulse = 0;
 
+  bool _reducedMotion = false;
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (reduceMotion(context) ||
-        (widget.pulse > 0 && widget.pulse != _lastStartedPulse)) {
+    final reduced = reduceMotion(context);
+    final changed = reduced != _reducedMotion;
+    _reducedMotion = reduced;
+    if (widget.pulse > 0 && widget.pulse != _lastStartedPulse) {
       _lastStartedPulse = widget.pulse;
+      _startPulse();
+    } else if (changed && _controller.isAnimating) {
       _startPulse();
     }
   }
@@ -1227,8 +1233,11 @@ class _HighlightPulseState extends State<HighlightPulse>
   }
 
   void _startPulse() {
-    if (reduceMotion(context)) {
-      _controller.reset();
+    if (_reducedMotion) {
+      // Page switches complete immediately with reduced motion, so hold a
+      // static tint with no animated ramp or fade.
+      _controller.duration = _activeDuration;
+      _controller.forward(from: 0);
       return;
     }
     _controller.duration = widget.delay + _activeDuration;
@@ -1238,6 +1247,9 @@ class _HighlightPulseState extends State<HighlightPulse>
   double _intensity() {
     if (widget.pulse <= 0 || !_controller.isAnimating) {
       return 0;
+    }
+    if (_reducedMotion) {
+      return 1.0;
     }
     final totalMicros =
         (_controller.duration ?? _activeDuration).inMicroseconds;

@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
 import '../../services/app_controller.dart';
+import '../../theme/app_theme.dart';
 import '../widgets/adaptive_page_columns.dart';
 import '../widgets/expressive.dart';
 import '../widgets/log_panel.dart';
@@ -98,8 +99,15 @@ class _TaskSectionState extends State<TaskSection> {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         allowSnapshotting: false,
-        builder: (context) =>
-            LogViewerPage(controller: controller, issuesOnly: _issuesOnly),
+        builder: (context) => LogViewerPage(
+          controller: controller,
+          issuesOnly: _issuesOnly,
+          onIssuesOnlyChanged: (value) {
+            if (mounted && _issuesOnly != value) {
+              setState(() => _issuesOnly = value);
+            }
+          },
+        ),
       ),
     );
   }
@@ -303,18 +311,23 @@ class TaskStatusHero extends StatelessWidget {
         padding: const EdgeInsets.only(top: 6),
         child: Semantics(
           liveRegion: !running,
-          child: FadeThroughSwap(
-            alignment: Alignment.center,
-            enterOffset: const Offset(0, 4),
-            child: Text(
-              detail,
-              key: ValueKey((
-                phase,
-                running ? detail.replaceAll(_counter, '#') : detail,
-              )),
-              textAlign: TextAlign.center,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
+          child: AnimatedSize(
+            duration: springDuration(context, SpringCurve.defaultSpatial),
+            curve: SpringCurve.defaultSpatial,
+            alignment: Alignment.topCenter,
+            child: FadeThroughSwap(
+              alignment: Alignment.center,
+              enterOffset: const Offset(0, 4),
+              child: Text(
+                detail,
+                key: ValueKey((
+                  phase,
+                  running ? detail.replaceAll(_counter, '#') : detail,
+                )),
+                textAlign: TextAlign.center,
+                maxLines: running ? 1 : 3,
+                overflow: TextOverflow.ellipsis,
+              ),
             ),
           ),
         ),
@@ -340,6 +353,7 @@ class TaskStatusHero extends StatelessWidget {
         ),
       ],
     );
+    final canOpenOutput = controller.settings.finalTreeUri.isNotEmpty;
     final actions = FadeThroughSwap(
       animateSize: true,
       alignment: Alignment.center,
@@ -393,7 +407,7 @@ class TaskStatusHero extends StatelessWidget {
                 SpringButton(
                   builder: (states) => FilledButton.icon(
                     statesController: states,
-                    onPressed: onOpenOutput,
+                    onPressed: canOpenOutput ? onOpenOutput : null,
                     icon: const Icon(Icons.folder_open_rounded),
                     label: Text(strings.actionOpenOutput),
                   ),
@@ -402,7 +416,7 @@ class TaskStatusHero extends StatelessWidget {
                 SpringButton(
                   builder: (states) => OutlinedButton.icon(
                     statesController: states,
-                    onPressed: onOpenOutput,
+                    onPressed: canOpenOutput ? onOpenOutput : null,
                     icon: const Icon(Icons.folder_open_rounded),
                     label: Text(strings.actionOpenOutput),
                   ),
@@ -477,13 +491,20 @@ class TaskStatusHero extends StatelessWidget {
         animating: !controller.cancelRequested,
         semanticsLabel: strings.progressLabel,
         semanticsValue: strings.progressPercent(percent),
-        child: Text(
-          strings.progressPercent(percent),
-          style: Theme.of(context).textTheme.displaySmall?.copyWith(
-            color: scheme.onPrimaryContainer,
-            fontWeight: FontWeight.w800,
-            letterSpacing: -1.0,
-            fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              strings.progressPercent(percent),
+              maxLines: 1,
+              style: Theme.of(context).textTheme.displaySmall?.copyWith(
+                color: scheme.onPrimaryContainer,
+                fontWeight: FontWeight.w800,
+                letterSpacing: -1.0,
+                fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+              ),
+            ),
           ),
         ),
       );
@@ -491,13 +512,13 @@ class TaskStatusHero extends StatelessWidget {
     final (icon, shape, fill, ink) = switch (phase) {
       TaskPhase.success => (
         Icons.check_rounded,
-        MaterialShapes.sunny,
+        MaterialShapes.cookie12Sided,
         scheme.tertiary,
         scheme.onTertiary,
       ),
       TaskPhase.failure => (
         Icons.priority_high_rounded,
-        MaterialShapes.softBurst,
+        MaterialShapes.cookie4Sided,
         scheme.error,
         scheme.onError,
       ),
