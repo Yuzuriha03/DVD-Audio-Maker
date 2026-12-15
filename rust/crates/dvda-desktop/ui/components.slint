@@ -1764,7 +1764,8 @@ export component NumberBox inherits HorizontalLayout {
                 }
                 key-pressed(event) => {
                     if (!root.enabled || event.modifiers.shift) { return reject; }
-                    if (root.show-spinners && event.text == Key.Tab) {
+                    if (root.show-spinners && event.text == Key.Tab
+                        && !event.modifiers.control && !event.modifiers.meta && !event.modifiers.alt) {
                         root.skip-next-commit = true;
                         return reject;
                     }

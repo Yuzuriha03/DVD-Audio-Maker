@@ -170,13 +170,10 @@ fn check_with_timeout(
     if request.0.is_null() {
         return Err(network_error(NetworkStage::OpenRequest, cancel, deadline));
     }
-    let completion_context = Arc::as_ptr(&completion);
-    let context = completion_context.cast::<c_void>() as usize;
+    let callback_context = Arc::into_raw(Arc::clone(&completion));
+    let context = callback_context.cast::<c_void>() as usize;
     // WinHttpCloseHandle can return before its final status callback. The
     // callback owns this strong reference until HANDLE_CLOSING arrives.
-    unsafe {
-        Arc::increment_strong_count(completion_context);
-    }
     let context_size = u32::try_from(mem::size_of::<usize>()).unwrap_or(0);
     if unsafe {
         WinHttpSetOption(
@@ -188,7 +185,7 @@ fn check_with_timeout(
     } == 0
     {
         unsafe {
-            Arc::decrement_strong_count(completion_context);
+            drop(Arc::from_raw(callback_context));
         }
         return Err(network_error(
             NetworkStage::ConfigureRequest,
@@ -360,10 +357,10 @@ fn network_error_code(
 }
 
 fn network_error_detail(code: i32) -> String {
-    if (12_000..=12_199).contains(&code) {
-        if let Some(detail) = winhttp_error_message(code) {
-            return format!("{code}: {detail}");
-        }
+    if (12_000..=12_199).contains(&code)
+        && let Some(detail) = winhttp_error_message(code)
+    {
+        return format!("{code}: {detail}");
     }
     std::io::Error::from_raw_os_error(code).to_string()
 }
@@ -846,8 +843,8 @@ unsafe impl Sync for Completion {}
 impl Completion {
     fn new(cancel: &CancelSignal, deadline: Instant) -> Result<Self, UpdateCheckError> {
         ensure_active(cancel, deadline)?;
-        let event = Event(unsafe { CreateEventW(ptr::null(), 0, 0, ptr::null()) });
-        if event.0.is_null() {
+        let event = Event(unsafe { CreateEventW(ptr::null(), 0, 0, ptr::null()) } as usize);
+        if event.0 == 0 {
             return Err(network_error(
                 NetworkStage::ConfigureRequest,
                 cancel,
@@ -880,7 +877,7 @@ impl Completion {
         self.error.store(0, Ordering::Relaxed);
         self.value.store(0, Ordering::Relaxed);
         unsafe {
-            ResetEvent(self.event.0);
+            ResetEvent(self.event.raw());
         }
     }
 
@@ -906,7 +903,7 @@ impl Completion {
             ensure_active(cancel, deadline)?;
             let remaining = deadline.saturating_duration_since(Instant::now());
             let timeout = u32::try_from(remaining.as_millis().max(1)).unwrap_or(u32::MAX);
-            let handles = [self.event.0, cancel.event()];
+            let handles = [self.event.raw(), cancel.event()];
             let result = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, timeout) };
             if result == WAIT_CANCELLED {
                 return Err(UpdateCheckError::Cancelled);
@@ -931,18 +928,21 @@ impl Completion {
     }
 }
 
-struct Event(*mut c_void);
-
-// Win32 handles can be released from the WinHTTP teardown thread.
-unsafe impl Send for Event {}
+struct Event(usize);
 
 impl Drop for Event {
     fn drop(&mut self) {
-        if !self.0.is_null() {
+        if self.0 != 0 {
             unsafe {
-                CloseHandle(self.0);
+                CloseHandle(self.raw());
             }
         }
+    }
+}
+
+impl Event {
+    fn raw(&self) -> *mut c_void {
+        self.0 as *mut c_void
     }
 }
 
@@ -1013,7 +1013,7 @@ unsafe extern "system" fn http_status_callback(
     }
     completion.status.store(published_status, Ordering::Release);
     unsafe {
-        SetEvent(completion.event.0);
+        SetEvent(completion.event.raw());
     }
 }
 
@@ -1264,9 +1264,8 @@ mod tests {
             )
             .unwrap(),
         );
-        let raw = Arc::as_ptr(&completion);
+        let raw = Arc::into_raw(Arc::clone(&completion));
         unsafe {
-            Arc::increment_strong_count(raw);
             http_status_callback(
                 ptr::null_mut(),
                 raw.cast_mut().cast(),

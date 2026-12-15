@@ -335,7 +335,7 @@ fn archive_directory_with_stamp(path: &Path, stamp: u128) -> Result<PathBuf, Str
         }
         match fs::rename(path, &target) {
             Ok(()) => return Ok(target),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(format!("{}: {error}", path.display())),
         }
     }
