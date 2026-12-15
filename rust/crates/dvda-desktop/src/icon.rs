@@ -130,16 +130,39 @@ fn render_app_icon_buffer(
     high_contrast: Option<HighContrastPalette>,
     dark: bool,
 ) -> SharedPixelBuffer<Rgba8Pixel> {
+    render_app_icon_buffer_at_size(accent, high_contrast, dark, ICON_SIZE)
+}
+
+/// Render straight-alpha RGBA pixels at an exact physical pixel size for
+/// Win32 icon handles. GDI and the taskbar request different sizes at
+/// different display scales, so scaling one fixed bitmap blurs fine rings.
+pub(crate) fn render_app_icon_rgba(
+    accent: AccentPalette,
+    high_contrast: Option<HighContrastPalette>,
+    dark: bool,
+    size: u16,
+) -> Vec<u8> {
+    render_app_icon_buffer_at_size(accent, high_contrast, dark, size)
+        .as_bytes()
+        .to_vec()
+}
+
+fn render_app_icon_buffer_at_size(
+    accent: AccentPalette,
+    high_contrast: Option<HighContrastPalette>,
+    dark: bool,
+    size: u16,
+) -> SharedPixelBuffer<Rgba8Pixel> {
     let colors = IconColors::from_env(accent, high_contrast, dark);
-    let dim = u32::from(ICON_SIZE);
+    let dim = u32::from(size);
     let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(dim, dim);
     let bytes = buffer.make_mut_bytes();
-    let scale = CANVAS_SIZE / f32::from(ICON_SIZE);
+    let scale = CANVAS_SIZE / f32::from(size);
     let feather = 0.65 * scale;
 
-    for row in 0..ICON_SIZE {
-        let row_offset = usize::from(row) * usize::from(ICON_SIZE);
-        for col in 0..ICON_SIZE {
+    for row in 0..size {
+        let row_offset = usize::from(row) * usize::from(size);
+        for col in 0..size {
             let mut accum = [0.0_f32; 4];
             for (ox, oy) in SUBPIXEL_OFFSETS {
                 let sample_x = (f32::from(col) + ox) * scale;
@@ -480,7 +503,8 @@ mod tests {
     use super::*;
 
     fn pixel_at(buffer: &SharedPixelBuffer<Rgba8Pixel>, col: usize, row: usize) -> [u8; 4] {
-        let idx = (row * usize::from(ICON_SIZE) + col) * 4;
+        let stride = usize::try_from(buffer.width()).unwrap_or(usize::from(ICON_SIZE));
+        let idx = (row * stride + col) * 4;
         let bytes = buffer.as_bytes();
         [bytes[idx], bytes[idx + 1], bytes[idx + 2], bytes[idx + 3]]
     }
@@ -533,5 +557,36 @@ mod tests {
         // Inside the badge (between bars), color matches the High Contrast highlight.
         let badge_sample = pixel_at(&buffer, 86, 86);
         assert_eq!(badge_sample, [0x1A, 0xEB, 0xFF, 255]);
+    }
+
+    #[test]
+    fn physical_icon_sizes_render_the_same_geometry_without_stretching() {
+        let palette = AccentPalette::default_blue();
+        for size in [16_u16, 24, 32, 48, 256] {
+            let buffer = render_app_icon_buffer_at_size(palette, None, false, size);
+            assert_eq!(buffer.width(), u32::from(size));
+            assert_eq!(buffer.height(), u32::from(size));
+            let bytes = render_app_icon_rgba(palette, None, false, size);
+            assert_eq!(bytes.len(), usize::from(size) * usize::from(size) * 4);
+
+            let center = usize::from(size) / 2;
+            assert!(
+                pixel_at(&buffer, center, center)[3] < 32,
+                "spindle hole at {size}px: {:?}",
+                pixel_at(&buffer, center, center)
+            );
+            let badge = (usize::from(size) * 381 + 256) / 512;
+            assert_eq!(
+                pixel_at(&buffer, badge, badge)[3],
+                255,
+                "waveform badge at {size}px"
+            );
+        }
+    }
+
+    #[test]
+    fn zero_sized_renderer_does_not_panic() {
+        let buffer = render_app_icon_buffer_at_size(AccentPalette::default_blue(), None, false, 0);
+        assert_eq!((buffer.width(), buffer.height()), (0, 0));
     }
 }

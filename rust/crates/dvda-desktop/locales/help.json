@@ -24,8 +24,8 @@
   "DVDA_MENU_FONT": "留空使用内置 Noto CJK；也可选择 TTF、OTF 或 TTC 字体文件。",
   "DVDA_AUTHOR": "dvda-author-dev.exe，通常由发布包自动配置。",
   "DVDA_AUTHOR_SRC": "应包含 menu 子文件夹；发布包通常自动配置。",
-  "DVDA_KEEP_TMP": "仅在排查问题时启用，会占用额外磁盘空间。",
-  "DVDA_KEEP_INTERMEDIATE": "仅在排查问题时启用；启用后不复用之前的制作结果。",
+  "DVDA_KEEP_TMP": "仅在排查问题时启用。成功后保留临时文件；与“保留中间文件”任一启用时，任务会移至工作目录的 kept-task-* 文件夹，并停用制作结果复用。",
+  "DVDA_KEEP_INTERMEDIATE": "仅在排查问题时启用。成功后保留制作中间文件；与“保留临时文件”任一启用时，任务会移至工作目录的 kept-task-* 文件夹，并停用制作结果复用。",
   "DVDA_ALBUM_LIMIT": "留空处理全部专辑，仅用于诊断。",
   "DVDA_TITLE_MODE": "通常保留 album；诊断时可用 one 或正整数。"
 }

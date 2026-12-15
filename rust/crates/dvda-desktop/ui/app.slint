@@ -17,6 +17,7 @@ import {
     IconButton,
     InfoBar,
     LineEdit,
+    LogSelection,
     LogViewer,
     NavItem,
     NumberBox,
@@ -34,7 +35,7 @@ import {
     Switch,
 } from "components.slint";
 
-export { Theme }
+export { LogSelection, Theme }
 
 // A titled group of cards on a settings page.
 component Group inherits VerticalLayout {
@@ -145,6 +146,7 @@ export component AppWindow inherits Window {
     min-height: 560px;
     default-font-family: root.ui-font-family;
     default-font-size: 14px;
+    forward-focus: shortcut-focus;
     // Pure transparent base layer when native DWM Mica Alt (falling back to
     // Mica) is active so wallpaper tinting and active/inactive fallback states
     // render unimpeded.
@@ -164,7 +166,12 @@ export component AppWindow inherits Window {
     callback cancel-task();
     callback open-output();
     callback export-log();
+    callback jump-log-bottom();
     callback copy-log();
+    callback copy-log-selection(LogSelection);
+    callback log-hit-test(length, length, bool) -> LogSelection;
+    pure callback log-byte-count(string) -> int;
+    callback clear-log();
     callback refresh-logs();
     callback log-scrolled();
     callback open-licenses();
@@ -182,6 +189,10 @@ export component AppWindow inherits Window {
     in property <string> version: "v1.3.3";
     in property <string> ui-font-family: "Segoe UI Variable";
     in property <string> mono-font-family: "Cascadia Mono";
+    in property <string> stage-text: "";
+    in property <string> eta-text: "";
+    in property <bool> cleaning: false;
+    in property <bool> exporting-log: false;
     in-out property <int> language: 0;
     // 0 basics, 1 audio, 2 menu, 3 task, 4 about, 5 preferences
     in-out property <int> active-page: 0;
@@ -201,7 +212,11 @@ export component AppWindow inherits Window {
     in-out property <bool> keep-files: false;
     in-out property <int> audio-mode: 0;
     in-out property <int> rate-index: 3;
-    in-out property <int> bits-index: 2;
+    // The selected sample bit depth itself (16, 20 or 24). Keeping the value
+    // instead of a list index prevents LPCM and MLP from writing each other's
+    // bit depths when the user switches between them.
+    in-out property <int> bits-value: 24;
+    property <int> bits-option-index: 2;
     in-out property <bool> dither: true;
     in-out property <string> import-folder: "";
     in-out property <bool> menu-enabled: true;
@@ -222,10 +237,13 @@ export component AppWindow inherits Window {
     in-out property <string> activity-text: "";
     in-out property <string> elapsed-text: "00:00:00";
     in-out property <int> problem-count: 0;
-    in-out property <string> log-text: "";
+    in property <[string]> log-blocks;
     in-out property <int> log-mode: 0;
     in-out property <bool> issues-only: false;
     in-out property <bool> live-log: true;
+    in-out property <string> log-query: "";
+    in-out property <bool> wrap-log: false;
+    in-out property <bool> log-autoscroll-paused: false;
     in-out property <bool> checking-updates: false;
     in-out property <string> update-version: "";
     in-out property <bool> dialog-open: false;
@@ -234,6 +252,7 @@ export component AppWindow inherits Window {
     in-out property <string> dialog-primary-label: "";
     in-out property <string> dialog-secondary-label: "";
     in-out property <bool> dialog-show-secondary: false;
+    in-out property <bool> dialog-destructive: false;
     in-out property <string> toast-text: "";
     in-out property <bool> toast-visible: false;
 
@@ -243,12 +262,17 @@ export component AppWindow inherits Window {
     property <bool> auto-compact: root.width < 960px;
     property <bool> compact: root.pane-override ? root.pane-manual-compact : root.auto-compact;
     property <length> pane-width: root.compact ? 56px : 280px;
-    property <length> gutter: max(Theme.page-padding, (root.width - nav-pane.width - Theme.content-max-width) / 2);
-    property <length> content-width: root.width - nav-pane.width - 2 * root.gutter;
+    private property <bool> pane-overlay: root.auto-compact && !root.compact;
+    // A narrow window keeps the compact rail's 56px column. Expanding the
+    // pane overlays the content as a WinUI NavigationView overlay instead of
+    // squeezing editors and status controls into an unusably narrow column.
+    property <length> reserved-pane-width: root.compact || root.auto-compact ? 56px : 280px;
+    property <length> gutter: max(Theme.page-padding, (root.width - root.reserved-pane-width - Theme.content-max-width) / 2);
+    property <length> content-width: root.width - root.reserved-pane-width - 2 * root.gutter;
     property <bool> log-toolbar-wide: root.content-width >= 900px;
     property <bool> form-enabled: !root.busy && !root.dialog-open;
     property <bool> show-command-bar: root.busy || (root.active-page != 4 && root.active-page != 5);
-    property <bool> last-format-lpcm: false;
+    private property <bool> log-paused: !root.live-log || root.log-autoscroll-paused;
     property <string> state-label: root.cancelling
         ? root.lookup("state_stopping", root.language)
         : root.status-kind == 1
@@ -266,7 +290,7 @@ export component AppWindow inherits Window {
     private property <bool> dialog-key-focus: false;
 
     public function focus-dialog() {
-        root.dialog-focused-button = 0;
+        root.dialog-focused-button = root.dialog-destructive && root.dialog-show-secondary ? 1 : 0;
         root.dialog-key-focus = false;
         dialog-focus.focus();
     }
@@ -288,7 +312,21 @@ export component AppWindow inherits Window {
     }
 
     public function scroll-log-to-bottom() {
-        log-output.content-y = -root.log-max-scroll();
+        log-output.follow-bottom();
+    }
+
+    public function clear-log-selection() {
+        log-output.clear-selection();
+    }
+
+    public function log-selection-active() -> bool {
+        log-output.selecting
+    }
+
+    private function scroll-dialog(delta: length) {
+        let max_offset = max(0px, message-input.preferred-height - message-scroll.visible-height);
+        let current = -message-scroll.content-y;
+        message-scroll.content-y = -clamp(current + delta, 0px, max_offset);
     }
 
     changed auto-compact => {
@@ -299,33 +337,112 @@ export component AppWindow inherits Window {
     }
     changed dialog-open => {
         if root.dialog-open {
+            message-scroll.content-y = 0px;
+            root.focus-dialog();
+        } else {
+            shortcut-focus.focus();
+        }
+    }
+    changed dialog-destructive => {
+        if root.dialog-open {
             root.focus-dialog();
         }
     }
+    changed dialog-message => {
+        message-scroll.content-y = 0px;
+    }
     changed audio-mode => {
-        if audio-mode == 0 {
-            last-format-lpcm = false;
-        } else if audio-mode == 1 {
-            last-format-lpcm = true;
-            if bits-index > 1 {
-                bits-index = 1;
+        if root.audio-mode == 1 {
+            if root.bits-value != 16 {
+                root.bits-value = 24;
             }
+        } else if root.bits-value != 16 && root.bits-value != 20 && root.bits-value != 24 {
+            root.bits-value = 16;
+        }
+        root.bits-option-index = root.bits-value == 16
+            ? 0
+            : root.audio-mode == 1
+                ? 1
+                : root.bits-value == 20 ? 1 : 2;
+    }
+    changed bits-value => {
+        root.bits-option-index = root.bits-value == 16
+            ? 0
+            : root.audio-mode == 1
+                ? 1
+                : root.bits-value == 20 ? 1 : 2;
+    }
+    changed bits-option-index => {
+        root.bits-value = root.audio-mode == 1
+            ? (root.bits-option-index == 0 ? 16 : 24)
+            : (root.bits-option-index == 0 ? 16 : (root.bits-option-index == 1 ? 20 : 24));
+    }
+    changed active-page => {
+        if root.active-page == 3 {
+            root.refresh-logs();
         }
     }
 
+    shortcut-focus := FocusScope {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
+        key-pressed(event) => {
+            if root.dialog-open {
+                reject
+            } else if event.modifiers.control && !event.repeat {
+                if event.text == "o" || event.text == "O" {
+                    if root.form-enabled { root.open-profile(); }
+                    return accept;
+                }
+                if event.text == "s" || event.text == "S" {
+                    if root.form-enabled { root.save-profile(); }
+                    return accept;
+                }
+                if event.text == "1" { root.active-page = 0; return accept; }
+                if event.text == "2" { root.active-page = 1; return accept; }
+                if event.text == "3" { root.active-page = 2; return accept; }
+                if event.text == "4" { root.active-page = 3; return accept; }
+                if event.text == "5" { root.active-page = 4; return accept; }
+                if event.text == "6" { root.active-page = 5; return accept; }
+                reject
+            } else if event.text == Key.F5 && !event.repeat {
+                if root.active-page == 4 {
+                    root.check-updates();
+                } else {
+                    root.refresh-logs();
+                }
+                return accept;
+            } else if event.text == Key.Escape && root.pane-overlay && !event.repeat {
+                root.pane-manual-compact = true;
+                root.pane-override = true;
+                return accept;
+            } else {
+                reject
+            }
+        }
+
     // Positioned explicitly so the responsive pane width and page gutter, which
     // depend on the window width, do not feed back into the window constraints.
-    HorizontalLayout {
+    Rectangle {
         x: 0px;
         y: 0px;
         width: root.width;
         height: root.height;
-        spacing: 0px;
 
         // WinUI 3 NavigationView left rail
         nav-pane := Rectangle {
+            x: 0px;
+            y: 0px;
             width: root.pane-width;
+            height: root.height;
+            z: 10;
             clip: true;
+            background: Theme.pane-background;
+            drop-shadow-blur: root.pane-overlay ? 24px : 0px;
+            drop-shadow-offset-x: root.pane-overlay ? 6px : 0px;
+            drop-shadow-color: Theme.shadow;
             animate width { duration: Theme.motion-pane; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
             VerticalLayout {
                 padding-top: 10px;
@@ -373,7 +490,7 @@ export component AppWindow inherits Window {
                     label: root.lookup("start", root.language);
                     selected: root.active-page == 0;
                     compact: root.compact;
-                    enabled: !root.busy && !root.dialog-open;
+                    enabled: !root.dialog-open;
                     activated => { root.active-page = 0; }
                 }
                 nav-audio := NavItem {
@@ -382,7 +499,7 @@ export component AppWindow inherits Window {
                     label: root.lookup("audio", root.language);
                     selected: root.active-page == 1;
                     compact: root.compact;
-                    enabled: !root.busy && !root.dialog-open;
+                    enabled: !root.dialog-open;
                     activated => { root.active-page = 1; }
                 }
                 nav-menu := NavItem {
@@ -391,7 +508,7 @@ export component AppWindow inherits Window {
                     label: root.lookup("menu", root.language);
                     selected: root.active-page == 2;
                     compact: root.compact;
-                    enabled: !root.busy && !root.dialog-open;
+                    enabled: !root.dialog-open;
                     activated => { root.active-page = 2; }
                 }
                 nav-task := NavItem {
@@ -436,13 +553,17 @@ export component AppWindow inherits Window {
 
         // Content layer (8px top-left corner radius over Mica Alt base)
         content-area := Rectangle {
-            horizontal-stretch: 1;
+            x: root.reserved-pane-width;
+            y: 0px;
+            width: root.width - root.reserved-pane-width;
+            height: root.height;
             background: Theme.layer;
             border-top-left-radius: Theme.radius-overlay;
             border-width: 1px;
             border-color: Theme.layer-stroke;
             clip: true;
             animate background, border-color { duration: Theme.motion-normal; easing: ease-out; }
+            animate x, width { duration: Theme.motion-pane; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
 
             VerticalLayout {
                 spacing: 0px;
@@ -461,7 +582,7 @@ export component AppWindow inherits Window {
                             action-label: root.lookup("update_download", root.language);
                             close-label: root.lookup("close_notice", root.language);
                             closable: true;
-                            enabled: !root.dialog-open;
+                            enabled: !root.dialog-open && !root.checking-updates;
                             action => { root.download-update(); }
                             closed => { root.update-version = ""; }
                         }
@@ -488,6 +609,10 @@ export component AppWindow inherits Window {
                                 text <=> root.source;
                                 placeholder: "FLAC / M4A";
                                 browse-label: root.lookup("browse", root.language);
+                                cut-label: root.lookup("edit_cut", root.language);
+                                copy-label: root.lookup("edit_copy", root.language);
+                                paste-label: root.lookup("edit_paste", root.language);
+                                select-all-label: root.lookup("edit_select_all", root.language);
                                 enabled: root.form-enabled;
                                 browse => { root.browse-target("source"); }
                             }
@@ -498,6 +623,10 @@ export component AppWindow inherits Window {
                                 text <=> root.final-dir;
                                 placeholder: "ISO";
                                 browse-label: root.lookup("browse", root.language);
+                                cut-label: root.lookup("edit_cut", root.language);
+                                copy-label: root.lookup("edit_copy", root.language);
+                                paste-label: root.lookup("edit_paste", root.language);
+                                select-all-label: root.lookup("edit_select_all", root.language);
                                 enabled: root.form-enabled;
                                 browse => { root.browse-target("final"); }
                             }
@@ -514,17 +643,22 @@ export component AppWindow inherits Window {
                                     text <=> root.disc-title;
                                     enabled: root.form-enabled;
                                     accessible-label: root.lookup("title", root.language);
+                                    cut-label: root.lookup("edit_cut", root.language);
+                                    copy-label: root.lookup("edit_copy", root.language);
+                                    paste-label: root.lookup("edit_paste", root.language);
+                                    select-all-label: root.lookup("edit_select_all", root.language);
                                 }
                             }
                             VerticalLayout {
                                 spacing: 0px;
-                                SettingsCard {
+                                StackedCard {
                                     icon: @image-url("icons/capacity.svg");
                                     title: root.lookup("capacity", root.language);
                                     description: root.field-help("DVDA_DISC_BYTES", root.language);
                                     enabled: root.form-enabled;
                                     Segmented {
-                                        width: 360px;
+                                        horizontal-stretch: 1;
+                                        max-width: 460px;
                                         segment-min-width: 96px;
                                         label: root.lookup("capacity", root.language);
                                         model: [root.lookup("dvd5", root.language), root.lookup("dvd9", root.language), root.lookup("custom", root.language)];
@@ -544,9 +678,16 @@ export component AppWindow inherits Window {
                                             show-spinners: false;
                                             text <=> root.custom-bytes;
                                             valid: root.valid-number(root.custom-bytes, 2);
-                                            range-hint: "0 – 10,000,000,000";
+                                            range-hint: "1 – 10,000,000,000";
                                             label: root.lookup("custom_bytes", root.language);
                                             enabled: root.form-enabled;
+                                            increment-label: root.lookup("increment", root.language);
+                                            decrement-label: root.lookup("decrement", root.language);
+                                            cut-label: root.lookup("edit_cut", root.language);
+                                            copy-label: root.lookup("edit_copy", root.language);
+                                            paste-label: root.lookup("edit_paste", root.language);
+                                            select-all-label: root.lookup("edit_select_all", root.language);
+                                            committed => { root.custom-bytes = root.step-number(root.custom-bytes, 2, 0); }
                                         }
                                     }
                                 }
@@ -565,6 +706,10 @@ export component AppWindow inherits Window {
                                     description: root.field-help("DVDA_BUILD_DIR", root.language);
                                     text <=> root.work-dir;
                                     browse-label: root.lookup("browse", root.language);
+                                    cut-label: root.lookup("edit_cut", root.language);
+                                    copy-label: root.lookup("edit_copy", root.language);
+                                    paste-label: root.lookup("edit_paste", root.language);
+                                    select-all-label: root.lookup("edit_select_all", root.language);
                                     enabled: root.form-enabled;
                                     browse => { root.browse-target("work"); }
                                 }
@@ -580,6 +725,10 @@ export component AppWindow inherits Window {
                                         text <=> root.iso-prefix;
                                         enabled: root.form-enabled;
                                         accessible-label: root.lookup("iso_prefix", root.language);
+                                        cut-label: root.lookup("edit_cut", root.language);
+                                        copy-label: root.lookup("edit_copy", root.language);
+                                        paste-label: root.lookup("edit_paste", root.language);
+                                        select-all-label: root.lookup("edit_select_all", root.language);
                                     }
                                 }
                                 RowDivider { }
@@ -596,7 +745,14 @@ export component AppWindow inherits Window {
                                         range-hint: "1 – 99";
                                         label: root.lookup("group_limit", root.language);
                                         enabled: root.form-enabled;
+                                        increment-label: root.lookup("increment", root.language);
+                                        decrement-label: root.lookup("decrement", root.language);
+                                        cut-label: root.lookup("edit_cut", root.language);
+                                        copy-label: root.lookup("edit_copy", root.language);
+                                        paste-label: root.lookup("edit_paste", root.language);
+                                        select-all-label: root.lookup("edit_select_all", root.language);
                                         step(delta) => { root.group-limit = root.step-number(root.group-limit, 0, delta); }
+                                        committed => { root.group-limit = root.step-number(root.group-limit, 0, 0); }
                                     }
                                 }
                                 RowDivider { }
@@ -672,6 +828,10 @@ export component AppWindow inherits Window {
                                         description: root.field-help("DVDA_MLP_EXTERNAL_DIR", root.language);
                                         text <=> root.import-folder;
                                         browse-label: root.lookup("browse", root.language);
+                                        cut-label: root.lookup("edit_cut", root.language);
+                                        copy-label: root.lookup("edit_copy", root.language);
+                                        paste-label: root.lookup("edit_paste", root.language);
+                                        select-all-label: root.lookup("edit_select_all", root.language);
                                         enabled: root.form-enabled;
                                         browse => { root.browse-target("import"); }
                                     }
@@ -702,17 +862,17 @@ export component AppWindow inherits Window {
                                     description: root.field-help("DVDA_MLP_BITS", root.language);
                                     enabled: root.form-enabled && root.audio-mode != 2;
                                     Segmented {
-                                        width: (root.audio-mode == 1 || (root.audio-mode == 2 && root.last-format-lpcm)) ? 180px : 264px;
+                                        width: root.audio-mode == 1 ? 180px : 264px;
                                         animate width { duration: Theme.motion-pane; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
                                         segment-min-width: 80px;
                                         label: root.lookup("bits", root.language);
-                                        model: (root.audio-mode == 1 || (root.audio-mode == 2 && root.last-format-lpcm)) ? ["16 bit", "24 bit"] : ["16 bit", "20 bit", "24 bit"];
-                                        current-index <=> root.bits-index;
+                                        model: root.audio-mode == 1 ? ["16 bit", "24 bit"] : ["16 bit", "20 bit", "24 bit"];
+                                        current-index <=> root.bits-option-index;
                                         enabled: root.form-enabled && root.audio-mode != 2;
                                     }
                                 }
                                 Reveal {
-                                    open: root.audio-mode != 2 && root.bits-index == 0;
+                                    open: root.audio-mode != 2 && root.bits-value == 16;
                                     top-gap: Theme.card-gap;
                                     SettingsCard {
                                         icon: @image-url("icons/wave.svg");
@@ -759,10 +919,10 @@ export component AppWindow inherits Window {
                                         icon: @image-url("icons/image.svg");
                                         title: root.lookup("stills", root.language);
                                         description: root.field-help("DVDA_MENU_STILLPICS", root.language);
-                                        enabled: root.form-enabled;
+                                        enabled: root.form-enabled && root.menu-enabled;
                                         Switch {
                                             checked <=> root.stills;
-                                            enabled: root.form-enabled;
+                                            enabled: root.form-enabled && root.menu-enabled;
                                             accessible-label: root.lookup("stills", root.language);
                                         }
                                     }
@@ -770,29 +930,36 @@ export component AppWindow inherits Window {
                                         icon: @image-url("icons/list.svg");
                                         title: root.lookup("tracks", root.language);
                                         description: root.field-help("DVDA_MENU_TRACKS_PER_PAGE", root.language);
-                                        enabled: root.form-enabled;
+                                        enabled: root.form-enabled && root.menu-enabled;
                                         NumberBox {
                                             input-width: 88px;
                                             text <=> root.tracks-per-page;
                                             valid: root.valid-number(root.tracks-per-page, 1);
                                             range-hint: "1 – 32";
                                             label: root.lookup("tracks", root.language);
-                                            enabled: root.form-enabled;
+                                            enabled: root.form-enabled && root.menu-enabled;
+                                            increment-label: root.lookup("increment", root.language);
+                                            decrement-label: root.lookup("decrement", root.language);
+                                            cut-label: root.lookup("edit_cut", root.language);
+                                            copy-label: root.lookup("edit_copy", root.language);
+                                            paste-label: root.lookup("edit_paste", root.language);
+                                            select-all-label: root.lookup("edit_select_all", root.language);
                                             step(delta) => { root.tracks-per-page = root.step-number(root.tracks-per-page, 1, delta); }
+                                            committed => { root.tracks-per-page = root.step-number(root.tracks-per-page, 1, 0); }
                                         }
                                     }
                                     SettingsCard {
                                         icon: @image-url("icons/contrast.svg");
                                         title: root.lookup("cover", root.language);
                                         description: root.field-help("DVDA_MENU_COVER_DIM", root.language);
-                                        enabled: root.form-enabled;
+                                        enabled: root.form-enabled && root.menu-enabled;
                                         FluentSlider {
                                             value <=> root.cover-dim-value;
                                             minimum: 0;
                                             maximum: 100;
                                             suffix: "%";
                                             label: root.lookup("cover", root.language);
-                                            enabled: root.form-enabled;
+                                            enabled: root.form-enabled && root.menu-enabled;
                                             edited(val) => { root.cover-dim = "\{val}"; }
                                         }
                                     }
@@ -800,14 +967,14 @@ export component AppWindow inherits Window {
                                         icon: @image-url("icons/tv.svg");
                                         title: root.lookup("norm", root.language);
                                         description: root.field-help("DVDA_MENU_NORM", root.language);
-                                        enabled: root.form-enabled;
+                                        enabled: root.form-enabled && root.menu-enabled;
                                         Segmented {
                                             horizontal-stretch: 1;
                                             segment-min-width: 120px;
                                             label: root.lookup("norm", root.language);
                                             model: [root.lookup("norm_pal", root.language), root.lookup("norm_secam", root.language), root.lookup("norm_ntsc", root.language)];
                                             current-index <=> root.norm-index;
-                                            enabled: root.form-enabled;
+                                            enabled: root.form-enabled && root.menu-enabled;
                                         }
                                     }
                                     VerticalLayout {
@@ -816,6 +983,7 @@ export component AppWindow inherits Window {
                                             icon: @image-url("icons/font.svg");
                                             title: root.lookup("advanced", root.language);
                                             description: root.lookup("advanced_desc_menu", root.language);
+                                            animated: false;
                                             enabled: !root.dialog-open;
                                             PathCard {
                                                 flat: true;
@@ -825,7 +993,11 @@ export component AppWindow inherits Window {
                                                 text <=> root.font-sc;
                                                 placeholder: "Noto CJK";
                                                 browse-label: root.lookup("browse", root.language);
-                                                enabled: root.form-enabled;
+                                                cut-label: root.lookup("edit_cut", root.language);
+                                                copy-label: root.lookup("edit_copy", root.language);
+                                                paste-label: root.lookup("edit_paste", root.language);
+                                                select-all-label: root.lookup("edit_select_all", root.language);
+                                                enabled: root.form-enabled && root.menu-enabled;
                                                 browse => { root.browse-target("font-sc"); }
                                             }
                                             RowDivider { }
@@ -836,7 +1008,11 @@ export component AppWindow inherits Window {
                                                 text <=> root.font-jp;
                                                 placeholder: "Noto CJK";
                                                 browse-label: root.lookup("browse", root.language);
-                                                enabled: root.form-enabled;
+                                                cut-label: root.lookup("edit_cut", root.language);
+                                                copy-label: root.lookup("edit_copy", root.language);
+                                                paste-label: root.lookup("edit_paste", root.language);
+                                                select-all-label: root.lookup("edit_select_all", root.language);
+                                                enabled: root.form-enabled && root.menu-enabled;
                                                 browse => { root.browse-target("font-jp"); }
                                             }
                                             RowDivider { }
@@ -847,7 +1023,11 @@ export component AppWindow inherits Window {
                                                 text <=> root.font-kr;
                                                 placeholder: "Noto CJK";
                                                 browse-label: root.lookup("browse", root.language);
-                                                enabled: root.form-enabled;
+                                                cut-label: root.lookup("edit_cut", root.language);
+                                                copy-label: root.lookup("edit_copy", root.language);
+                                                paste-label: root.lookup("edit_paste", root.language);
+                                                select-all-label: root.lookup("edit_select_all", root.language);
+                                                enabled: root.form-enabled && root.menu-enabled;
                                                 browse => { root.browse-target("font-kr"); }
                                             }
                                         }
@@ -863,10 +1043,17 @@ export component AppWindow inherits Window {
                         opacity: root.active-page == 3 ? 1 : 0;
                         clip: true;
                         animate opacity { duration: Theme.motion-normal; easing: ease-out; }
-                        VerticalLayout {
+                        task-scroll := ScrollView {
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width;
+                            height: parent.height;
+                            content-width: task-scroll.visible-width;
+                            task-content := VerticalLayout {
                             y: root.active-page == 3 ? 0px : 18px;
                             animate y { duration: Theme.motion-slow; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
-                            height: parent.height;
+                            width: task-scroll.visible-width;
+                            min-height: task-scroll.visible-height;
                             padding-left: root.active-page == 3 ? root.gutter : Theme.page-padding;
                             padding-right: root.active-page == 3 ? root.gutter : Theme.page-padding;
                             padding-top: 24px;
@@ -889,8 +1076,28 @@ export component AppWindow inherits Window {
                                     font-size: Theme.body;
                                     wrap: word-wrap;
                                 }
+                                if root.stage-text != "" : HorizontalLayout {
+                                    spacing: 10px;
+                                    Text {
+                                        text: root.stage-text;
+                                        color: Theme.accent-text;
+                                        font-size: Theme.caption;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                        horizontal-stretch: 1;
+                                        accessible-live-region: polite;
+                                    }
+                                    if root.eta-text != "" : Text {
+                                        text: root.eta-text;
+                                        color: Theme.text-secondary;
+                                        font-size: Theme.caption;
+                                        vertical-alignment: center;
+                                    }
+                                }
                             }
-                            HorizontalLayout {
+                            GridLayout {
+                                columns: root.content-width >= 640px ? 4 : 2;
                                 spacing: 8px;
                                 StatTile {
                                     horizontal-stretch: 1;
@@ -943,8 +1150,10 @@ export component AppWindow inherits Window {
                                         padding-top: 10px;
                                         padding-bottom: 10px;
                                         spacing: 10px;
-                                        HorizontalLayout {
-                                            spacing: 16px;
+                                        GridLayout {
+                                            columns: root.content-width >= 760px ? 2 : 1;
+                                            spacing-horizontal: 12px;
+                                            spacing-vertical: 8px;
                                             Segmented {
                                                 width: 220px;
                                                 segment-min-width: 96px;
@@ -954,42 +1163,75 @@ export component AppWindow inherits Window {
                                                 enabled: !root.dialog-open;
                                                 selected(_) => { root.refresh-logs(); }
                                             }
-                                            if root.log-toolbar-wide : Switch {
-                                                text: root.lookup("issues", root.language);
-                                                checked <=> root.issues-only;
-                                                enabled: !root.dialog-open && root.log-mode == 0;
-                                                toggled => { root.refresh-logs(); }
-                                            }
-                                            if root.log-toolbar-wide : Switch {
-                                                text: root.lookup("live", root.language);
-                                                checked <=> root.live-log;
-                                                enabled: !root.dialog-open;
-                                                toggled => { root.refresh-logs(); }
-                                            }
-                                            Rectangle { horizontal-stretch: 1; }
                                             HorizontalLayout {
+                                                horizontal-stretch: 1;
                                                 spacing: 8px;
+                                                alignment: end;
+                                                if root.exporting-log : VerticalLayout {
+                                                    alignment: center;
+                                                    Spinner { width: 18px; height: 18px; indeterminate: true; }
+                                                }
                                                 Button {
                                                     text: root.lookup("copy", root.language);
                                                     icon: @image-url("icons/copy.svg");
                                                     icon-size: 16px;
                                                     colorize-icon: true;
-                                                    enabled: !root.dialog-open && root.log-text != "";
+                                                    enabled: !root.dialog-open && root.log-blocks.length > 0;
                                                     clicked => { root.copy-log(); }
+                                                }
+                                                Button {
+                                                    text: root.lookup("clear_logs", root.language);
+                                                    icon: @image-url("icons/close.svg");
+                                                    icon-size: 14px;
+                                                    colorize-icon: true;
+                                                    enabled: !root.dialog-open && !root.cleaning && !root.exporting-log;
+                                                    clicked => { root.clear-log(); }
                                                 }
                                                 Button {
                                                     text: root.lookup("export", root.language);
                                                     icon: @image-url("icons/export.svg");
                                                     icon-size: 16px;
                                                     colorize-icon: true;
-                                                    enabled: !root.dialog-open;
+                                                    enabled: !root.dialog-open && !root.exporting-log;
                                                     clicked => { root.export-log(); }
                                                 }
                                             }
                                         }
-                                        if !root.log-toolbar-wide : HorizontalLayout {
-                                            spacing: 20px;
-                                            alignment: start;
+                                        GridLayout {
+                                            columns: root.log-toolbar-wide ? 4 : 2;
+                                            spacing-horizontal: 14px;
+                                            spacing-vertical: 8px;
+                                            HorizontalLayout {
+                                                horizontal-stretch: 1;
+                                                spacing: 4px;
+                                                LineEdit {
+                                                    horizontal-stretch: 1;
+                                                    min-width: 160px;
+                                                    text <=> root.log-query;
+                                                    placeholder-text: root.lookup("log_search_placeholder", root.language);
+                                                    enabled: !root.dialog-open;
+                                                    accessible-label: root.lookup("log_search_placeholder", root.language);
+                                                    cut-label: root.lookup("edit_cut", root.language);
+                                                    copy-label: root.lookup("edit_copy", root.language);
+                                                    paste-label: root.lookup("edit_paste", root.language);
+                                                    select-all-label: root.lookup("edit_select_all", root.language);
+                                                    edited(_) => { root.refresh-logs(); }
+                                                }
+                                                IconButton {
+                                                    icon: @image-url("icons/close.svg");
+                                                    label: root.lookup("clear_search", root.language);
+                                                    enabled: !root.dialog-open && root.log-query != "";
+                                                    clicked => {
+                                                        root.log-query = "";
+                                                        root.refresh-logs();
+                                                    }
+                                                }
+                                            }
+                                            Switch {
+                                                text: root.lookup("wrap_logs", root.language);
+                                                checked <=> root.wrap-log;
+                                                enabled: !root.dialog-open;
+                                            }
                                             Switch {
                                                 text: root.lookup("issues", root.language);
                                                 checked <=> root.issues-only;
@@ -1007,20 +1249,29 @@ export component AppWindow inherits Window {
                                     RowDivider { }
                                     Rectangle {
                                         vertical-stretch: 1;
+                                        min-height: 148px;
+                                        preferred-height: 280px;
                                         log-output := LogViewer {
                                             x: 8px;
                                             y: 8px;
                                             width: parent.width - 16px;
                                             height: parent.height - 16px;
-                                            visible: root.log-text != "";
+                                            visible: root.log-blocks.length > 0;
                                             enabled: !root.dialog-open;
-                                            text: root.log-text;
+                                            blocks: root.log-blocks;
+                                            copy-all => { root.copy-log(); }
+                                            copy-selection(range) => { root.copy-log-selection(range); }
+                                            hit-test(x, y, word) => { root.log-hit-test(x, y, word) }
+                                            byte-count(text) => { root.log-byte-count(text) }
                                             font-family: root.mono-font-family;
                                             font-size: 12px;
                                             label: root.lookup("log_section", root.language);
+                                            wrap-lines: root.wrap-log;
+                                            copy-label: root.lookup("edit_copy", root.language);
+                                            select-all-label: root.lookup("edit_select_all", root.language);
                                             scrolled => { root.log-scrolled(); }
                                         }
-                                        if root.log-text == "" : VerticalLayout {
+                                        if root.log-blocks.length == 0 : VerticalLayout {
                                             alignment: center;
                                             spacing: 10px;
                                             padding: 24px;
@@ -1032,30 +1283,62 @@ export component AppWindow inherits Window {
                                                     border-radius: 28px;
                                                     background: Theme.subtle-selected;
                                                     Icon {
-                                                        source: root.issues-only && root.log-mode == 0 ? @image-url("icons/success.svg") : @image-url("icons/log.svg");
+                                                        source: root.log-query == "" && root.issues-only && root.log-mode == 0 ? @image-url("icons/success.svg") : @image-url("icons/log.svg");
                                                         size: 26px;
                                                         colorize: Theme.text-tertiary;
                                                     }
                                                 }
                                             }
                                             Text {
-                                                text: root.issues-only && root.log-mode == 0 ? root.lookup("log_empty_issues", root.language) : root.lookup("log_empty_title", root.language);
+                                                text: root.log-query != "" ? root.lookup("log_empty_search", root.language) : (root.issues-only && root.log-mode == 0 ? root.lookup("log_empty_issues", root.language) : root.lookup("log_empty_title", root.language));
                                                 color: Theme.text;
                                                 font-size: 16px;
                                                 font-weight: 600;
                                                 horizontal-alignment: center;
                                             }
                                             Text {
-                                                text: root.lookup("log_empty_hint", root.language);
+                                                text: root.log-query != "" ? root.lookup("log_empty_search_hint", root.language) : root.lookup("log_empty_hint", root.language);
                                                 color: Theme.text-secondary;
                                                 font-size: Theme.caption;
                                                 horizontal-alignment: center;
                                                 wrap: word-wrap;
                                             }
                                         }
+                                        if root.log-blocks.length > 0 && root.log-paused : Rectangle {
+                                            x: parent.width - self.width - 16px;
+                                            y: parent.height - self.height - 16px;
+                                            width: pause-banner.preferred-width + 18px;
+                                            height: 38px;
+                                            border-radius: Theme.radius-control;
+                                            background: Theme.card-solid;
+                                            border-width: 1px;
+                                            border-color: Theme.card-elevation-stroke;
+                                            drop-shadow-blur: 12px;
+                                            drop-shadow-offset-y: 3px;
+                                            drop-shadow-color: Theme.shadow;
+                                            pause-banner := HorizontalLayout {
+                                                padding-left: 10px;
+                                                padding-right: 4px;
+                                                spacing: 8px;
+                                                alignment: center;
+                                                Text {
+                                                    text: root.lookup("log_autoscroll_paused", root.language);
+                                                    color: Theme.text-secondary;
+                                                    font-size: Theme.caption;
+                                                    vertical-alignment: center;
+                                                }
+                                                Button {
+                                                    text: root.lookup("jump_log_bottom", root.language);
+                                                    primary: true;
+                                                    enabled: !root.dialog-open;
+                                                    clicked => { root.jump-log-bottom(); }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
+                        }
                         }
                     }
 
@@ -1136,7 +1419,8 @@ export component AppWindow inherits Window {
                             SettingsCard {
                                 icon: @image-url("icons/update.svg");
                                 title: root.lookup("updates", root.language);
-                                description: root.update-version != "" ? root.lookup("update_available_title", root.language) + " " + root.update-version : root.lookup("current_version", root.language) + " " + root.version;
+                                description: (root.update-version != "" ? root.lookup("update_available_title", root.language) + " " + root.update-version : root.lookup("current_version", root.language) + " " + root.version)
+                                    + (root.checking-updates ? " · " + root.lookup("checking_updates", root.language) : "");
                                 enabled: !root.dialog-open;
                                 HorizontalLayout {
                                     spacing: 12px;
@@ -1151,8 +1435,8 @@ export component AppWindow inherits Window {
                                         clicked => { root.download-update(); }
                                     }
                                     Button {
-                                        text: root.lookup(root.checking-updates ? "checking_updates" : "check_updates", root.language);
-                                        enabled: !root.checking-updates && !root.dialog-open;
+                                        text: root.lookup(root.checking-updates ? "cancel_update" : "check_updates", root.language);
+                                        enabled: !root.dialog-open;
                                         clicked => { root.check-updates(); }
                                     }
                                 }
@@ -1213,6 +1497,8 @@ export component AppWindow inherits Window {
                                 enabled: root.form-enabled;
                                 ComboBox {
                                     width: 180px;
+                                    viewport-height: root.height;
+                                    max-visible-items: 5;
                                     model: ["简体中文", "繁體中文", "English", "日本語", "한국어"];
                                     current-index <=> root.language;
                                     enabled: root.form-enabled;
@@ -1235,6 +1521,10 @@ export component AppWindow inherits Window {
                                         placeholder-text: "settings.json";
                                         enabled: root.form-enabled;
                                         accessible-label: root.lookup("profile", root.language);
+                                        cut-label: root.lookup("edit_cut", root.language);
+                                        copy-label: root.lookup("edit_copy", root.language);
+                                        paste-label: root.lookup("edit_paste", root.language);
+                                        select-all-label: root.lookup("edit_select_all", root.language);
                                     }
                                     HorizontalLayout {
                                         spacing: 8px;
@@ -1304,13 +1594,13 @@ export component AppWindow inherits Window {
                                     accessible-live-region: polite;
                                 }
                                 Text {
-                                    text: root.activity-text == "" ? root.lookup("ready_hint", root.language) : root.activity-text;
+                                    text: root.stage-text != "" ? root.stage-text : (root.activity-text == "" ? root.lookup("ready_hint", root.language) : root.activity-text);
                                     color: Theme.text-secondary;
                                     font-size: Theme.caption;
                                     overflow: elide;
                                 }
                             }
-                            HorizontalLayout {
+                            if root.content-width >= 740px : HorizontalLayout {
                                 spacing: 14px;
                                 alignment: center;
                                 HorizontalLayout {
@@ -1348,7 +1638,7 @@ export component AppWindow inherits Window {
                                     icon: @image-url("icons/folder-open.svg");
                                     icon-size: 16px;
                                     colorize-icon: true;
-                                    enabled: root.form-enabled;
+                                    enabled: !root.dialog-open;
                                     clicked => { root.open-output(); }
                                 }
                             }
@@ -1368,7 +1658,7 @@ export component AppWindow inherits Window {
                                     icon-size: 14px;
                                     colorize-icon: true;
                                     primary: true;
-                                    enabled: !root.dialog-open;
+                                    enabled: !root.dialog-open && !root.cleaning;
                                     clicked => { root.start-task(); }
                                 }
                             }
@@ -1376,11 +1666,25 @@ export component AppWindow inherits Window {
                     }
                 }
             }
+            // Outside clicks close the overlay navigation before reaching a
+            // page control. The pane itself sits above this transparent layer.
+            if root.pane-overlay && !root.dialog-open : TouchArea {
+                x: 0px;
+                y: 0px;
+                width: 100%;
+                height: 100%;
+                z: 9;
+                clicked => {
+                    root.pane-manual-compact = true;
+                    root.pane-override = true;
+                }
+            }
         }
+    }
     }
 
     // Unclipped floating tooltip for PaneToggleButton and collapsed NavigationView items
-    property <string> nav-tooltip-text: nav-toggle.has-hover
+    property <string> nav-tooltip-text: root.compact && nav-toggle.has-hover
         ? root.lookup("toggle_nav", root.language)
         : !root.compact
             ? ""
@@ -1397,7 +1701,7 @@ export component AppWindow inherits Window {
                                 : nav-about.has-hover
                                     ? root.lookup("about", root.language)
                                     : "";
-    property <length> nav-tooltip-active-y: nav-toggle.has-hover
+    property <length> nav-tooltip-active-y: root.compact && nav-toggle.has-hover
         ? nav-header.y + 4px
         : nav-start.has-hover
             ? nav-start.y + 4px
@@ -1414,7 +1718,7 @@ export component AppWindow inherits Window {
     private property <length> nav-tooltip-last-y: 14px;
     changed nav-tooltip-text => {
         if root.nav-tooltip-text != "" {
-            root.nav-tooltip-last-x = nav-toggle.has-hover ? 54px : (nav-pane.width + 6px);
+            root.nav-tooltip-last-x = root.compact && nav-toggle.has-hover ? 54px : (nav-pane.width + 6px);
             root.nav-tooltip-last-y = root.nav-tooltip-active-y;
         }
     }
@@ -1422,6 +1726,7 @@ export component AppWindow inherits Window {
     FluentTooltip {
         x: root.nav-tooltip-last-x;
         y: root.nav-tooltip-last-y;
+        z: 40;
         text: root.nav-tooltip-text;
         open: !root.dialog-open && root.nav-tooltip-text != "";
     }
@@ -1431,7 +1736,8 @@ export component AppWindow inherits Window {
         visible: root.toast-visible || self.opacity > 0.01;
         opacity: root.toast-visible ? 1 : 0;
         animate opacity { duration: Theme.motion-normal; easing: ease-out; }
-        width: min(560px, toast-layout.preferred-width);
+        width: min(560px, max(160px, content-area.width - 32px));
+        z: 45;
         height: 44px;
         x: content-area.x + (content-area.width - self.width) / 2;
         y: root.height - (root.show-command-bar ? 72px : 8px) - self.height - 16px + (root.toast-visible ? 0px : 10px);
@@ -1459,6 +1765,7 @@ export component AppWindow inherits Window {
                 font-size: 13px;
                 vertical-alignment: center;
                 overflow: elide;
+                horizontal-stretch: 1;
                 accessible-live-region: polite;
             }
         }
@@ -1469,6 +1776,7 @@ export component AppWindow inherits Window {
     Rectangle {
         visible: root.dialog-open || self.opacity > 0.01;
         opacity: root.dialog-open ? 1 : 0;
+        z: 100;
         width: 100%;
         height: 100%;
         background: Theme.smoke;
@@ -1477,21 +1785,38 @@ export component AppWindow inherits Window {
         TouchArea {
             enabled: root.dialog-open;
             clicked => { dialog-focus.focus(); }
+            scroll-event(event) => { accept }
         }
 
         dialog-focus := FocusScope {
             enabled: root.dialog-open;
             key-pressed(event) => {
-                if event.text == Key.Escape {
+                if event.text == Key.Escape && !event.repeat {
                     root.dialog-dismiss();
                     return accept;
                 }
-                if event.text == Key.Return || event.text == " " {
+                if (event.text == Key.Return || event.text == " ") && !event.repeat {
                     if root.dialog-show-secondary && root.dialog-focused-button == 1 {
                         root.dialog-secondary();
                     } else {
                         root.dialog-primary();
                     }
+                    return accept;
+                }
+                if event.text == Key.DownArrow {
+                    root.scroll-dialog(36px);
+                    return accept;
+                }
+                if event.text == Key.UpArrow {
+                    root.scroll-dialog(-36px);
+                    return accept;
+                }
+                if event.text == Key.PageDown {
+                    root.scroll-dialog(message-scroll.visible-height * 0.85);
+                    return accept;
+                }
+                if event.text == Key.PageUp {
+                    root.scroll-dialog(-message-scroll.visible-height * 0.85);
                     return accept;
                 }
                 if event.text == Key.Tab
@@ -1531,6 +1856,7 @@ export component AppWindow inherits Window {
                 TouchArea {
                     enabled: root.dialog-open;
                     clicked => { dialog-focus.focus(); }
+                    scroll-event(event) => { accept }
                 }
 
                 dialog-layout := VerticalLayout {
@@ -1548,14 +1874,38 @@ export component AppWindow inherits Window {
                         }
                         message-scroll := ScrollView {
                             vertical-stretch: 1;
-                            min-height: min(message-text.preferred-height, 40px);
-                            preferred-height: min(message-text.preferred-height, 360px);
-                            message-text := Text {
-                                width: message-scroll.visible-width;
-                                text: root.dialog-message;
-                                color: Theme.text-secondary;
-                                font-size: Theme.body;
-                                wrap: word-wrap;
+                            min-height: min(message-input.preferred-height, 40px);
+                            preferred-height: min(message-input.preferred-height, 360px);
+                            viewport := Rectangle {
+                                width: max(1px, message-scroll.width - 18px);
+                                height: message-input.preferred-height;
+                                ContextMenuArea {
+                                    enabled: root.dialog-open;
+                                    Menu {
+                                        MenuItem {
+                                            title: root.lookup("edit_copy", root.language);
+                                            enabled: message-input.has-selection;
+                                            activated => { message-input.copy(); }
+                                        }
+                                        MenuItem {
+                                            title: root.lookup("edit_select_all", root.language);
+                                            enabled: !root.dialog-message.is-empty;
+                                            activated => { message-input.select-all(); }
+                                        }
+                                    }
+                                    message-input := TextInput {
+                                        width: max(1px, message-scroll.width - 18px);
+                                        text: root.dialog-message;
+                                        color: Theme.text-secondary;
+                                        font-size: Theme.body;
+                                        read-only: true;
+                                        single-line: false;
+                                        wrap: word-wrap;
+                                        selection-background-color: Theme.selection-background;
+                                        selection-foreground-color: Theme.selection-foreground;
+                                        accessible-label: root.dialog-title;
+                                    }
+                                }
                             }
                         }
                     }
@@ -1646,11 +1996,13 @@ export component LicenseWindow inherits Window {
     min-height: 420px;
     default-font-family: root.ui-font-family;
     default-font-size: 14px;
+    forward-focus: license-focus;
     // Uses long-lived Mica Alt (falling back to Mica, then opaque window-background)
     background: (!Theme.high-contrast && root.mica-enabled) ? transparent : Theme.window-background;
 
     pure callback lookup(string, int) -> string;
     callback select-license(int);
+    callback copy-license();
     in property <image> app-icon: @image-url("../../../../assets/dvd-audio-maker.png");
     in property <string> ui-font-family: "Segoe UI Variable";
     in-out property <int> language: 0;
@@ -1669,7 +2021,26 @@ export component LicenseWindow inherits Window {
     changed dark => {
         root.sync-color-scheme();
     }
+    changed license-index => {
+        license-list.content-y = 0px;
+    }
 
+    license-focus := FocusScope {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
+        key-pressed(event) => {
+            if event.text == Key.Escape && !event.repeat {
+                root.close();
+                return accept;
+            }
+            if event.modifiers.control && (event.text == "c" || event.text == "C") && !event.repeat {
+                root.copy-license();
+                return accept;
+            }
+            reject
+        }
     HorizontalLayout {
         VerticalLayout {
             width: 236px;
@@ -1703,6 +2074,15 @@ export component LicenseWindow inherits Window {
                 selected: root.license-index == index;
                 activated => { root.select-license(index); }
             }
+            Rectangle { vertical-stretch: 1; }
+            Button {
+                icon: @image-url("icons/copy.svg");
+                icon-size: 16px;
+                colorize-icon: true;
+                text: root.lookup("copy_license_document", root.language);
+                enabled: root.license-paragraphs.length > 0;
+                clicked => { root.copy-license(); }
+            }
         }
         document := Rectangle {
             horizontal-stretch: 1;
@@ -1712,7 +2092,7 @@ export component LicenseWindow inherits Window {
             border-color: Theme.layer-stroke;
             clip: true;
             animate background, border-color { duration: Theme.motion-normal; easing: ease-out; }
-            ListView {
+            license-list := ListView {
                 y: 0px;
                 width: parent.width;
                 height: parent.height;
@@ -1723,5 +2103,6 @@ export component LicenseWindow inherits Window {
                 }
             }
         }
+    }
     }
 }

@@ -1,4 +1,5 @@
 use std::{
+    cmp::Reverse,
     env,
     path::{Path, PathBuf},
     process::Command,
@@ -168,8 +169,7 @@ fn resource_compiler() -> PathBuf {
         return path;
     }
     if let Some(directory) = env::var_os("WindowsSdkVerBinPath") {
-        let path = PathBuf::from(directory).join("x64/rc.exe");
-        if path.is_file() {
+        if let Some(path) = sdk_resource_compiler(&PathBuf::from(directory)) {
             return path;
         }
     }
@@ -190,18 +190,37 @@ fn resource_compiler() -> PathBuf {
                     .split('.')
                     .map(str::parse::<u32>)
                     .collect::<Result<Vec<_>, _>>();
-                let path = entry.path().join("x64/rc.exe");
-                match version {
-                    Ok(version) if path.is_file() => candidates.push((version, path)),
-                    _ => {}
+                if let Ok(version) = version
+                    && let Some((preference, path)) = sdk_resource_compiler(&entry.path())
+                {
+                    candidates.push((version, preference, path));
                 }
             }
         }
     }
-    candidates.sort_by(|a, b| a.0.cmp(&b.0));
-    candidates.pop().map(|(_, path)| path).expect(
+    candidates.sort_by_key(|(version, preference, _)| (version.clone(), Reverse(*preference)));
+    candidates.pop().map(|(_, _, path)| path).expect(
         "Windows SDK rc.exe was not found. Install Windows SDK with Visual Studio C++ tools, or set RC to its full path."
     )
+}
+
+/// The SDK contains host tools per architecture. Prefer the machine's native
+/// directory (including arm64 when the build toolchain itself runs on ARM64),
+/// and fall back to the other installed compiler under emulation.
+fn sdk_resource_compiler(directory: &Path) -> Option<(usize, PathBuf)> {
+    let direct = directory.join("rc.exe");
+    if direct.is_file() {
+        return Some((0, direct));
+    }
+    let architectures: &[&str] = if cfg!(target_arch = "aarch64") {
+        &["arm64", "x64"]
+    } else {
+        &["x64", "arm64"]
+    };
+    architectures.iter().enumerate().find_map(|(rank, arch)| {
+        let path = directory.join(arch).join("rc.exe");
+        path.is_file().then_some((rank + 1, path))
+    })
 }
 
 /// Effective product version used by the About page, update checks and the

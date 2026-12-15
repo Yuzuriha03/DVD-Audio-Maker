@@ -3,6 +3,7 @@
 mod app;
 mod i18n;
 mod icon;
+mod log_selection;
 mod logs;
 mod native;
 mod profile;

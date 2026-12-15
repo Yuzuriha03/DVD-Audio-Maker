@@ -11,8 +11,6 @@ use crate::{
 };
 
 pub(crate) const SAMPLE_RATES: &[i64] = dvda_core::profile::SAMPLE_RATES;
-pub(crate) const MLP_BITS: &[i64] = dvda_core::profile::MLP_BITS;
-pub(crate) const LPCM_BITS: &[i64] = dvda_core::profile::LPCM_BITS;
 pub(crate) const MENU_NORMS: &[&str] = dvda_core::profile::MENU_NORMS;
 
 pub(crate) fn parse_theme_mode(value: &str) -> i32 {
@@ -33,12 +31,12 @@ pub(crate) const fn theme_mode_code(mode: i32) -> &'static str {
 
 /// Live 64-bit validation for Slint `NumberBox` fields:
 /// `0` = group track limit (`1..=99`), `1` = menu tracks per page (`1..=32`),
-/// `2` = custom disc capacity in bytes (`0..=10_000_000_000`).
+/// `2` = custom disc capacity in bytes (`1..=10_000_000_000`).
 pub(crate) fn valid_field_number(value: &str, field: i32) -> bool {
     match field {
         0 => valid_integer(value, 1, 99),
         1 => valid_integer(value, 1, 32),
-        2 => valid_integer(value, 0, 10_000_000_000),
+        2 => valid_integer(value, 1, 10_000_000_000),
         _ => false,
     }
 }
@@ -49,7 +47,7 @@ pub(crate) fn step_field_number(value: &str, field: i32, delta: i32) -> String {
         1 => (12, 1, 32, 1),
         2 => (
             dvda_core::profile::DVD5_BYTES,
-            0,
+            1,
             10_000_000_000,
             100_000_000,
         ),
@@ -80,7 +78,7 @@ pub(crate) struct ProfileForm {
     pub keep_files: bool,
     pub audio_mode: i32,
     pub rate_index: i32,
-    pub bits_index: i32,
+    pub bits_value: i32,
     pub dither: bool,
     pub import_folder: String,
     pub menu_enabled: bool,
@@ -103,11 +101,6 @@ impl ProfileForm {
         };
         let rate = options.integer("MlpSampleRate");
         let bits = options.integer("MlpBits");
-        let available_bits = if mode == 1 { LPCM_BITS } else { MLP_BITS };
-        let bits_index = available_bits
-            .iter()
-            .position(|value| *value == bits)
-            .unwrap_or(0);
         Self {
             theme_mode: parse_theme_mode(&raw_or_environment(&raw, "DVDA_UI_THEME")),
             source: options.text("SourceDirectory"),
@@ -127,7 +120,7 @@ impl ProfileForm {
                 .iter()
                 .position(|value| *value == rate)
                 .map_or(0, |index| i32::try_from(index).unwrap_or(0)),
-            bits_index: i32::try_from(bits_index).unwrap_or(0),
+            bits_value: i32::try_from(bits).unwrap_or_default(),
             dither: options.boolean("Dither16"),
             import_folder: raw_or_environment(&raw, "DVDA_MLP_EXTERNAL_DIR"),
             menu_enabled: options.boolean("MenuEnabled"),
@@ -158,7 +151,7 @@ impl ProfileForm {
             keep_files: window.get_keep_files(),
             audio_mode: window.get_audio_mode(),
             rate_index: window.get_rate_index(),
-            bits_index: window.get_bits_index(),
+            bits_value: window.get_bits_value(),
             dither: window.get_dither(),
             import_folder: window.get_import_folder().into(),
             menu_enabled: window.get_menu_enabled(),
@@ -185,7 +178,7 @@ impl ProfileForm {
         window.set_keep_files(self.keep_files);
         window.set_audio_mode(self.audio_mode);
         window.set_rate_index(self.rate_index);
-        window.set_bits_index(self.bits_index);
+        window.set_bits_value(self.bits_value);
         window.set_dither(self.dither);
         window.set_import_folder(self.import_folder.as_str().into());
         window.set_menu_enabled(self.menu_enabled);
@@ -209,33 +202,58 @@ impl ProfileForm {
     }
 
     pub(crate) fn bits(&self) -> i64 {
-        let choices = if self.audio_mode == 1 {
-            LPCM_BITS
+        i64::from(self.bits_value)
+    }
+
+    pub(crate) fn validate_depth(&self) -> Result<(), &'static str> {
+        let allowed = if self.audio_mode == 1 {
+            dvda_core::profile::LPCM_BITS
         } else {
-            MLP_BITS
+            dvda_core::profile::MLP_BITS
         };
-        choices
-            .get(usize::try_from(self.bits_index.max(0)).unwrap_or(0))
-            .copied()
-            .unwrap_or(choices[0])
+        if allowed.contains(&self.bits()) {
+            Ok(())
+        } else {
+            Err("invalid_bits")
+        }
     }
 
     pub(crate) fn validate(&self, lang: Lang, for_task: bool) -> Result<(), String> {
-        if for_task
-            && let Some(issue) = dvda_core::profile::validate_audio(
-                self.sample_rate(),
-                self.bits(),
-                self.audio_mode == 1,
-            )
-        {
+        if let Some(issue) = dvda_core::profile::validate_audio(
+            self.sample_rate(),
+            self.bits(),
+            self.audio_mode == 1,
+        ) {
             return Err(tr(lang, issue.code).into());
         }
-        for (value, key, min, max) in [
-            (&self.group_limit, "group_limit", 1, 99),
-            (&self.tracks_per_page, "tracks", 1, 32),
-            (&self.cover_dim, "cover", 0, 100),
+        if for_task {
+            for (value, key, input) in [
+                (&self.source, "source", true),
+                (&self.final_dir, "final", false),
+                (&self.import_folder, "import_folder", true),
+            ] {
+                if key == "import_folder" && self.audio_mode != 2 {
+                    continue;
+                }
+                let path = Path::new(value.trim());
+                if value.trim().is_empty() || (input && !path.is_dir()) || path.is_file() {
+                    return Err(format!("{}: {}", tr(lang, key), tr(lang, "invalid_folder")));
+                }
+            }
+        }
+        for (value, key, min, max, active) in [
+            (&self.group_limit, "group_limit", 1, 99, true),
+            (&self.tracks_per_page, "tracks", 1, 32, self.menu_enabled),
+            (&self.cover_dim, "cover", 0, 100, self.menu_enabled),
+            (
+                &self.custom_bytes,
+                "custom_bytes",
+                1,
+                10_000_000_000,
+                self.capacity_index == 2,
+            ),
         ] {
-            if !valid_integer(value, min, max) {
+            if active && !valid_integer(value, min, max) {
                 return Err(format!(
                     "{}: {}",
                     tr(lang, key),
@@ -245,16 +263,52 @@ impl ProfileForm {
                 ));
             }
         }
-        if self.capacity_index == 2 && !valid_integer(&self.custom_bytes, 0, 10_000_000_000) {
-            return Err(format!(
-                "{}: {}",
-                tr(lang, "custom_bytes"),
-                tr(lang, "invalid_integer")
-                    .replace("{0}", "0")
-                    .replace("{1}", "10000000000")
-            ));
-        }
         Ok(())
+    }
+
+    // A partly edited number must not prevent saving unrelated preferences.
+    // Keep the last valid value in the destination profile, including custom
+    // capacity, instead of normalizing an empty editor to DVD5.
+    pub(crate) fn autosave(
+        &self,
+        path: &Path,
+        base: Option<&AppOptions>,
+        lang: Lang,
+    ) -> Result<(), String> {
+        let mut values = self.edited_values(base);
+        let previous = std::cell::OnceCell::new();
+        for (key, valid) in [
+            (
+                "DVDA_GROUP_TRACK_LIMIT",
+                valid_field_number(&self.group_limit, 0),
+            ),
+            (
+                "DVDA_MENU_TRACKS_PER_PAGE",
+                valid_field_number(&self.tracks_per_page, 1),
+            ),
+            (
+                "DVDA_MENU_COVER_DIM",
+                valid_integer(&self.cover_dim, 0, 100),
+            ),
+            (
+                "DVDA_DISC_BYTES",
+                self.capacity_index != 2 || valid_field_number(&self.custom_bytes, 2),
+            ),
+        ] {
+            if !valid {
+                let saved = previous.get_or_init(|| AppOptions::load(Some(path)).ok());
+                if let Some(old) = saved
+                    .as_ref()
+                    .or(base)
+                    .and_then(|o| o.stored_profile_values.get(key))
+                {
+                    values.insert(key.into(), old.clone());
+                } else {
+                    values.remove(key);
+                }
+            }
+        }
+        dvda_core::app::autosave_profile(path, &values, lang.code())
     }
 
     pub(crate) fn edited_values(&self, base: Option<&AppOptions>) -> Map<String, Value> {
@@ -337,9 +391,12 @@ impl ProfileForm {
         put("MenuStillPictures", json!(self.stills));
         put(
             "MenuTracksPerPage",
-            json!(parse_i64(&self.tracks_per_page, 12)),
+            json!(parse_i64(&self.tracks_per_page, 12).clamp(1, 32)),
         );
-        put("MenuCoverDim", json!(parse_i64(&self.cover_dim, 35)));
+        put(
+            "MenuCoverDim",
+            json!(parse_i64(&self.cover_dim, 35).clamp(0, 100)),
+        );
         put(
             "MenuNorm",
             json!(
@@ -468,6 +525,8 @@ mod tests {
         assert!(!valid_field_number("100", 0));
         assert!(valid_field_number("32", 1));
         assert!(!valid_field_number("33", 1));
+        assert!(!valid_field_number("0", 2));
+        assert_eq!(step_field_number("1", 2, -1), "1");
         assert!(valid_field_number("8540123136", 2));
         assert!(!valid_field_number("10000000001", 2));
 
@@ -517,7 +576,7 @@ mod tests {
         form.group_limit = "42".into();
         form.audio_mode = 1;
         form.rate_index = 1;
-        form.bits_index = 1;
+        form.bits_value = 24;
         form.dither = false;
         form.menu_enabled = false;
         form.tracks_per_page = "8".into();
@@ -542,6 +601,33 @@ mod tests {
         assert_eq!(loaded.cover_dim, "55");
         assert_eq!(loaded.norm_index, 2);
         assert!(loaded.keep_files);
+        for (mode, bits) in [(0, 24), (1, 24), (2, 24), (0, 24), (2, 20), (0, 16)] {
+            form.audio_mode = mode;
+            form.bits_value = bits;
+            form.save(&path, Some(&base), Lang::En).unwrap();
+            let next = ProfileForm::from_options(&AppOptions::load(Some(&path)).unwrap());
+            assert_eq!(next.bits_value, bits);
+        }
+        form.audio_mode = 1;
+        form.bits_value = 20;
+        assert!(form.validate(Lang::En, false).is_err());
+        form.bits_value = 24;
+        form.cover_dim.clear();
+        form.tracks_per_page = "88".into();
+        assert!(form.validate(Lang::En, false).is_ok());
+        form.menu_enabled = true;
+        assert!(form.validate(Lang::En, false).is_err());
+        form.group_limit.clear();
+        form.theme_mode = 1;
+        form.autosave(&path, Some(&base), Lang::Ja).unwrap();
+        let saved = ProfileForm::from_options(&AppOptions::load(Some(&path)).unwrap());
+        assert_eq!(saved.group_limit, "42");
+        assert_eq!(saved.theme_mode, 1);
+        assert_eq!(profile_language(&path).as_deref(), Some(Lang::Ja.code()));
+        form.menu_enabled = false;
+        form.group_limit = "99".into();
+        form.source.clear();
+        assert!(form.validate(Lang::En, true).is_err());
         drop(cleanup);
     }
 }

@@ -54,21 +54,23 @@ export global Theme {
     out property <color> divider: high-contrast ? hc-text : (dark ? #ffffff15 : #0000000f);
 
     // Subtle (transparent) fills for list items, nav items and hover states
-    out property <color> subtle-hover: high-contrast ? hc-button-face : (dark ? #ffffff0f : #00000009);
-    out property <color> subtle-pressed: high-contrast ? hc-button-face : (dark ? #ffffff0a : #00000006);
+    out property <color> subtle-hover: high-contrast ? hc-hotlight : (dark ? #ffffff0f : #00000009);
+    out property <color> subtle-pressed: high-contrast ? hc-highlight : (dark ? #ffffff0a : #00000006);
     out property <color> subtle-selected: high-contrast ? hc-button-face : (dark ? #ffffff12 : #0000000b);
 
     // Control fills and directional elevation strokes
     out property <color> control: high-contrast ? hc-button-face : (dark ? #ffffff0f : #ffffffb3);
-    out property <color> control-hover: high-contrast ? hc-button-face : (dark ? #ffffff15 : #f9f9f980);
+    out property <color> control-hover: high-contrast ? hc-hotlight : (dark ? #ffffff15 : #f9f9f980);
     out property <color> control-stroke: high-contrast ? hc-text : (dark ? #ffffff14 : #0000001a);
     out property <brush> control-elevation-stroke: high-contrast
         ? hc-text
         : (dark
             ? @linear-gradient(180deg, #ffffff20 0%, #ffffff10 100%)
             : @linear-gradient(180deg, #0000000f 0%, #0000002b 100%));
-    out property <color> control-track: high-contrast ? hc-button-face : (dark ? #00000033 : #0000000d);
+    out property <color> control-track: high-contrast ? hc-text : (dark ? #00000033 : #0000000d);
+    out property <color> control-track-disabled: high-contrast ? hc-disabled : (dark ? #ffffff1f : #0000001f);
     out property <color> control-thumb: high-contrast ? hc-highlight : (dark ? #ffffff1f : #ffffff);
+    out property <color> control-thumb-disabled: high-contrast ? hc-window : (dark ? #8a8a8a : #f0f0f0);
 
     // Text
     out property <color> text: high-contrast ? hc-text : (dark ? #ffffff : #000000e4);

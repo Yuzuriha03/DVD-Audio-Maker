@@ -4,15 +4,25 @@ use crate::platform::OpenOptionsExt;
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    sync::{
+        Mutex, MutexGuard,
+        atomic::{AtomicU64, Ordering},
+    },
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TaskState {
+    Active,
+    Finished,
+    Released,
+}
 
 #[derive(Debug)]
 pub struct Workspace {
     path: PathBuf,
     _lease: fs::File,
     retain_unfinished: bool,
-    finished: AtomicBool,
+    state: Mutex<TaskState>,
 }
 
 #[cfg(windows)]
@@ -68,7 +78,7 @@ impl Workspace {
         }
         let task = Self::open(path, retain, false)?;
         if restart == Some(true) {
-            fs::remove_dir_all(&task.path).map_err(|e| e.to_string())?;
+            remove_task_directory(&task.path, true)?;
             create_directories(&task.path)?;
             fs::write(task.path.join(".owner"), b"dvda-task-v1").map_err(|e| e.to_string())?;
         }
@@ -184,7 +194,7 @@ impl Workspace {
             path,
             _lease: lease,
             retain_unfinished,
-            finished: AtomicBool::new(false),
+            state: Mutex::new(TaskState::Active),
         })
     }
     pub fn path(&self) -> &Path {
@@ -194,8 +204,38 @@ impl Workspace {
         // Retain remains the safe default until the user explicitly chooses deletion.
         self.finish();
     }
+    fn state(&self) -> MutexGuard<'_, TaskState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     pub fn finish(&self) {
-        self.finished.store(true, Ordering::Relaxed);
+        let mut state = self.state();
+        if *state == TaskState::Active {
+            *state = TaskState::Finished;
+        }
+    }
+
+    /// Preserve a verified desktop job under a unique sibling name while
+    /// holding the lease. On failure leave the original directory recoverable.
+    pub(crate) fn archive_finished(&self) -> Result<PathBuf, String> {
+        let mut state = self.state();
+        if !self.retain_unfinished || *state != TaskState::Finished {
+            return Err("Expected a completed task".into());
+        }
+        // Once retention is requested, even a failed move must survive drop.
+        *state = TaskState::Released;
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        let target = self.path.with_file_name(format!("kept-task-{stamp}"));
+        if target.try_exists().map_err(|err| err.to_string())? {
+            return Err(format!("{} already exists", target.display()));
+        }
+        fs::rename(&self.path, &target).map_err(|err| format!("{}: {err}", self.path.display()))?;
+        Ok(target)
     }
 
     /// Best-effort completed marker so a partially failed delete is recognized
@@ -215,9 +255,15 @@ impl Workspace {
     /// # Errors
     /// Returns an error when the task directory exists and cannot be removed.
     pub fn finish_and_remove(&self) -> Result<(), String> {
-        self.finish();
+        let mut state = self.state();
+        if *state == TaskState::Released {
+            return Ok(());
+        }
+        *state = TaskState::Finished;
         self.write_finished_marker();
-        remove_task_directory(&self.path, self.retain_unfinished)
+        remove_task_directory(&self.path, self.retain_unfinished)?;
+        *state = TaskState::Released;
+        Ok(())
     }
 
     /// Removes an unfinished, finished, or partially deleted task directory.
@@ -248,12 +294,14 @@ impl Workspace {
 }
 impl Drop for Workspace {
     fn drop(&mut self) {
-        if self.retain_unfinished && self.finished.load(Ordering::Relaxed) {
+        let state = *self.state();
+        if state == TaskState::Released || (self.retain_unfinished && state == TaskState::Active) {
+            return;
+        }
+        if self.retain_unfinished {
             let _ = fs::write(self.path.join(".finished"), b"completed");
         }
-        if (!self.retain_unfinished || self.finished.load(Ordering::Relaxed))
-            && let Err(error) = remove_task_directory(&self.path, self.retain_unfinished)
-        {
+        if let Err(error) = remove_task_directory(&self.path, self.retain_unfinished) {
             eprintln!(
                 "[cleanup] {}: {error}; retry on next startup",
                 self.path.display()
@@ -365,6 +413,36 @@ mod tests {
         assert!(Workspace::create_task(&build, false, Some(true)).is_err());
         assert!(Workspace::create_task(&build, false, None).is_err());
         assert_eq!(fs::read(task.join("user-file")).unwrap(), b"preserve");
+    }
+
+    #[test]
+    fn archive_survives_later_task_cleanup_and_never_counts_as_unfinished() {
+        let container = Workspace::create(Path::new("unused"), false).unwrap();
+        let build = container.path().join("build");
+        let task = Workspace::create_task(&build, true, None).unwrap();
+        assert!(task.archive_finished().is_err());
+        fs::write(task.path().join("debug"), b"kept").unwrap();
+        task.finish();
+        let saved = task.archive_finished().unwrap();
+        drop(task);
+        assert!(!Workspace::unfinished(&build));
+        let next = Workspace::create_task(&build, true, None).unwrap();
+        next.finish_and_remove().unwrap();
+        drop(next);
+        assert_eq!(fs::read(saved.join("debug")).unwrap(), b"kept");
+    }
+
+    #[test]
+    fn successful_cleanup_does_not_remove_a_replacement_directory_on_drop() {
+        let container = Workspace::create(Path::new("unused"), false).unwrap();
+        let task = Workspace::create_task(container.path(), true, None).unwrap();
+        let path = task.path().to_owned();
+        task.finish_and_remove().unwrap();
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("replacement"), b"keep").unwrap();
+        task.finish_and_remove().unwrap();
+        drop(task);
+        assert_eq!(fs::read(path.join("replacement")).unwrap(), b"keep");
     }
 
     #[test]

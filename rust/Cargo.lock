@@ -1156,6 +1156,7 @@ version = "0.1.0"
 dependencies = [
  "dvda-core",
  "dvda-native",
+ "i-slint-renderer-software",
  "raw-window-handle",
  "rfd",
  "serde_json",

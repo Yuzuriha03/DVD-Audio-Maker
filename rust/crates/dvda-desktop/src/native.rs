@@ -411,7 +411,7 @@ pub(crate) fn open_path(path: &Path) -> Result<(), String> {
 
 pub(crate) fn open_url(url: &str) -> Result<(), String> {
     if !url.starts_with("https://") {
-        return Err("Only HTTPS links are allowed".into());
+        return Err(std::io::Error::from_raw_os_error(87).to_string());
     }
     open_target(OsStr::new(url))
 }
@@ -432,8 +432,40 @@ fn open_target(target: &OsStr) -> Result<(), String> {
     if result as usize > 32 {
         Ok(())
     } else {
-        Err(std::io::Error::last_os_error().to_string())
+        Err(shell_execute_error(result as usize))
     }
+}
+
+/// `ShellExecuteW` reports errors in its return value instead of setting the
+/// thread's last-error code. Format that value directly so a missing file or
+/// denied launch never turns into "The operation completed successfully".
+fn shell_execute_error(code: usize) -> String {
+    const FORMAT_MESSAGE_FROM_SYSTEM: u32 = 0x0000_1000;
+    const FORMAT_MESSAGE_IGNORE_INSERTS: u32 = 0x0000_0200;
+    let fallback = || code.to_string();
+    // Several legacy SE_ERR_* values do not mean the same thing as the Win32
+    // error with that number (32, for example, is SE_ERR_DLLNOTFOUND).
+    if !matches!(code, 2 | 3 | 5 | 8 | 11 | 26) {
+        return fallback();
+    }
+    let mut buffer = [0_u16; 512];
+    let length = unsafe {
+        FormatMessageW(
+            FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+            ptr::null(),
+            u32::try_from(code).unwrap_or(u32::MAX),
+            0,
+            buffer.as_mut_ptr(),
+            u32::try_from(buffer.len()).unwrap_or(512),
+            ptr::null(),
+        )
+    };
+    let detail = usize::try_from(length).ok().and_then(|length| {
+        let text = String::from_utf16_lossy(&buffer[..length.min(buffer.len())]);
+        let text = text.trim();
+        (!text.is_empty()).then(|| text.to_owned())
+    });
+    detail.map_or_else(fallback, |detail| format!("{code}: {detail}"))
 }
 
 fn window_hwnd(window: &slint::Window) -> Option<*mut c_void> {
@@ -459,11 +491,19 @@ const WM_ENTERSIZEMOVE: u32 = 0x0231;
 const WM_EXITSIZEMOVE: u32 = 0x0232;
 const WM_THEMECHANGED: u32 = 0x031A;
 const WM_DWMCOLORIZATIONCOLORCHANGED: u32 = 0x0320;
+const WM_DPICHANGED: u32 = 0x02E0;
+const WM_APP_VISUAL_ENV_CHANGED: u32 = 0x8000 + 0x1D;
+const WM_SETICON: u32 = 0x0080;
+const ICON_SMALL: usize = 0;
+const ICON_BIG: usize = 1;
+const SM_CXICON: i32 = 11;
+const SM_CXSMICON: i32 = 49;
 const SIZE_RESTORED: usize = 0;
 const RDW_INTERNALPAINT: u32 = 0x0002;
 const RESIZE_SUBCLASS_ID: usize = 0x4456_4441;
 const RESIZE_TIMER_ID: usize = 0x4456_4442;
 const RESIZE_TIMER_INTERVAL_MS: u32 = 10;
+const ICON_SUBCLASS_ID: usize = 0x4456_4443;
 
 static VISUAL_ENV_DIRTY: AtomicBool = AtomicBool::new(false);
 
@@ -474,11 +514,16 @@ pub(crate) fn take_visual_env_dirty() -> bool {
 struct ResizeState {
     destroyed: Cell<bool>,
     ticking_enabled: Cell<bool>,
-    in_size_move: Cell<bool>,
+    visual_callback_enabled: Cell<bool>,
+    in_size_loop: Cell<bool>,
+    sizing: Cell<bool>,
+    last_tick_animating: Cell<bool>,
+    visual_wake_pending: Cell<bool>,
     flushing_size: Cell<bool>,
     pending_size: Cell<Option<(usize, isize)>>,
     last_dispatched_size: Cell<Option<(u32, u32)>>,
     on_tick: Box<dyn Fn() -> bool>,
+    on_visual_env_changed: Box<dyn Fn()>,
 }
 
 impl ResizeState {
@@ -494,6 +539,17 @@ impl ResizeState {
                 std::mem::forget(payload);
                 false
             }
+        }
+    }
+
+    fn notify_visual_environment(&self) {
+        if self.destroyed.get() || !self.visual_callback_enabled.get() {
+            return;
+        }
+        if let Err(payload) = catch_unwind(AssertUnwindSafe(&self.on_visual_env_changed)) {
+            // A panicking callback must not poison the native window procedure.
+            self.visual_callback_enabled.set(false);
+            std::mem::forget(payload);
         }
     }
 }
@@ -542,19 +598,24 @@ unsafe extern "system" fn resize_subclass_proc(
     };
     match msg {
         WM_ENTERSIZEMOVE => {
-            state.in_size_move.set(true);
-            let _ =
-                unsafe { SetTimer(hwnd, RESIZE_TIMER_ID, RESIZE_TIMER_INTERVAL_MS, ptr::null()) };
+            state.in_size_loop.set(true);
+            state.sizing.set(false);
+            state.last_tick_animating.set(false);
             unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
         }
         WM_SIZE => {
             let size = unpack_size(lparam);
-            if state.in_size_move.get()
+            if state.in_size_loop.get()
                 && !state.flushing_size.get()
                 && wparam == SIZE_RESTORED
                 && size.0 > 0
                 && size.1 > 0
             {
+                if !state.sizing.replace(true) {
+                    let _ = unsafe {
+                        SetTimer(hwnd, RESIZE_TIMER_ID, RESIZE_TIMER_INTERVAL_MS, ptr::null())
+                    };
+                }
                 state.pending_size.set(Some((wparam, lparam)));
                 let _ = unsafe { InvalidateRect(hwnd, ptr::null(), 0) };
                 return 0;
@@ -565,28 +626,36 @@ unsafe extern "system" fn resize_subclass_proc(
         }
         WM_PAINT => {
             flush_pending_size(hwnd, &state);
-            if state.in_size_move.get() {
-                let _ = state.tick();
+            if state.sizing.get() {
+                state.last_tick_animating.set(state.tick());
             }
             unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
         }
         WM_TIMER if wparam == RESIZE_TIMER_ID => {
-            if state.in_size_move.get() {
-                let animating = state.tick();
-                if !state.destroyed.get() && (animating || state.pending_size.get().is_some()) {
-                    let _ = unsafe {
-                        RedrawWindow(hwnd, ptr::null(), ptr::null_mut(), RDW_INTERNALPAINT)
-                    };
-                }
+            // Paint advances Slint's animation clock, so ticking here as well
+            // would advance it twice for one presented frame.
+            if state.sizing.get()
+                && !state.destroyed.get()
+                && (state.last_tick_animating.get() || state.pending_size.get().is_some())
+            {
+                let _ =
+                    unsafe { RedrawWindow(hwnd, ptr::null(), ptr::null_mut(), RDW_INTERNALPAINT) };
             }
             0
         }
         WM_EXITSIZEMOVE => {
-            state.in_size_move.set(false);
+            let was_sizing = state.sizing.replace(false);
+            state.in_size_loop.set(false);
             let _ = unsafe { KillTimer(hwnd, RESIZE_TIMER_ID) };
             let had_pending = state.pending_size.get().is_some();
             flush_pending_size(hwnd, &state);
-            let animating = state.tick();
+            let animating = if was_sizing {
+                let value = state.tick();
+                state.last_tick_animating.set(value);
+                value
+            } else {
+                false
+            };
             if !state.destroyed.get() && (had_pending || animating) {
                 let _ =
                     unsafe { RedrawWindow(hwnd, ptr::null(), ptr::null_mut(), RDW_INTERNALPAINT) };
@@ -595,7 +664,18 @@ unsafe extern "system" fn resize_subclass_proc(
         }
         WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED => {
             VISUAL_ENV_DIRTY.store(true, Ordering::Release);
+            if !state.visual_wake_pending.replace(true) {
+                let posted = unsafe { PostMessageW(hwnd, WM_APP_VISUAL_ENV_CHANGED, 0, 0) };
+                if posted == 0 {
+                    state.visual_wake_pending.set(false);
+                }
+            }
             unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+        }
+        WM_APP_VISUAL_ENV_CHANGED => {
+            state.visual_wake_pending.set(false);
+            state.notify_visual_environment();
+            0
         }
         WM_NCDESTROY => {
             if !state.destroyed.replace(true) {
@@ -613,6 +693,7 @@ unsafe extern "system" fn resize_subclass_proc(
 pub(crate) fn install_smooth_resize(
     window: &slint::Window,
     on_tick: Box<dyn Fn() -> bool>,
+    on_visual_env_changed: Box<dyn Fn()>,
 ) -> bool {
     let Some(hwnd) = window_hwnd(window) else {
         return false;
@@ -636,11 +717,16 @@ pub(crate) fn install_smooth_resize(
     let state = Rc::into_raw(Rc::new(ResizeState {
         destroyed: Cell::new(false),
         ticking_enabled: Cell::new(true),
-        in_size_move: Cell::new(false),
+        visual_callback_enabled: Cell::new(true),
+        in_size_loop: Cell::new(false),
+        sizing: Cell::new(false),
+        last_tick_animating: Cell::new(false),
+        visual_wake_pending: Cell::new(false),
         flushing_size: Cell::new(false),
         pending_size: Cell::new(None),
         last_dispatched_size: Cell::new(None),
         on_tick,
+        on_visual_env_changed,
     }));
     if unsafe {
         SetWindowSubclass(
@@ -657,11 +743,357 @@ pub(crate) fn install_smooth_resize(
     true
 }
 
+#[repr(C)]
+struct RgbQuad {
+    blue: u8,
+    green: u8,
+    red: u8,
+    reserved: u8,
+}
+
+#[repr(C)]
+struct BitmapInfoHeader {
+    size: u32,
+    width: i32,
+    height: i32,
+    planes: u16,
+    bit_count: u16,
+    compression: u32,
+    size_image: u32,
+    x_pels_per_meter: i32,
+    y_pels_per_meter: i32,
+    colors_used: u32,
+    colors_important: u32,
+}
+
+#[repr(C)]
+struct BitmapInfo {
+    header: BitmapInfoHeader,
+    colors: [RgbQuad; 2],
+}
+
+#[repr(C)]
+struct IconInfo {
+    is_icon: i32,
+    hot_spot_x: u32,
+    hot_spot_y: u32,
+    mask: *mut c_void,
+    color: *mut c_void,
+}
+
+struct OwnedBitmap(*mut c_void);
+
+impl Drop for OwnedBitmap {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            let _ = unsafe { DeleteObject(self.0) };
+        }
+    }
+}
+
+fn bitmap_info(width: i32, height: i32, bit_count: u16) -> BitmapInfo {
+    BitmapInfo {
+        header: BitmapInfoHeader {
+            size: u32::try_from(size_of::<BitmapInfoHeader>()).unwrap_or(40),
+            width,
+            height: -height,
+            planes: 1,
+            bit_count,
+            compression: 0, // BI_RGB
+            size_image: 0,
+            x_pels_per_meter: 0,
+            y_pels_per_meter: 0,
+            colors_used: if bit_count == 1 { 2 } else { 0 },
+            colors_important: 0,
+        },
+        colors: [
+            RgbQuad {
+                blue: 0,
+                green: 0,
+                red: 0,
+                reserved: 0,
+            },
+            RgbQuad {
+                blue: 0xFF,
+                green: 0xFF,
+                red: 0xFF,
+                reserved: 0,
+            },
+        ],
+    }
+}
+
+fn write_premultiplied_bgra(rgba: &[u8], target: &mut [u8]) {
+    for (source, destination) in rgba.chunks_exact(4).zip(target.chunks_exact_mut(4)) {
+        let alpha = u32::from(source[3]);
+        let premultiply =
+            |channel: u8| u8::try_from((u32::from(channel) * alpha + 127) / 255).unwrap_or(0);
+        destination[0] = premultiply(source[2]);
+        destination[1] = premultiply(source[1]);
+        destination[2] = premultiply(source[0]);
+        destination[3] = source[3];
+    }
+}
+
+/// Create a Win32 `HICON` that owns copies of its pixels. Windows consumes
+/// premultiplied BGRA in a 32-bit alpha icon; the slash and badge renderer
+/// produces straight RGBA so the edges need converting once.
+fn create_hicon_from_rgba(rgba: &[u8], size: u16) -> Option<*mut c_void> {
+    let width = i32::from(size);
+    let height = i32::from(size);
+    let expected = usize::from(size)
+        .checked_mul(usize::from(size))?
+        .checked_mul(4)?;
+    if width <= 0 || height <= 0 || rgba.len() != expected {
+        return None;
+    }
+    let mut color_info = bitmap_info(width, height, 32);
+    let mut color_bits = ptr::null_mut();
+    let color_bitmap = unsafe {
+        CreateDIBSection(
+            ptr::null_mut(),
+            &raw mut color_info,
+            0, // DIB_RGB_COLORS
+            &raw mut color_bits,
+            ptr::null_mut(),
+            0,
+        )
+    };
+    if color_bitmap.is_null() || color_bits.is_null() {
+        return None;
+    }
+    let _color = OwnedBitmap(color_bitmap);
+    let destination = unsafe { std::slice::from_raw_parts_mut(color_bits.cast::<u8>(), expected) };
+    write_premultiplied_bgra(rgba, destination);
+
+    let mut mask_info = bitmap_info(width, height, 1);
+    let mut mask_bits = ptr::null_mut();
+    let mask_bitmap = unsafe {
+        CreateDIBSection(
+            ptr::null_mut(),
+            &raw mut mask_info,
+            0,
+            &raw mut mask_bits,
+            ptr::null_mut(),
+            0,
+        )
+    };
+    if mask_bitmap.is_null() || mask_bits.is_null() {
+        return None;
+    }
+    let _mask = OwnedBitmap(mask_bitmap);
+    let mask_stride = (usize::try_from(width).ok()?.checked_add(31)? / 32) * 4;
+    let mask_length = mask_stride.checked_mul(usize::try_from(height).ok()?)?;
+    unsafe { ptr::write_bytes(mask_bits.cast::<u8>(), 0, mask_length) };
+    let mask = unsafe { std::slice::from_raw_parts_mut(mask_bits.cast::<u8>(), mask_length) };
+    for row in 0..usize::try_from(height).ok()? {
+        for col in 0..usize::try_from(width).ok()? {
+            let source = (row * usize::try_from(width).ok()? + col) * 4 + 3;
+            if rgba[source] == 0 {
+                mask[row * mask_stride + col / 8] |= 0x80 >> (col % 8);
+            }
+        }
+    }
+
+    let icon_info = IconInfo {
+        is_icon: 1,
+        hot_spot_x: 0,
+        hot_spot_y: 0,
+        mask: mask_bitmap,
+        color: color_bitmap,
+    };
+    let icon = unsafe { CreateIconIndirect(&raw const icon_info) };
+    (!icon.is_null()).then_some(icon)
+}
+
+struct RuntimeIconState {
+    destroyed: Cell<bool>,
+    accent: Cell<AccentPalette>,
+    high_contrast: Cell<Option<HighContrastPalette>>,
+    dark: Cell<bool>,
+    small: Cell<*mut c_void>,
+    big: Cell<*mut c_void>,
+}
+
+impl RuntimeIconState {
+    fn dpi_for_window(hwnd: *mut c_void) -> u32 {
+        let measured = unsafe { GetDpiForWindow(hwnd) };
+        if measured >= 48 { measured } else { 96 }
+    }
+
+    fn icon_extent(dpi: u32, big: bool) -> u16 {
+        let metric = if big { SM_CXICON } else { SM_CXSMICON };
+        let measured = unsafe { GetSystemMetricsForDpi(metric, dpi) };
+        if (1..=512).contains(&measured) {
+            return u16::try_from(measured).unwrap_or(if big { 32 } else { 16 });
+        }
+        let fallback = if big { 32_u16 } else { 16_u16 };
+        u16::try_from((i32::from(fallback) * i32::try_from(dpi).unwrap_or(96) + 48) / 96)
+            .unwrap_or(fallback)
+            .clamp(1, 512)
+    }
+
+    fn rebuild(&self, hwnd: *mut c_void, dpi: Option<u32>) -> bool {
+        if self.destroyed.get() {
+            return false;
+        }
+        let dpi = dpi
+            .filter(|value| *value >= 48)
+            .unwrap_or_else(|| Self::dpi_for_window(hwnd));
+        let small_size = Self::icon_extent(dpi, false);
+        let big_size = Self::icon_extent(dpi, true);
+        let small_pixels = crate::icon::render_app_icon_rgba(
+            self.accent.get(),
+            self.high_contrast.get(),
+            self.dark.get(),
+            small_size,
+        );
+        let Some(small) = create_hicon_from_rgba(&small_pixels, small_size) else {
+            return false;
+        };
+        let big_pixels = crate::icon::render_app_icon_rgba(
+            self.accent.get(),
+            self.high_contrast.get(),
+            self.dark.get(),
+            big_size,
+        );
+        let Some(big) = create_hicon_from_rgba(&big_pixels, big_size) else {
+            destroy_icon(small);
+            return false;
+        };
+
+        let previous_small = self.small.replace(small);
+        let previous_big = self.big.replace(big);
+        unsafe {
+            SendMessageW(hwnd, WM_SETICON, ICON_SMALL, small as isize);
+            SendMessageW(hwnd, WM_SETICON, ICON_BIG, big as isize);
+        }
+        destroy_icon(previous_small);
+        destroy_icon(previous_big);
+        true
+    }
+}
+
+fn destroy_icon(icon: *mut c_void) {
+    if !icon.is_null() {
+        let _ = unsafe { DestroyIcon(icon) };
+    }
+}
+
+/// Install or update the real window and taskbar icons with surfaces rendered
+/// at the window's physical DPI. The winit icon owns a fixed 144px bitmap for
+/// `ICON_SMALL`; this native path also keeps `ICON_BIG` in sync with live
+/// accent and Contrast Theme changes.
+pub(crate) fn apply_runtime_icon(
+    window: &slint::Window,
+    accent: AccentPalette,
+    high_contrast: Option<HighContrastPalette>,
+    dark: bool,
+) -> bool {
+    let Some(hwnd) = window_hwnd(window) else {
+        return false;
+    };
+    if unsafe { GetWindowThreadProcessId(hwnd, ptr::null_mut()) } != unsafe { GetCurrentThreadId() }
+    {
+        return false;
+    }
+    let mut ref_data = 0_usize;
+    if unsafe {
+        GetWindowSubclass(
+            hwnd,
+            Some(icon_subclass_proc),
+            ICON_SUBCLASS_ID,
+            &raw mut ref_data,
+        )
+    } != 0
+    {
+        if ref_data == 0 {
+            return false;
+        }
+        let state = unsafe { &*(ref_data as *const RuntimeIconState) };
+        state.accent.set(accent);
+        state.high_contrast.set(high_contrast);
+        state.dark.set(dark);
+        return state.rebuild(hwnd, None);
+    }
+
+    let state = Rc::into_raw(Rc::new(RuntimeIconState {
+        destroyed: Cell::new(false),
+        accent: Cell::new(accent),
+        high_contrast: Cell::new(high_contrast),
+        dark: Cell::new(dark),
+        small: Cell::new(ptr::null_mut()),
+        big: Cell::new(ptr::null_mut()),
+    }));
+    if unsafe {
+        SetWindowSubclass(
+            hwnd,
+            Some(icon_subclass_proc),
+            ICON_SUBCLASS_ID,
+            state as usize,
+        )
+    } == 0
+    {
+        drop(unsafe { Rc::from_raw(state) });
+        return false;
+    }
+    let applied = unsafe { (*state).rebuild(hwnd, None) };
+    applied
+}
+
+unsafe extern "system" fn icon_subclass_proc(
+    hwnd: *mut c_void,
+    msg: u32,
+    wparam: usize,
+    lparam: isize,
+    uid_subclass: usize,
+    ref_data: usize,
+) -> isize {
+    let state_ptr = ref_data as *const RuntimeIconState;
+    if state_ptr.is_null() {
+        return unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+    }
+    let state = unsafe {
+        Rc::increment_strong_count(state_ptr);
+        Rc::from_raw(state_ptr)
+    };
+    match msg {
+        WM_DPICHANGED => {
+            let dpi = u32::try_from(wparam & 0xFFFF).unwrap_or(96);
+            let _ = state.rebuild(hwnd, Some(dpi));
+            unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+        }
+        WM_NCDESTROY => {
+            if !state.destroyed.replace(true) {
+                let _ =
+                    unsafe { RemoveWindowSubclass(hwnd, Some(icon_subclass_proc), uid_subclass) };
+                destroy_icon(state.small.replace(ptr::null_mut()));
+                destroy_icon(state.big.replace(ptr::null_mut()));
+                drop(unsafe { Rc::from_raw(state_ptr) });
+            }
+            unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+        }
+        _ => unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) },
+    }
+}
+
+/// Restore a minimized secondary window and bring an already-open window to
+/// the foreground without creating another instance.
+pub(crate) fn bring_window_to_front(window: &slint::Window) -> bool {
+    let Some(hwnd) = window_hwnd(window) else {
+        return false;
+    };
+    let minimized = unsafe { IsIconic(hwnd) } != 0;
+    let _ = unsafe { ShowWindow(hwnd, if minimized { 9 } else { 5 }) }; // SW_RESTORE / SW_SHOW
+    (unsafe { SetForegroundWindow(hwnd) }) != 0
+}
+
 pub(crate) fn set_dark_title_bar(window: &slint::Window, dark: bool) {
     let Some(hwnd) = window_hwnd(window) else {
         return;
     };
     let value = i32::from(dark);
+    let mut changed = false;
     for attribute in [20, 19] {
         if unsafe {
             DwmSetWindowAttribute(
@@ -672,8 +1104,24 @@ pub(crate) fn set_dark_title_bar(window: &slint::Window, dark: bool) {
             )
         } == 0
         {
+            changed = true;
             break;
         }
+    }
+    if changed {
+        // Windows 10 needs a non-client frame refresh before the new caption
+        // colors are painted after a live light/dark change.
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                ptr::null_mut(),
+                0,
+                0,
+                0,
+                0,
+                0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020,
+            ) // NOSIZE | NOMOVE | NOZORDER | NOACTIVATE | FRAMECHANGED
+        };
     }
 }
 
@@ -776,12 +1224,13 @@ impl Drop for ClipboardMemory {
 }
 
 pub(crate) fn set_clipboard_text(window: &slint::Window, text: &str) -> Result<(), String> {
-    let owner = window_hwnd(window).ok_or("Clipboard owner window is unavailable")?;
+    let owner =
+        window_hwnd(window).ok_or_else(|| std::io::Error::from_raw_os_error(1400).to_string())?;
     let data: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
     let bytes = data
         .len()
         .checked_mul(2)
-        .ok_or("Clipboard text is too large")?;
+        .ok_or_else(|| std::io::Error::from_raw_os_error(8).to_string())?;
     let handle = unsafe { GlobalAlloc(0x42, bytes) };
     if handle.is_null() {
         return Err(std::io::Error::last_os_error().to_string());
@@ -821,6 +1270,15 @@ unsafe extern "system" {
     fn GetCurrentThreadId() -> u32;
     fn GetUserDefaultUILanguage() -> u16;
     fn GetLocalTime(value: *mut [u16; 8]);
+    fn FormatMessageW(
+        flags: u32,
+        source: *const c_void,
+        message_id: u32,
+        language_id: u32,
+        buffer: *mut u16,
+        size: u32,
+        arguments: *const *mut c_void,
+    ) -> u32;
     fn GlobalAlloc(flags: u32, bytes: usize) -> *mut c_void;
     fn GlobalLock(memory: *mut c_void) -> *mut c_void;
     fn GlobalUnlock(memory: *mut c_void) -> i32;
@@ -843,6 +1301,24 @@ unsafe extern "system" {
 #[link(name = "user32")]
 unsafe extern "system" {
     fn GetWindowThreadProcessId(hwnd: *mut c_void, process_id: *mut u32) -> u32;
+    fn GetDpiForWindow(hwnd: *mut c_void) -> u32;
+    fn GetSystemMetricsForDpi(index: i32, dpi: u32) -> i32;
+    fn CreateIconIndirect(info: *const IconInfo) -> *mut c_void;
+    fn DestroyIcon(icon: *mut c_void) -> i32;
+    fn SendMessageW(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: isize) -> isize;
+    fn PostMessageW(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: isize) -> i32;
+    fn IsIconic(hwnd: *mut c_void) -> i32;
+    fn ShowWindow(hwnd: *mut c_void, command: i32) -> i32;
+    fn SetForegroundWindow(hwnd: *mut c_void) -> i32;
+    fn SetWindowPos(
+        hwnd: *mut c_void,
+        insert_after: *mut c_void,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        flags: u32,
+    ) -> i32;
     fn SetTimer(
         hwnd: *mut c_void,
         id_event: usize,
@@ -863,6 +1339,19 @@ unsafe extern "system" {
     fn SetClipboardData(format: u32, memory: *mut c_void) -> *mut c_void;
     fn SystemParametersInfoW(action: u32, param: u32, value: *mut c_void, win_ini: u32) -> i32;
     fn GetSysColor(index: i32) -> u32;
+}
+
+#[link(name = "gdi32")]
+unsafe extern "system" {
+    fn CreateDIBSection(
+        context: *mut c_void,
+        info: *const BitmapInfo,
+        usage: u32,
+        bits: *mut *mut c_void,
+        section: *mut c_void,
+        offset: u32,
+    ) -> *mut c_void;
+    fn DeleteObject(object: *mut c_void) -> i32;
 }
 
 #[link(name = "comctl32")]
@@ -912,9 +1401,10 @@ unsafe extern "system" {
 #[cfg(test)]
 mod tests {
     use super::{
-        AccentPalette, client_animations_enabled, contrast_text_rgb, high_contrast_palette,
-        is_color_dark, mono_font_family, relative_luminance, rgb_from_colorref,
-        system_accent_palette, system_prefers_dark, ui_font_family, unpack_size,
+        AccentPalette, client_animations_enabled, contrast_text_rgb, create_hicon_from_rgba,
+        destroy_icon, high_contrast_palette, is_color_dark, mono_font_family, relative_luminance,
+        rgb_from_colorref, shell_execute_error, system_accent_palette, system_prefers_dark,
+        ui_font_family, unpack_size, write_premultiplied_bgra,
     };
 
     #[test]
@@ -981,5 +1471,37 @@ mod tests {
         let _ = high_contrast_palette();
         assert!(matches!(ui_font_family(), "Segoe UI Variable" | "Segoe UI"));
         assert!(matches!(mono_font_family(), "Cascadia Mono" | "Consolas"));
+    }
+
+    #[test]
+    fn shell_execute_failures_report_the_returned_code() {
+        let missing_file = shell_execute_error(2);
+        assert!(missing_file.contains('2'));
+        assert!(!missing_file.is_empty());
+        assert_eq!(shell_execute_error(0), "0");
+    }
+
+    #[test]
+    fn native_icon_conversion_creates_and_cleans_up_dib_icons() {
+        for size in [16_u16, 32, 48] {
+            let length = usize::from(size) * usize::from(size) * 4;
+            let center = usize::from(size) / 2;
+            let mut rgba = vec![0_u8; length];
+            let pixel = (center * usize::from(size) + center) * 4;
+            rgba[pixel..pixel + 4].copy_from_slice(&[0x20, 0x50, 0x90, 0xFF]);
+            let icon = create_hicon_from_rgba(&rgba, size);
+            let Some(icon) = icon else {
+                panic!("create {size}px HICON");
+            };
+            destroy_icon(icon);
+        }
+        assert!(create_hicon_from_rgba(&[0; 3], 16).is_none());
+    }
+
+    #[test]
+    fn icon_pixels_are_premultiplied_and_stored_in_bgra_order() {
+        let mut target = [0_u8; 8];
+        write_premultiplied_bgra(&[0x20, 0x50, 0x90, 0x80, 0x40, 0x30, 0x20, 0], &mut target);
+        assert_eq!(target, [0x48, 0x28, 0x10, 0x80, 0, 0, 0, 0]);
     }
 }

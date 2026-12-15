@@ -1,10 +1,15 @@
 use std::{
+    cell::OnceCell,
     env,
     fmt::Write as _,
     fs,
-    io::{BufWriter, Write as _},
+    io::{BufWriter, Read as _, Write as _},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    rc::Rc,
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use crate::{
@@ -12,236 +17,466 @@ use crate::{
     native,
 };
 use dvda_core::localization;
+use slint::{Model, SharedString, VecModel};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct LogLine {
-    pub raw: String,
-    pub problem: bool,
-    pub timestamp: String,
-    pub force_summary: bool,
+enum LogMessage {
+    Text(String),
 }
 
-struct RenderedCache {
-    lang: Lang,
-    detail: bool,
-    problems_only: bool,
-    generation: u64,
-    rendered_count: usize,
-    output: String,
+impl LogMessage {
+    fn plain(&self, _lang: Lang) -> std::borrow::Cow<'_, str> {
+        match self {
+            Self::Text(text) => text.as_str().into(),
+        }
+    }
 }
 
-pub(crate) struct LogStore {
-    lines: Vec<LogLine>,
+struct LogLine {
+    message: LogMessage,
+    problem: bool,
+    timestamp: String,
+    force_summary: bool,
+}
+
+pub(crate) enum LogExport {
+    File(fs::File, u64),
+    Memory(String),
+}
+
+impl LogExport {
+    #[cfg(test)]
+    pub(crate) const fn is_incomplete(&self) -> bool {
+        matches!(self, Self::Memory(_))
+    }
+
+    pub(crate) fn write(self, destination: &Path) -> std::io::Result<()> {
+        match self {
+            Self::File(source, length) => {
+                let mut output = fs::File::create(destination)?;
+                let copied = std::io::copy(&mut source.take(length), &mut output)?;
+                if copied != length {
+                    return Err(std::io::ErrorKind::UnexpectedEof.into());
+                }
+                output.flush()
+            }
+            Self::Memory(text) => fs::write(destination, text),
+        }
+    }
+}
+
+#[derive(Default)]
+struct LogFile {
     file: Option<(BufWriter<fs::File>, PathBuf)>,
-    pub problem_count: usize,
-    pub activity: String,
-    generation: u64,
-    render_revision: u64,
-    render_cache: Option<RenderedCache>,
+    error: Option<String>,
+    failed: bool,
 }
 
-impl Drop for LogStore {
-    fn drop(&mut self) {
-        self.flush();
+impl LogFile {
+    fn fail(&mut self, error: &std::io::Error) {
+        self.error = Some(match &self.file {
+            Some((_, path)) => format!("{}: {error}", path.display()),
+            None => error.to_string(),
+        });
+        self.failed = true;
+        self.file = None;
+    }
+
+    fn flush(&mut self) {
+        if let Some((file, _)) = &mut self.file
+            && let Err(error) = file.flush()
+        {
+            self.fail(&error);
+        }
+    }
+
+    fn write(&mut self, timestamp: &str, text: &str, problem: bool) {
+        let Some((file, _)) = &mut self.file else {
+            return;
+        };
+        for line in text.split(['\r', '\n']).filter(|line| !line.is_empty()) {
+            if let Err(error) = writeln!(file, "[{timestamp}] {line}") {
+                self.fail(&error);
+                return;
+            }
+        }
+        if problem {
+            self.flush();
+        }
     }
 }
 
-impl LogStore {
-    pub(crate) fn new() -> Self {
-        Self {
-            lines: Vec::new(),
-            file: None,
-            problem_count: 0,
-            activity: String::new(),
-            generation: 0,
-            render_revision: 0,
-            render_cache: None,
+#[derive(Clone, Default)]
+pub(crate) struct LogWriter(Arc<Mutex<LogFile>>);
+
+impl LogWriter {
+    fn lock(&self) -> MutexGuard<'_, LogFile> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn lock_and_flush(&self) {
+        self.lock().flush();
+    }
+
+    pub(crate) fn collect(&self, messages: impl Iterator<Item = String>) -> LogBatch {
+        let mut batch = LogBatch::default();
+        for text in messages {
+            batch.append(self, &text, false, false);
         }
+        batch
     }
+}
 
-    pub(crate) fn ensure_file(&mut self) -> Result<(), String> {
-        if self.file.is_some() {
-            return Ok(());
-        }
-        let (file, path) = open_session_log().map_err(|error| error.to_string())?;
-        self.file = Some((BufWriter::with_capacity(16 * 1024, file), path));
-        Ok(())
-    }
+#[derive(Default)]
+pub(crate) struct LogBatch {
+    lines: Vec<LogLine>,
+    problems: usize,
+    activity: Option<LogMessage>,
+}
 
-    pub(crate) fn flush(&mut self) {
-        if let Some((file, _)) = &mut self.file {
-            let _ = file.flush();
-        }
-    }
-
-    pub(crate) fn clear(&mut self) {
-        self.lines.clear();
-        self.problem_count = 0;
-        self.activity.clear();
-        self.generation = self.generation.wrapping_add(1);
-        self.render_revision = self.render_revision.wrapping_add(1);
-        self.render_cache = None;
-    }
-
-    pub(crate) fn push(&mut self, text: &str) {
-        self.push_inner(text, false, false);
-    }
-
-    pub(crate) fn push_status(&mut self, text: &str, problem: bool) {
-        self.push_inner(text, problem, true);
-    }
-
-    fn push_inner(&mut self, text: &str, problem: bool, force_summary: bool) {
+impl LogBatch {
+    fn append(&mut self, writer: &LogWriter, text: &str, problem: bool, force_summary: bool) {
         let (hour, minute, second) = native::local_time();
         let timestamp = format!("{hour:02}:{minute:02}:{second:02}");
+        let mut continuation = false;
+        let mut has_problem = false;
         for raw in text.split(['\r', '\n']).filter(|line| !line.is_empty()) {
             let diagnostic_noise = !force_summary && dvda_core::log_view::is_diagnostic_noise(raw);
-            let problem = problem || (!diagnostic_noise && dvda_core::log_view::problem(raw));
-            if let Some((file, _)) = &mut self.file
-                && writeln!(file, "[{timestamp}] {raw}")
-                    .and_then(|()| if problem { file.flush() } else { Ok(()) })
-                    .is_err()
-            {
-                self.file = None;
-            }
-            self.problem_count += usize::from(problem);
-            if (force_summary || problem || dvda_core::log_view::should_update_activity(raw))
+            let issue = problem || (!diagnostic_noise && dvda_core::log_view::problem(raw));
+            let follows_issue =
+                continuation && (force_summary || raw.starts_with(char::is_whitespace));
+            let problem = issue || follows_issue;
+            has_problem |= problem;
+            continuation = problem;
+            if !follows_issue
+                && (force_summary || problem || dvda_core::log_view::should_update_activity(raw))
                 && !dvda_core::log_view::is_hidden_activity(raw)
             {
-                raw.clone_into(&mut self.activity);
+                self.activity = Some(LogMessage::Text(raw.to_owned()));
             }
             if !force_summary && !problem && dvda_core::log_view::should_skip_log_buffer(raw) {
                 continue;
             }
             self.lines.push(LogLine {
-                raw: raw.to_owned(),
+                message: LogMessage::Text(raw.to_owned()),
                 problem,
                 timestamp: timestamp.clone(),
-                force_summary,
+                force_summary: force_summary || follows_issue,
             });
+        }
+        self.problems += usize::from(has_problem);
+        writer.lock().write(&timestamp, text, has_problem);
+    }
+}
+
+struct RenderedLine {
+    text: String,
+    folded: OnceCell<String>,
+    problem: bool,
+}
+
+impl RenderedLine {
+    fn matches(&self, query: &str, problems_only: bool) -> bool {
+        (!problems_only || self.problem)
+            && (query.is_empty()
+                || self
+                    .folded
+                    .get_or_init(|| self.text.to_lowercase())
+                    .contains(query))
+    }
+}
+
+struct RenderedCache {
+    lang: Lang,
+    detail: bool,
+    processed: usize,
+    rows: Vec<RenderedLine>,
+    problems_only: bool,
+    query: String,
+    matches: Vec<usize>,
+}
+
+impl RenderedCache {
+    // Keep selection across neighbouring lines and limit each visible text
+    // layout to a small block. Only the open block changes on append.
+    fn sync_blocks(&self, blocks: &VecModel<SharedString>, previous: usize) {
+        const BLOCK_LINES: usize = 32;
+        let start = previous / BLOCK_LINES;
+        let mut changed = self.matches[start * BLOCK_LINES..]
+            .chunks(BLOCK_LINES)
+            .map(|indices| {
+                let mut block = String::new();
+                for &index in indices {
+                    if !block.is_empty() {
+                        block.push('\n');
+                    }
+                    block.push_str(&self.rows[index].text);
+                }
+                SharedString::from(block.as_str())
+            });
+        if previous == 0 {
+            blocks.set_vec(changed.collect::<Vec<_>>());
+        } else {
+            if start < blocks.row_count()
+                && let Some(block) = changed.next()
+            {
+                blocks.set_row_data(start, block);
+            }
+            blocks.extend(changed);
+        }
+    }
+
+    fn update(&mut self, lines: &[LogLine], problems_only: bool, query: String) -> bool {
+        let old_count = self.matches.len();
+        let previous = self.rows.len();
+        let changed = self.query != query || self.problems_only != problems_only;
+
+        // When the search is narrowed, only earlier matches need another look.
+        if changed {
+            if query.starts_with(&self.query) && (!self.problems_only || problems_only) {
+                self.matches
+                    .retain(|&i| self.rows[i].matches(&query, problems_only));
+            } else {
+                self.matches.clear();
+                self.matches
+                    .extend((0..previous).filter(|&i| self.rows[i].matches(&query, problems_only)));
+            }
+            self.query = query;
+            self.problems_only = problems_only;
+        }
+        for line in &lines[self.processed..] {
+            let text = match &line.message {
+                LogMessage::Text(raw) if self.detail => localized_detail(self.lang, raw),
+                LogMessage::Text(raw) => summary(self.lang, raw, line.force_summary),
+            };
+            if text.is_empty() {
+                continue;
+            }
+            let row = RenderedLine {
+                text: format!("{}  {text}", line.timestamp),
+                folded: OnceCell::new(),
+                problem: line.problem,
+            };
+            if row.matches(&self.query, problems_only) {
+                self.matches.push(self.rows.len());
+            }
+            self.rows.push(row);
+        }
+        self.processed = lines.len();
+        changed || self.matches.len() != old_count
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct LogStore {
+    lines: Vec<LogLine>,
+    pub writer: LogWriter,
+    pub problem_count: usize,
+    activity: Option<LogMessage>,
+    render_revision: u64,
+    render_cache: Option<RenderedCache>,
+    pub blocks: Rc<VecModel<SharedString>>,
+}
+
+impl LogStore {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn ensure_file(&mut self) -> Result<(), String> {
+        let mut output = self.writer.lock();
+        if output.file.is_some() {
+            return Ok(());
+        }
+        let (file, path) = open_session_log().map_err(|error| {
+            output.failed = true;
+            error.to_string()
+        })?;
+        output.file = Some((BufWriter::with_capacity(16 * 1024, file), path));
+        output.failed = false;
+        Ok(())
+    }
+
+    pub(crate) fn flush(&self) {
+        self.writer.lock().flush();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn take_file_error(&self) -> Option<String> {
+        self.writer
+            .lock()
+            .error
+            .take()
+            .map(|detail| format!("无法继续保存完整日志。请检查磁盘空间或目录权限。{detail}"))
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.flush();
+        self.writer = LogWriter::default();
+        self.clear_view();
+    }
+
+    pub(crate) fn clear_view(&mut self) {
+        self.lines.clear();
+        self.problem_count = 0;
+        self.activity = None;
+        self.render_revision = self.render_revision.wrapping_add(1);
+        self.render_cache = None;
+        self.blocks.set_vec(Vec::new());
+    }
+
+    pub(crate) fn extend(&mut self, batch: LogBatch) {
+        self.lines.extend(batch.lines);
+        self.problem_count += batch.problems;
+        if batch.activity.is_some() {
+            self.activity = batch.activity;
         }
     }
 
     #[cfg(test)]
-    pub(crate) fn render(&mut self, lang: Lang, detail: bool, problems_only: bool) -> &str {
-        self.render_with_revision(lang, detail, problems_only).0
+    pub(crate) fn push(&mut self, text: &str) {
+        self.extend(self.writer.collect(std::iter::once(text.to_owned())));
     }
 
-    pub(crate) fn render_with_revision(
+    pub(crate) fn push_status(&mut self, text: &str, problem: bool) {
+        let mut batch = LogBatch::default();
+        batch.append(&self.writer, text, problem, true);
+        self.extend(batch);
+    }
+
+    pub(crate) fn update_view(
         &mut self,
         lang: Lang,
         detail: bool,
         problems_only: bool,
-    ) -> (&str, u64) {
-        let total = self.lines.len();
-        let generation = self.generation;
-        let mut changed = false;
-        let cache = self.render_cache.get_or_insert_with(|| {
-            changed = true;
-            RenderedCache {
+        query: &str,
+    ) -> u64 {
+        let rebuild = self
+            .render_cache
+            .as_ref()
+            .is_none_or(|cache| cache.lang != lang || cache.detail != detail);
+        if rebuild {
+            self.render_cache = Some(RenderedCache {
                 lang,
                 detail,
                 problems_only,
-                generation: generation.wrapping_sub(1),
-                rendered_count: 0,
-                output: String::new(),
-            }
-        });
-        if cache.lang != lang
-            || cache.detail != detail
-            || cache.problems_only != problems_only
-            || cache.generation != generation
-            || cache.rendered_count > total
-        {
-            let prev_empty = cache.output.is_empty();
-            cache.lang = lang;
-            cache.detail = detail;
-            cache.problems_only = problems_only;
-            cache.generation = generation;
-            cache.rendered_count = 0;
-            cache.output.clear();
-            if !prev_empty {
-                changed = true;
-            }
-        }
-        let before_len = cache.output.len();
-        for line in self.lines.iter().skip(cache.rendered_count) {
-            append_rendered_line(&mut cache.output, lang, detail, problems_only, line);
-        }
-        cache.rendered_count = total;
-        if cache.output.len() != before_len {
-            changed = true;
-        }
-        if changed {
+                query: String::new(),
+                processed: 0,
+                rows: Vec::new(),
+                matches: Vec::new(),
+            });
             self.render_revision = self.render_revision.wrapping_add(1);
         }
-        (&cache.output, self.render_revision)
+        let cache = self.render_cache.as_mut().unwrap();
+        let query = query.trim().to_lowercase();
+        let reset = rebuild || cache.query != query || cache.problems_only != problems_only;
+        let previous = cache.matches.len();
+        if cache.update(&self.lines, problems_only, query) || rebuild {
+            self.render_revision = self.render_revision.wrapping_add(1);
+            cache.sync_blocks(&self.blocks, if reset { 0 } else { previous });
+        }
+        self.render_revision
     }
 
-    pub(crate) fn activity_text(&self, lang: Lang) -> String {
-        let rendered = dvda_core::log_view::render_line(lang.code(), &self.activity);
-        if !rendered.is_empty() {
-            return rendered;
+    pub(crate) fn full_text(&self) -> String {
+        let Some(cache) = &self.render_cache else {
+            return String::new();
+        };
+        let mut output = String::new();
+        for &index in &cache.matches {
+            output.push_str(&cache.rows[index].text);
+            output.push('\n');
         }
-        localized_detail(lang, &self.activity)
-    }
-
-    pub(crate) fn export_to(&mut self, destination: &Path) -> Result<(), String> {
-        if let Some((file, source)) = &mut self.file {
-            file.flush().map_err(|error| error.to_string())?;
-            if same_path(source, destination) {
-                return Err("The active session log cannot be overwritten".into());
-            }
-            fs::copy(source, destination).map_err(|error| error.to_string())?;
-        } else {
-            let mut output = String::new();
-            for line in &self.lines {
-                let _ = write!(output, "[{}] {}\r\n", line.timestamp, line.raw);
-            }
-            fs::write(destination, output).map_err(|error| error.to_string())?;
-        }
-        Ok(())
+        output
     }
 
     #[cfg(test)]
-    pub(crate) fn lines(&self) -> &[LogLine] {
-        &self.lines
+    fn render(&mut self, lang: Lang, detail: bool, problems_only: bool) -> String {
+        self.render_with_revision(lang, detail, problems_only).0
+    }
+
+    #[cfg(test)]
+    fn render_with_revision(
+        &mut self,
+        lang: Lang,
+        detail: bool,
+        problems_only: bool,
+    ) -> (String, u64) {
+        self.render_filtered(lang, detail, problems_only, "")
+    }
+
+    #[cfg(test)]
+    fn render_filtered(
+        &mut self,
+        lang: Lang,
+        detail: bool,
+        problems_only: bool,
+        query: &str,
+    ) -> (String, u64) {
+        let revision = self.update_view(lang, detail, problems_only, query);
+        (self.full_text(), revision)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn view_notice(&self, lang: Lang) -> String {
+        if self.writer.lock().failed {
+            return localization::translate(
+                lang.code(),
+                "无法继续保存完整日志。请检查磁盘空间或目录权限。",
+            );
+        }
+        String::new()
+    }
+
+    pub(crate) fn activity_text(&self, lang: Lang) -> String {
+        match &self.activity {
+            None => String::new(),
+            Some(LogMessage::Text(raw)) => summary(lang, raw, true),
+        }
+    }
+
+    pub(crate) fn snapshot(&mut self, destination: &Path, lang: Lang) -> Result<LogExport, String> {
+        let mut disk = self.writer.lock();
+        if let Some((file, source)) = &mut disk.file {
+            if same_path(source, destination) {
+                return Err(tr(lang, "active_log").into());
+            }
+            if let Err(error) = file.flush() {
+                disk.fail(&error);
+                return Err(error.to_string());
+            }
+            let source = fs::File::open(source).map_err(|e| e.to_string())?;
+            let length = source.metadata().map_err(|e| e.to_string())?.len();
+            return Ok(LogExport::File(source, length));
+        }
+        drop(disk);
+        let mut output = String::new();
+        for line in &self.lines {
+            let _ = write!(
+                output,
+                "[{}] {}\r\n",
+                line.timestamp,
+                line.message.plain(lang)
+            );
+        }
+        Ok(LogExport::Memory(output))
     }
 }
 
-fn append_rendered_line(
-    output: &mut String,
-    lang: Lang,
-    detail: bool,
-    problems_only: bool,
-    line: &LogLine,
-) {
-    if problems_only && !line.problem {
-        return;
-    }
-    let text = if detail {
-        localized_detail(lang, &line.raw)
-    } else {
-        summary(lang, line)
-    };
-    if text.is_empty() {
-        return;
-    }
-    output.push_str(&line.timestamp);
-    output.push_str("  ");
-    output.push_str(&text);
-    output.push('\n');
-}
-
-fn summary(lang: Lang, line: &LogLine) -> String {
-    let rendered = dvda_core::log_view::render_line(lang.code(), &line.raw);
-    if !rendered.is_empty() {
+fn summary(lang: Lang, raw: &str, force_summary: bool) -> String {
+    let rendered = dvda_core::log_view::render_line(lang.code(), raw);
+    if !rendered.is_empty() && rendered != raw {
         return rendered;
     }
-    if line.force_summary {
-        return localized_detail(lang, &line.raw);
+    if force_summary {
+        let detail = localized_detail(lang, raw);
+        if !detail.is_empty() {
+            return detail;
+        }
     }
-    String::new()
+    rendered
 }
 
 pub(crate) fn localized_detail(lang: Lang, text: &str) -> String {
@@ -258,7 +493,7 @@ pub(crate) fn localized_detail(lang: Lang, text: &str) -> String {
             text,
         )
     {
-        return if event.detail.is_empty() {
+        return if event.detail.is_empty() || message.contains(&event.detail) {
             message
         } else {
             format!("{message} · {}", event.detail)
@@ -310,6 +545,7 @@ pub(crate) fn localized_detail(lang: Lang, text: &str) -> String {
         "done",
         "failed",
         "cancelled",
+        "cancelled_detail",
         "stopping",
         "started_build",
     ] {
@@ -414,9 +650,11 @@ mod tests {
         for index in 0..3_000 {
             logs.push(&format!("frame={index} speed=1"));
         }
-        assert_eq!(logs.lines().len(), 3_000);
-        assert_eq!(logs.lines()[0].raw, "frame=0 speed=1");
-        assert_eq!(logs.lines()[2_999].raw, "frame=2999 speed=1");
+        let view = logs.render(Lang::En, true, false);
+        assert_eq!(view.lines().count(), 3_000);
+        assert!(view.contains("frame=0 speed=1"));
+        assert!(view.contains("frame=1500 speed=1"));
+        assert!(view.contains("frame=2999 speed=1"));
         assert_eq!(logs.problem_count, 0);
         logs.push_status("[ERR] decoder failed", false);
         assert_eq!(logs.problem_count, 1);
@@ -460,7 +698,7 @@ mod tests {
             ""
         );
 
-        let detail = logs.render(Lang::Zh, true, false).to_owned();
+        let detail = logs.render(Lang::Zh, true, false);
         assert!(detail.contains("[MLP] 开始编码"), "{detail}");
         assert!(detail.contains("空间检查 · C:\\"), "{detail}");
         for leaked in [
@@ -474,9 +712,105 @@ mod tests {
             assert!(!detail.contains(leaked), "leaked {leaked} in: {detail}");
         }
 
-        let summary = logs.render(Lang::Zh, false, false).to_owned();
+        let summary = logs.render(Lang::Zh, false, false);
         assert!(summary.contains("空间检查 · C:\\"), "{summary}");
         assert!(!summary.contains('{'), "{summary}");
+    }
+
+    #[test]
+    fn preparation_details_are_searchable_and_counted_once() {
+        let mut logs = LogStore::new();
+        logs.push("[FAIL] Missing track\r\n    decoder failed\n    D:/album/song.flac\n    expected 24 bit");
+        logs.push_status("One error\nAnother error", true);
+        assert_eq!(logs.problem_count, 2);
+        let summary = logs.render(Lang::En, false, true);
+        for detail in [
+            "decoder failed",
+            "D:/album/song.flac",
+            "expected 24 bit",
+            "Another error",
+        ] {
+            assert!(summary.contains(detail), "{summary}");
+        }
+        let filtered = logs.render_filtered(Lang::En, false, true, "SONG").0;
+        assert!(filtered.contains("song.flac"));
+        assert!(!filtered.contains("expected 24 bit"));
+        assert_eq!(
+            logs.render_filtered(Lang::En, false, true, "no such term")
+                .0,
+            ""
+        );
+    }
+
+    #[test]
+    fn full_history_stays_viewable_searchable_and_copied_beyond_old_limits() {
+        let mut logs = LogStore::new();
+        logs.push("needle-first");
+        for index in 0..10_000 {
+            logs.push(&format!("frame={index} speed=1"));
+        }
+        logs.push("needle-middle");
+        logs.push("needle-last");
+        let detail = logs.render(Lang::En, true, false);
+        assert!(detail.contains("needle-first"));
+        assert!(detail.contains("frame=0 speed=1"));
+        assert!(detail.contains("frame=5000 speed=1"));
+        assert!(detail.contains("needle-middle"));
+        assert!(detail.contains("needle-last"));
+        assert_eq!(logs.problem_count, 0);
+
+        for needle in ["NEEDLE-FIRST", "NEEDLE-MIDDLE", "frame=0", "NEEDLE-LAST"] {
+            let filtered = logs.render_filtered(Lang::En, true, false, needle).0;
+            assert!(!filtered.is_empty(), "missing {needle}");
+        }
+        let copied = logs.render(Lang::En, true, false);
+        assert!(copied.contains("needle-first") && copied.contains("needle-last"));
+        for expected in ["needle-first", "frame=5000 speed=1", "needle-last"] {
+            assert!(
+                logs.blocks
+                    .iter()
+                    .any(|block| block.as_str().contains(expected)),
+                "missing {expected} in rendered blocks"
+            );
+        }
+    }
+
+    #[test]
+    fn export_is_per_task_and_independent_of_later_entries() {
+        let root = env::temp_dir().join(format!("dvda-log-test-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let mut logs = LogStore::new();
+        let (old, old_path) = open_session_log_in(&root).unwrap();
+        logs.writer.lock().file = Some((BufWriter::new(old), old_path));
+        logs.push("previous job");
+        logs.clear();
+        assert!(logs.writer.lock().file.is_none());
+        let (file, path) = open_session_log_in(&root).unwrap();
+        logs.writer.lock().file = Some((BufWriter::new(file), path));
+        logs.push("first line");
+        logs.push("[FAIL] old issue");
+        for index in 0..10_000 {
+            logs.push(&format!("frame={index} speed=1"));
+        }
+        logs.push("last line");
+
+        let view = logs.render(Lang::En, true, false);
+        assert!(view.contains("first line"));
+        assert!(view.contains("frame=0 speed=1"));
+        assert!(view.contains("frame=5000 speed=1"));
+        assert!(view.contains("last line"));
+        assert!(logs.render(Lang::En, false, true).contains("old issue"));
+
+        let out = root.join("export.txt");
+        let snapshot = logs.snapshot(&out, Lang::En).unwrap();
+        logs.push("after snapshot");
+        snapshot.write(&out).unwrap();
+        let text = fs::read_to_string(out).unwrap();
+        assert!(text.contains("first line") && text.contains("last line"));
+        assert!(text.contains("frame=5000 speed=1"));
+        assert!(!text.contains("previous job") && !text.contains("after snapshot"));
+        drop(logs);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -510,5 +844,39 @@ mod tests {
         let (cleared_text, cleared_rev) = logs.render_with_revision(Lang::En, true, false);
         assert_eq!(cleared_text, "");
         assert_ne!(cleared_rev, detail_rev);
+    }
+
+    #[test]
+    fn runtime_file_failure_is_reported_once_and_full_history_stays_viewable() {
+        let root = env::temp_dir().join(format!("dvda-log-failure-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let (_, path) = open_session_log_in(&root).unwrap();
+        let mut logs = LogStore::new();
+        logs.writer.lock().file = Some((BufWriter::new(fs::File::open(&path).unwrap()), path));
+        logs.push("[FAIL] cannot reach disk");
+        let error = logs.take_file_error().expect("runtime write failure");
+        assert!(error.contains("gui-"), "{error}");
+        assert!(logs.take_file_error().is_none());
+        assert_ne!(logs.view_notice(Lang::En), "");
+        logs.push_status(&error, true);
+        assert_ne!(logs.activity_text(Lang::En), error);
+
+        for index in 0..10_000 {
+            logs.push(&format!("frame={index} speed=1"));
+        }
+        logs.push("last retained line");
+        let view = logs.render(Lang::En, true, false);
+        assert!(view.contains("cannot reach disk"));
+        assert!(view.contains("frame=0 speed=1"));
+        assert!(view.contains("frame=5000 speed=1"));
+        assert!(view.contains("last retained line"));
+        let failed_line = logs.render_filtered(Lang::En, true, false, "cannot reach disk");
+        assert!(failed_line.0.contains("cannot reach disk"));
+        let failure_detail = logs.render_filtered(Lang::En, true, false, "gui-");
+        assert!(failure_detail.0.contains("gui-"));
+        let snapshot = logs.snapshot(&root.join("snapshot.log"), Lang::En).unwrap();
+        assert!(snapshot.is_incomplete());
+        drop(logs);
+        fs::remove_dir_all(root).unwrap();
     }
 }

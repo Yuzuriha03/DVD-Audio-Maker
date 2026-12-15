@@ -6,7 +6,7 @@ use std::{
     sync::{
         Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
-        mpsc::{Receiver, TryRecvError, channel, sync_channel},
+        mpsc::{Receiver, TryRecvError, sync_channel},
     },
     thread,
     time::{Duration, Instant},
@@ -16,6 +16,7 @@ use dvda_core::app::AppOptions;
 use raw_window_handle::HasWindowHandle;
 use slint::winit_030::winit::platform::windows::WindowAttributesExtWindows;
 use slint::{
+    Model,
     CloseRequestResponse, Color, ComponentHandle, Image, ModelRc, SharedString, Timer, TimerMode,
     VecModel, Weak,
 };
@@ -31,7 +32,6 @@ use crate::{
         valid_field_number,
     },
     task::{self, TaskFinished, TaskStatus, WorkerEvent, WorkerEventSender},
-    ui_text::ui_text,
     updates::{self, UpdateCheckError},
 };
 
@@ -59,7 +59,7 @@ const LOG_SCROLL_BOTTOM_TOLERANCE: f32 = 4.0;
 enum LogScrollAction {
     FollowBottom,
     HoldAt(f32),
-    KeepCurrent,
+    KeepCurrent(f32),
 }
 
 /// Tracks user-driven scrolling in the log viewport so live updates pause
@@ -126,7 +126,7 @@ impl LogScrollTracker {
         if live_log {
             LogScrollAction::FollowBottom
         } else {
-            LogScrollAction::KeepCurrent
+            LogScrollAction::KeepCurrent(self.last_offset)
         }
     }
 
@@ -142,7 +142,20 @@ const fn status_kind(status: TaskStatus) -> i32 {
         TaskStatus::Cancelled => 4,
     }
 }
-type UpdateResult = Result<Option<dvda_core::updates::Update>, UpdateCheckError>;
+type UpdateResult = Result<Option<(dvda_core::updates::Update, String)>, UpdateCheckError>;
+
+struct UpdateCheck {
+    receiver: Receiver<UpdateResult>,
+    started: Instant,
+    cancel: Arc<AtomicBool>,
+    manual: bool,
+}
+
+impl Drop for UpdateCheck {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct OsVisualEnv {
@@ -244,9 +257,12 @@ struct AppState {
     dialog_action: DialogAction,
     pending_dialogs: VecDeque<PendingDialog>,
     native_dialog_open: bool,
-    update_receiver: Option<Receiver<UpdateResult>>,
-    update_manual: bool,
-    update_url: Option<String>,
+    update_check: Option<UpdateCheck>,
+    update: Option<(dvda_core::updates::Update, String)>,
+    cleanup: Option<Receiver<Result<(), String>>>,
+    export: Option<Receiver<Result<PathBuf, String>>>,
+    stage_key: &'static str,
+    log_deferred: bool,
     toast_timer: Option<Timer>,
     license_window: Option<Weak<LicenseWindow>>,
     os_env: OsVisualEnv,
@@ -260,7 +276,7 @@ struct AppState {
 
 impl AppState {
     fn new(lang: Lang, base: Option<AppOptions>) -> Self {
-        let (sender, receiver) = channel();
+        let (sender, receiver) = std::sync::mpsc::channel();
         Self {
             lang,
             base,
@@ -282,9 +298,12 @@ impl AppState {
             dialog_action: DialogAction::None,
             pending_dialogs: VecDeque::new(),
             native_dialog_open: false,
-            update_receiver: None,
-            update_manual: false,
-            update_url: None,
+            update_check: None,
+            update: None,
+            cleanup: None,
+            export: None,
+            stage_key: "",
+            log_deferred: false,
             toast_timer: None,
             license_window: None,
             os_env: OsVisualEnv::query(),
@@ -319,7 +338,11 @@ pub(crate) fn run(profile: Option<PathBuf>, language: Option<&str>) -> Result<()
                 Lang::from_code("auto")
             }
         });
-    let form = ProfileForm::from_options(&options);
+    let mut form = ProfileForm::from_options(&options);
+    let invalid_bits = form.validate_depth().is_err();
+    if invalid_bits {
+        form.bits_value = 24;
+    }
     slint::BackendSelector::new()
         .require_d3d()
         .with_winit_window_attributes_hook(|attributes| {
@@ -337,10 +360,7 @@ pub(crate) fn run(profile: Option<PathBuf>, language: Option<&str>) -> Result<()
     window.set_status_text(tr(lang, "ready").into());
     window.set_activity_text(tr(lang, "ready_hint").into());
     let state = Rc::new(RefCell::new(AppState::new(lang, Some(options))));
-    let log_init = state.borrow_mut().logs.ensure_file();
-    if let Err(error) = log_init {
-        state.borrow_mut().logs.push_status(&error, true);
-    }
+    window.set_log_blocks(ModelRc::from(Rc::clone(&state.borrow().logs.blocks)));
     bind_callbacks(&window, &state);
     form.apply(&window);
     if let Some(path) = selected {
@@ -348,11 +368,18 @@ pub(crate) fn run(profile: Option<PathBuf>, language: Option<&str>) -> Result<()
     }
     sync_visual_environment(&state, &window, false);
 
+    if invalid_bits {
+        show_error(
+            &state,
+            &window,
+            format!("{} {}", tr(lang, "invalid_bits"), tr(lang, "bits_reset")),
+        );
+    }
     start_update_check(&state, &window, false);
     configure_poll_timer(&state, &window, true);
     window.show().map_err(|error| error.to_string())?;
     window.invoke_sync_color_scheme();
-    schedule_native_window_setup(window.as_weak(), 0, {
+    schedule_native_window_setup(window.as_weak(), 0, visual_callback(&state, &window), {
         let state = Rc::clone(&state);
         move |window| {
             sync_visual_environment(&state, window, true);
@@ -371,7 +398,11 @@ pub(crate) fn run(profile: Option<PathBuf>, language: Option<&str>) -> Result<()
 fn configure_poll_timer(state: &SharedState, window: &AppWindow, force: bool) {
     let fast = {
         let state_ref = state.borrow();
-        state_ref.busy || state_ref.update_receiver.is_some()
+        state_ref.busy
+            || state_ref.update_check.is_some()
+            || state_ref.cleanup.is_some()
+            || state_ref.export.is_some()
+            || state_ref.log_deferred
     };
     {
         let mut state_ref = state.borrow_mut();
@@ -477,6 +508,9 @@ fn sync_visual_environment_with_env(
         window.set_dark(dark);
     }
     window.invoke_sync_color_scheme();
+    if icon_needed || force_backdrop {
+        native::apply_runtime_icon(window.window(), env.accent, env.high_contrast, dark);
+    }
     if backdrop_needed && native::has_window_hwnd(window.window()) {
         let mica = native::apply_system_backdrop(
             window.window(),
@@ -496,6 +530,9 @@ fn sync_visual_environment_with_env(
             license.set_dark(dark);
         }
         license.invoke_sync_color_scheme();
+        if icon_needed || force_backdrop {
+            native::apply_runtime_icon(license.window(), env.accent, env.high_contrast, dark);
+        }
         if backdrop_needed && native::has_window_hwnd(license.window()) {
             let mica = native::apply_system_backdrop(
                 license.window(),
@@ -529,7 +566,25 @@ fn bind_callbacks(window: &AppWindow, state: &SharedState) {
     window.on_cancel_task(bind(state, window, cancel_task));
     window.on_open_output(bind(state, window, open_output));
     window.on_export_log(bind(state, window, export_log));
+    crate::log_selection::bind(window);
     window.on_copy_log(bind(state, window, copy_log));
+    window.on_copy_log_selection({
+        let state = Rc::clone(state);
+        let window = window.as_weak();
+        move |range| {
+            if let Some(window) = window.upgrade()
+                && let Some(text) =
+                    crate::log_selection::selected_text(&window.get_log_blocks(), &range)
+            {
+                copy_log_text(&state, &window, &text);
+            }
+        }
+    });
+    window.on_clear_log(bind(state, window, clear_log));
+    window.on_jump_log_bottom(bind(state, window, |state, window| {
+        window.set_live_log(true);
+        refresh_logs_from_toolbar(state, window);
+    }));
     window.on_refresh_logs(bind(state, window, refresh_logs_from_toolbar));
     window.on_log_scrolled(bind(state, window, handle_log_scrolled));
     window.on_language_changed({
@@ -559,21 +614,10 @@ fn bind_callbacks(window: &AppWindow, state: &SharedState) {
     window.on_open_project(bind(state, window, |state, window| {
         let url = tr(state.borrow().lang, "project_url");
         if let Err(error) = native::open_url(url) {
-            show_error(state, window, error);
+            report_error(state, window, "open_failed", &error);
         }
     }));
-    window.on_download_update(bind(state, window, |state, window| {
-        let url = state.borrow().update_url.clone();
-        if let Some(url) = url {
-            match native::open_url(&url) {
-                Ok(()) => {
-                    window.set_update_version("".into());
-                    state.borrow_mut().update_url = None;
-                }
-                Err(error) => show_error(state, window, error),
-            }
-        }
-    }));
+    window.on_download_update(bind(state, window, show_update));
     window.on_dialog_primary(bind(state, window, |state, window| {
         resolve_dialog(state, window, DialogOutcome::Primary);
     }));
@@ -598,11 +642,18 @@ fn bind_close_handler(window: &AppWindow, state: &SharedState) {
                 let state_ref = state.borrow();
                 (state_ref.busy, state_ref.native_dialog_open)
             };
-            if native_dialog_open {
+            if native_dialog_open
+                || window.get_dialog_open()
+                || state.borrow().cleanup.is_some()
+                || state.borrow().export.is_some()
+                || state.borrow().close_when_done
+            {
                 return CloseRequestResponse::KeepWindowShown;
             }
             if busy {
-                if !window.get_dialog_open() {
+                if state.borrow().cancelling {
+                    state.borrow_mut().close_when_done = true;
+                } else {
                     show_close_confirmation(&state, &window);
                 }
                 CloseRequestResponse::KeepWindowShown
@@ -615,7 +666,6 @@ fn bind_close_handler(window: &AppWindow, state: &SharedState) {
                 if let Some(license) = license {
                     let _ = license.hide();
                 }
-                autosave(&state, &window);
                 CloseRequestResponse::HideWindow
             }
         }
@@ -706,8 +756,9 @@ fn open_profile(state: &SharedState, window: &AppWindow) {
             return;
         };
         let current = window.get_profile_path().to_string();
+        let lang = state.borrow().lang;
         file_dialog_at(window, &current)
-            .add_filter("JSON", &["json"])
+            .add_filter(tr(lang, "json_filter"), &["json"])
             .pick_file()
     };
     let Some(path) = path else {
@@ -719,15 +770,20 @@ fn open_profile(state: &SharedState, window: &AppWindow) {
     match AppOptions::load(Some(&path)) {
         Ok(options) => {
             let form = ProfileForm::from_options(&options);
+            if let Err(issue) = form.validate_depth() {
+                let lang = state.borrow().lang;
+                show_error(state, window, tr(lang, issue).into());
+                return;
+            }
             form.apply(window);
             sync_visual_environment(state, window, true);
             window.set_profile_path(path.to_string_lossy().as_ref().into());
             if let Some(code) = profile_language(&path) {
                 let lang = Lang::from_code(&code);
-                state.borrow_mut().lang = lang;
                 window.set_language(language_index(lang));
             }
             state.borrow_mut().base = Some(options);
+            apply_language(state, window);
             let lang = state.borrow().lang;
             state
                 .borrow_mut()
@@ -736,11 +792,14 @@ fn open_profile(state: &SharedState, window: &AppWindow) {
             refresh_logs(state, window);
             autosave(state, window);
         }
-        Err(error) => show_error(
-            state,
-            window,
-            format!("{}{error}", tr(state.borrow().lang, "profile_error")),
-        ),
+        Err(error) => {
+            let lang = state.borrow().lang;
+            show_error(
+                state,
+                window,
+                format!("{}{error}", tr(lang, "profile_error")),
+            );
+        }
     }
 }
 
@@ -761,6 +820,7 @@ fn save_profile_as(state: &SharedState, window: &AppWindow) {
             return;
         };
         let current = normalized_profile_path(&window.get_profile_path());
+        let lang = state.borrow().lang;
         file_dialog_at(window, &current.to_string_lossy())
             .set_file_name(
                 current
@@ -769,7 +829,7 @@ fn save_profile_as(state: &SharedState, window: &AppWindow) {
                     .to_string_lossy()
                     .as_ref(),
             )
-            .add_filter("JSON", &["json"])
+            .add_filter(tr(lang, "json_filter"), &["json"])
             .save_file()
     };
     let Some(path) = path else {
@@ -778,7 +838,6 @@ fn save_profile_as(state: &SharedState, window: &AppWindow) {
     if window.get_busy() || window.get_dialog_open() {
         return;
     }
-    window.set_profile_path(path.to_string_lossy().as_ref().into());
     save_profile_to(state, window, &path);
 }
 
@@ -802,13 +861,11 @@ fn save_profile_to(state: &SharedState, window: &AppWindow, path: &Path) {
                 .logs
                 .push_status(&format!("{}{}", tr(lang, "saved"), path.display()), false);
             refresh_logs(state, window);
-            autosave(state, window);
+            if path != dvda_core::app::default_profile_path() {
+                autosave(state, window);
+            }
         }
-        Err(error) => show_error(
-            state,
-            window,
-            format!("{}{error}", tr(lang, "profile_error")),
-        ),
+        Err(error) => report_error(state, window, "profile_save_failed", &error),
     }
 }
 
@@ -816,20 +873,33 @@ fn autosave(state: &SharedState, window: &AppWindow) {
     let lang = state.borrow().lang;
     let base = state.borrow().base.clone();
     let form = ProfileForm::from_window(window);
-    if let Err(error) = form.save(&dvda_core::app::default_profile_path(), base.as_ref(), lang) {
-        state
-            .borrow_mut()
-            .logs
-            .push_status(&format!("{}{error}", tr(lang, "profile_error")), true);
+    if let Err(error) = form.autosave(&dvda_core::app::default_profile_path(), base.as_ref(), lang)
+    {
+        state.borrow_mut().logs.push_status(
+            &format!("{}: {error}", tr(lang, "profile_save_failed")),
+            true,
+        );
     }
 }
 
 fn change_language(state: &SharedState, window: &AppWindow) {
+    apply_language(state, window);
+    autosave(state, window);
+}
+
+fn apply_language(state: &SharedState, window: &AppWindow) {
     let lang = lang_from_index(window.get_language());
     state.borrow_mut().lang = lang;
-    if !window.get_busy() {
-        let key = state.borrow().status_key;
-        window.set_status_text(tr(lang, key).into());
+    let key = if window.get_cancelling() {
+        "stopping"
+    } else {
+        state.borrow().status_key
+    };
+    window.set_status_text(tr(lang, key).into());
+    if state.borrow().busy {
+        window.set_stage_text(tr(lang, state.borrow().stage_key).into());
+        state.borrow_mut().last_elapsed_shown = None;
+        update_elapsed(state, window);
     }
     let activity = state.borrow().logs.activity_text(lang);
     if activity.is_empty() {
@@ -845,8 +915,7 @@ fn change_language(state: &SharedState, window: &AppWindow) {
     if let Some(license) = license {
         license.set_language(language_index(lang));
     }
-    refresh_logs(state, window);
-    autosave(state, window);
+    refresh_logs_from_toolbar(state, window);
 }
 
 fn open_license_window(state: &SharedState, main: &AppWindow) {
@@ -858,6 +927,8 @@ fn open_license_window(state: &SharedState, main: &AppWindow) {
     if let Some(existing) = existing {
         if let Err(error) = existing.show() {
             show_error(state, main, error.to_string());
+        } else {
+            native::bring_window_to_front(existing.window());
         }
         return;
     }
@@ -894,6 +965,24 @@ fn open_license_window(state: &SharedState, main: &AppWindow) {
     window.set_license_names(ModelRc::from(names));
     window.set_license_paragraphs(license_model(DOCUMENTS[0].1));
     window.on_lookup(|key, language| interface_text(lang_from_index(language), &key).into());
+    window.on_copy_license({
+        let weak = window.as_weak();
+        let parent = main.as_weak();
+        let state = Rc::clone(state);
+        move || {
+            let (Some(license), Some(main)) = (weak.upgrade(), parent.upgrade()) else {
+                return;
+            };
+            let Ok(index) = usize::try_from(license.get_license_index()) else {
+                return;
+            };
+            if let Some(&(_, text)) = DOCUMENTS.get(index)
+                && let Err(error) = native::set_clipboard_text(license.window(), text)
+            {
+                report_error(&state, &main, "clipboard_failed", &error);
+            }
+        }
+    });
     window.on_select_license({
         let window = window.as_weak();
         move |index| {
@@ -915,12 +1004,18 @@ fn open_license_window(state: &SharedState, main: &AppWindow) {
     }
     window.invoke_sync_color_scheme();
     state.borrow_mut().license_window = Some(window.as_weak());
-    schedule_native_window_setup(window.as_weak(), 0, {
+    schedule_native_window_setup(window.as_weak(), 0, visual_callback(state, main), {
         let state = Rc::clone(state);
         move |window| {
             let env = state.borrow().os_env;
             apply_theme_globals(&window.global::<Theme>(), &env);
             window.invoke_sync_color_scheme();
+            native::apply_runtime_icon(
+                window.window(),
+                env.accent,
+                env.high_contrast,
+                window.get_dark(),
+            );
             let enabled = native::apply_system_backdrop(
                 window.window(),
                 window.get_dark(),
@@ -932,32 +1027,46 @@ fn open_license_window(state: &SharedState, main: &AppWindow) {
     });
 }
 
+fn visual_callback(state: &SharedState, main: &AppWindow) -> Box<dyn Fn()> {
+    let state = Rc::downgrade(state);
+    let main = main.as_weak();
+    Box::new(move || {
+        if let (Some(state), Some(main)) = (state.upgrade(), main.upgrade())
+            && state.try_borrow_mut().is_ok()
+        {
+            poll_os_visual_environment(&state, &main);
+        }
+    })
+}
+
 fn schedule_native_window_setup<T: ComponentHandle + 'static>(
     window: Weak<T>,
     attempt: u8,
+    visual_changed: Box<dyn Fn()>,
     apply_backdrop: impl Fn(&T) + 'static,
 ) {
-    Timer::single_shot(Duration::from_millis(16), move || {
-        let Some(strong) = window.upgrade() else {
-            return;
-        };
-        if !native::has_window_hwnd(strong.window()) {
-            if attempt < 30 {
-                schedule_native_window_setup(window, attempt + 1, apply_backdrop);
-            }
-            return;
+    let Some(strong) = window.upgrade() else {
+        return;
+    };
+    if !native::has_window_hwnd(strong.window()) {
+        if attempt < 30 {
+            Timer::single_shot(Duration::from_millis(16), move || {
+                schedule_native_window_setup(window, attempt + 1, visual_changed, apply_backdrop);
+            });
         }
-        apply_backdrop(&strong);
-        let weak = strong.as_weak();
-        let _ = native::install_smooth_resize(
-            strong.window(),
-            Box::new(move || {
-                slint::platform::update_timers_and_animations();
-                weak.upgrade()
-                    .is_some_and(|handle| handle.window().has_active_animations())
-            }),
-        );
-    });
+        return;
+    }
+    let weak = strong.as_weak();
+    native::install_smooth_resize(
+        strong.window(),
+        Box::new(move || {
+            slint::platform::update_timers_and_animations();
+            weak.upgrade()
+                .is_some_and(|handle| handle.window().has_active_animations())
+        }),
+        visual_changed,
+    );
+    apply_backdrop(&strong);
 }
 
 fn license_model(text: &str) -> ModelRc<LicenseParagraph> {
@@ -1099,13 +1208,15 @@ fn start_task(state: &SharedState, window: &AppWindow) {
         );
         return;
     }
-    match options.task_options() {
-        Ok(options) => launch_task(state, window, options),
-        Err(error) => show_error(state, window, error),
-    }
+    launch_task(state, window, options, None);
 }
 
-fn launch_task(state: &SharedState, window: &AppWindow, options: AppOptions) {
+fn launch_task(
+    state: &SharedState,
+    window: &AppWindow,
+    options: AppOptions,
+    restart: Option<bool>,
+) {
     autosave(state, window);
     let cancel = Arc::new(AtomicBool::new(false));
     {
@@ -1117,6 +1228,8 @@ fn launch_task(state: &SharedState, window: &AppWindow, options: AppOptions) {
         state_ref.elapsed_seconds = 0;
         state_ref.last_elapsed_shown = None;
         state_ref.status_key = "started_build";
+        state_ref.stage_key = "stage_prepare";
+        state_ref.log_deferred = false;
         state_ref.pending_finish = None;
         state_ref.close_when_done = false;
         state_ref.logs.clear();
@@ -1134,6 +1247,12 @@ fn launch_task(state: &SharedState, window: &AppWindow, options: AppOptions) {
     window.set_busy(true);
     window.set_cancelling(false);
     window.set_status_kind(STATUS_RUNNING);
+    window.set_elapsed_text(format_elapsed(0).into());
+    window.set_stage_text(tr(state.borrow().lang, "stage_prepare").into());
+    window.set_eta_text("".into());
+    window.set_log_autoscroll_paused(false);
+    window.invoke_clear_log_selection();
+    window.set_log_query("".into());
     window.set_progress(0);
     window.set_status_text(tr(state.borrow().lang, "started_build").into());
     window.set_activity_text(tr(state.borrow().lang, "started_build").into());
@@ -1143,7 +1262,8 @@ fn launch_task(state: &SharedState, window: &AppWindow, options: AppOptions) {
         let state_ref = state.borrow();
         (state_ref.sender.clone(), state_ref.lang)
     };
-    if let Err(error) = task::spawn(options, sender, cancel, lang) {
+    let writer = state.borrow().logs.writer.clone();
+    if let Err(error) = task::spawn(options, sender, cancel, lang, restart, writer) {
         finish_task(
             state,
             window,
@@ -1158,15 +1278,19 @@ fn launch_task(state: &SharedState, window: &AppWindow, options: AppOptions) {
 fn cancel_task(state: &SharedState, window: &AppWindow) {
     let cancel = state.borrow().cancel.clone();
     if let Some(cancel) = cancel {
-        cancel.store(true, Ordering::Relaxed);
+        if cancel.swap(true, Ordering::Relaxed) {
+            return;
+        }
         state.borrow_mut().cancelling = true;
         window.set_cancelling(true);
         let lang = state.borrow().lang;
         window.set_status_text(tr(lang, "stopping").into());
+        window.set_stage_text("".into());
+        window.set_eta_text("".into());
         state
             .borrow_mut()
             .logs
-            .push_status(tr(Lang::Zh, "stopping"), false);
+            .push_status(tr(lang, "stopping"), false);
         refresh_logs(state, window);
     }
 }
@@ -1199,6 +1323,8 @@ fn finish_task(state: &SharedState, window: &AppWindow, finished: TaskFinished) 
     window.set_busy(false);
     window.set_cancelling(false);
     window.set_status_kind(status_kind(finished.status));
+    window.set_stage_text("".into());
+    window.set_eta_text("".into());
     if finished.status == TaskStatus::Succeeded {
         window.set_progress(100);
     }
@@ -1212,18 +1338,17 @@ fn finish_task(state: &SharedState, window: &AppWindow, finished: TaskFinished) 
     });
     refresh_logs(state, window);
     autosave(state, window);
-    if state.borrow().close_when_done && !window.get_dialog_open() {
-        let _ = slint::quit_event_loop();
-    }
+    service_dialogs(state, window);
 }
 
 fn poll(state: &SharedState, window: &AppWindow) {
     observe_log_scroll(state, window);
+    poll_background(state, window);
     let (busy, has_updates, has_pending_finish) = {
         let state_ref = state.borrow();
         (
             state_ref.busy,
-            state_ref.update_receiver.is_some(),
+            state_ref.update_check.is_some(),
             state_ref.pending_finish.is_some(),
         )
     };
@@ -1238,11 +1363,32 @@ fn poll(state: &SharedState, window: &AppWindow) {
             };
             processed += 1;
             match event {
-                WorkerEvent::Log(text) => {
+                WorkerEvent::Log(batch) => {
                     let mut state_ref = state.borrow_mut();
-                    state_ref.sender.log_received();
-                    state_ref.logs.push(&text);
+                    state_ref.logs.extend(batch);
                     log_changed = true;
+                }
+                WorkerEvent::Status(text, problem) => {
+                    state.borrow_mut().logs.push_status(&text, problem);
+                    log_changed = true;
+                    if problem {
+                        let lang = state.borrow().lang;
+                        show_dialog(
+                            state,
+                            window,
+                            tr(lang, "dialog_warning_title").into(),
+                            text,
+                            tr(lang, "dialog_ok").into(),
+                            None,
+                            DialogAction::None,
+                        );
+                    }
+                }
+                WorkerEvent::Stage(key) => {
+                    state.borrow_mut().stage_key = key;
+                    if !window.get_cancelling() {
+                        window.set_stage_text(tr(state.borrow().lang, key).into());
+                    }
                 }
                 WorkerEvent::Retention {
                     options,
@@ -1274,17 +1420,7 @@ fn poll(state: &SharedState, window: &AppWindow) {
             if window.get_live_log() {
                 refresh_logs(state, window);
             } else {
-                let (problems, activity) = {
-                    let state_ref = state.borrow();
-                    (
-                        state_ref.logs.problem_count,
-                        state_ref.logs.activity_text(state_ref.lang),
-                    )
-                };
-                window.set_problem_count(i32::try_from(problems).unwrap_or(i32::MAX));
-                if window.get_busy() && !window.get_cancelling() && !activity.is_empty() {
-                    window.set_activity_text(activity.into());
-                }
+                refresh_log_status(state, window);
             }
         }
         let finished = state.borrow_mut().pending_finish.take();
@@ -1298,6 +1434,14 @@ fn poll(state: &SharedState, window: &AppWindow) {
     if has_updates {
         poll_update(state, window);
     }
+    if window.get_active_page() == 3
+        && state.borrow().log_deferred
+        && !window.invoke_log_selection_active()
+        && state.borrow().log_scroll.hold_until.is_none()
+    {
+        refresh_logs(state, window);
+    }
+    service_dialogs(state, window);
     poll_os_visual_environment(state, window);
 }
 
@@ -1320,8 +1464,9 @@ fn handle_log_scrolled(state: &SharedState, window: &AppWindow) {
 }
 
 fn observe_log_scroll(state: &SharedState, window: &AppWindow) {
-    if window.get_active_page() != 3
-        || window.get_log_text().is_empty()
+    if !window.get_live_log()
+        || window.get_active_page() != 3
+        || window.get_log_blocks().row_count() == 0
         || state.borrow().pending_log_scroll_sync.is_some()
     {
         return;
@@ -1332,6 +1477,14 @@ fn observe_log_scroll(state: &SharedState, window: &AppWindow) {
         .borrow_mut()
         .log_scroll
         .observe(current, max_scroll, Instant::now());
+    let paused =
+        state.borrow().log_scroll.hold_until.is_some() || window.invoke_log_selection_active();
+    if paused != window.get_log_autoscroll_paused() {
+        window.set_log_autoscroll_paused(paused);
+        if !paused && window.get_live_log() {
+            state.borrow_mut().log_deferred = true;
+        }
+    }
 }
 
 fn apply_log_scroll_action(state: &SharedState, window: &AppWindow, action: LogScrollAction) {
@@ -1339,12 +1492,8 @@ fn apply_log_scroll_action(state: &SharedState, window: &AppWindow, action: LogS
         LogScrollAction::FollowBottom => {
             window.invoke_scroll_log_to_bottom();
         }
-        LogScrollAction::HoldAt(offset) => {
+        LogScrollAction::HoldAt(offset) | LogScrollAction::KeepCurrent(offset) => {
             window.invoke_set_log_scroll_offset(offset);
-        }
-        LogScrollAction::KeepCurrent => {
-            let current = window.invoke_log_scroll_offset();
-            window.invoke_set_log_scroll_offset(current);
         }
     }
     let updated_offset = window.invoke_log_scroll_offset();
@@ -1380,59 +1529,94 @@ fn refresh_logs(state: &SharedState, window: &AppWindow) {
 }
 
 fn refresh_logs_from_toolbar(state: &SharedState, window: &AppWindow) {
+    window.invoke_clear_log_selection();
     {
         let mut state_ref = state.borrow_mut();
         state_ref.log_scroll.clear_hold();
         state_ref.pending_log_scroll_sync = None;
         state_ref.log_scroll_sync_timer.stop();
     }
+    window.set_log_autoscroll_paused(false);
     refresh_logs_inner(state, window, true);
 }
 
-fn refresh_logs_inner(state: &SharedState, window: &AppWindow, force_scroll: bool) {
-    let detail = window.get_log_mode() == 1;
-    let problems_only = window.get_log_mode() == 0 && window.get_issues_only();
-    let (new_text, problems, activity, elapsed) = {
-        let mut state_ref = state.borrow_mut();
-        let lang = state_ref.lang;
-        let problems = state_ref.logs.problem_count;
-        let activity = state_ref.logs.activity_text(lang);
-        let elapsed = state_ref.elapsed_seconds;
-        let last_revision = state_ref.last_log_revision;
-        let (rendered, revision) = state_ref
-            .logs
-            .render_with_revision(lang, detail, problems_only);
-        let new_text = if last_revision == Some(revision) {
-            None
-        } else {
-            let text = SharedString::from(rendered);
-            state_ref.last_log_revision = Some(revision);
-            Some(text)
-        };
-        (new_text, problems, activity, elapsed)
-    };
-    let text_changed = if let Some(text) = new_text {
-        window.set_log_text(text);
-        true
-    } else {
-        false
-    };
-    if text_changed || force_scroll {
-        let action = state
-            .borrow_mut()
-            .log_scroll
-            .action_for_update(window.get_live_log(), Instant::now());
-        apply_log_scroll_action(state, window, action);
-        if text_changed {
-            schedule_log_scroll_resync(state, window, action);
-        }
+fn clear_log(state: &SharedState, window: &AppWindow) {
+    if window.get_dialog_open() {
+        return;
     }
+    {
+        let mut data = state.borrow_mut();
+        data.logs.clear_view();
+        data.last_log_revision = None;
+    }
+    window.set_log_query("".into());
+    refresh_logs_from_toolbar(state, window);
+}
+
+fn refresh_log_status(state: &SharedState, window: &AppWindow) {
+    let (problems, activity, elapsed) = {
+        let data = state.borrow();
+        (
+            data.logs.problem_count,
+            data.logs.activity_text(data.lang),
+            data.elapsed_seconds,
+        )
+    };
     window.set_problem_count(i32::try_from(problems).unwrap_or(i32::MAX));
     if window.get_busy() && !window.get_cancelling() && !activity.is_empty() {
         window.set_activity_text(activity.into());
     }
     if !window.get_busy() && elapsed > 0 {
         window.set_elapsed_text(format_elapsed(elapsed).into());
+    }
+}
+
+fn refresh_logs_inner(state: &SharedState, window: &AppWindow, force_scroll: bool) {
+    refresh_log_status(state, window);
+    if window.get_active_page() != 3 {
+        return;
+    }
+    let live = window.get_live_log();
+    let now = Instant::now();
+    if !force_scroll
+        && (window.invoke_log_selection_active()
+            || (live
+                && state
+                    .borrow()
+                    .log_scroll
+                    .hold_until
+                    .is_some_and(|until| now < until)))
+    {
+        state.borrow_mut().log_deferred = true;
+        window.set_log_autoscroll_paused(true);
+        return;
+    }
+    let detail = window.get_log_mode() == 1;
+    let problems_only = !detail && window.get_issues_only();
+    let query = window.get_log_query();
+    let offset = window.invoke_log_scroll_offset();
+    let (changed, action) = {
+        let mut data = state.borrow_mut();
+        data.log_deferred = false;
+        let lang = data.lang;
+        let last = data.last_log_revision;
+        let revision = data
+            .logs
+            .update_view(lang, detail, problems_only, query.as_str());
+        data.last_log_revision = Some(revision);
+        if !live {
+            data.log_scroll.record_programmatic_offset(offset);
+        }
+        (
+            last != Some(revision),
+            data.log_scroll.action_for_update(live, now),
+        )
+    };
+    if changed || force_scroll {
+        apply_log_scroll_action(state, window, action);
+        if changed {
+            schedule_log_scroll_resync(state, window, action);
+        }
     }
 }
 
@@ -1450,10 +1634,31 @@ fn update_elapsed(state: &SharedState, window: &AppWindow) {
         state_ref.last_elapsed_shown = Some(elapsed);
         elapsed
     };
+    let progress = u64::try_from(window.get_progress()).unwrap_or_default();
+    let remaining = estimated_remaining(elapsed, progress);
+    let eta = if window.get_busy() && !window.get_cancelling() {
+        remaining
+            .map(|seconds| {
+                format!(
+                    "{} {}",
+                    tr(state.borrow().lang, "eta_remaining"),
+                    format_elapsed(seconds)
+                )
+            })
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    window.set_eta_text(eta.into());
     let text = format_elapsed(elapsed);
     if window.get_elapsed_text() != text.as_str() {
         window.set_elapsed_text(text.into());
     }
+}
+
+fn estimated_remaining(elapsed: u64, percent: u64) -> Option<u64> {
+    (elapsed >= 5 && (1..99).contains(&percent))
+        .then(|| elapsed.saturating_mul(100 - percent).div_ceil(percent))
 }
 
 fn open_output(state: &SharedState, window: &AppWindow) {
@@ -1472,23 +1677,36 @@ fn open_output(state: &SharedState, window: &AppWindow) {
         return;
     }
     if let Err(error) = native::open_path(&path) {
-        show_error(state, window, error);
+        report_error(state, window, "open_failed", &error);
     }
 }
 
 fn copy_log(state: &SharedState, window: &AppWindow) {
-    let text = window.get_log_text().to_string();
-    match native::set_clipboard_text(window.window(), &text) {
+    let text = state.borrow().logs.full_text();
+    copy_log_text(state, window, &text);
+}
+
+fn copy_log_text(state: &SharedState, window: &AppWindow, text: &str) {
+    match native::set_clipboard_text(window.window(), text) {
         Ok(()) => {
             let lang = state.borrow().lang;
             notify_text(state, window, tr(lang, "copy_ok").into());
         }
-        Err(error) => show_error(state, window, error),
+        Err(error) => report_error(state, window, "clipboard_failed", &error),
     }
 }
 
 fn export_log(state: &SharedState, window: &AppWindow) {
+    if window.get_dialog_open()
+        || state.borrow().native_dialog_open
+        || state.borrow().export.is_some()
+    {
+        return;
+    }
     poll(state, window);
+    if window.get_dialog_open() {
+        return;
+    }
     let lang = state.borrow().lang;
     let path = {
         let Some(_guard) = NativeDialogGuard::enter(state) else {
@@ -1503,29 +1721,106 @@ fn export_log(state: &SharedState, window: &AppWindow) {
     let Some(path) = path else {
         return;
     };
-    let exported = state.borrow_mut().logs.export_to(&path);
-    match exported {
-        Ok(()) => {
-            let status = format!(
-                "{}: {}",
-                phrase(
-                    lang,
-                    "日志已导出",
-                    "日誌已匯出",
-                    "Log exported",
-                    "ログを出力しました",
-                    "로그 내보내기 완료",
-                ),
-                path.display()
-            );
-            state.borrow_mut().logs.push_status(&status, false);
-            refresh_logs(state, window);
+    let snapshot = state.borrow_mut().logs.snapshot(&path, lang);
+    let result = snapshot.and_then(|snapshot| {
+        let (tx, rx) = sync_channel(1);
+        thread::Builder::new()
+            .name("export-log".into())
+            .spawn(move || {
+                let result = snapshot
+                    .write(&path)
+                    .map(|()| path)
+                    .map_err(|error| error.to_string());
+                let _ = tx.send(result);
+            })
+            .map_err(|error| error.to_string())?;
+        Ok(rx)
+    });
+    match result {
+        Ok(receiver) => {
+            state.borrow_mut().export = Some(receiver);
+            window.set_exporting_log(true);
+            configure_poll_timer(state, window, false);
         }
         Err(error) => show_error(
             state,
             window,
             format!("{}{error}", tr(lang, "export_failed")),
         ),
+    }
+}
+
+fn discard_progress(state: &SharedState, window: &AppWindow, options: Box<AppOptions>) {
+    let (tx, rx) = sync_channel(1);
+    let result = thread::Builder::new()
+        .name("delete-progress".into())
+        .spawn(move || {
+            let result = options.finish_task_checked();
+            drop(options);
+            let _ = tx.send(result);
+        });
+    if let Err(error) = result {
+        report_error(state, window, "cleanup_failed", &error.to_string());
+        return;
+    }
+    state.borrow_mut().cleanup = Some(rx);
+    window.set_cleaning(true);
+    window.set_busy(true);
+    window.set_cancelling(true);
+    window.set_status_text(tr(state.borrow().lang, "cleaning").into());
+    configure_poll_timer(state, window, false);
+}
+
+fn take_result<T>(
+    pending: &mut Option<Receiver<Result<T, String>>>,
+    lang: Lang,
+) -> Option<Result<T, String>> {
+    let result = match pending.as_ref()?.try_recv() {
+        Ok(result) => result,
+        Err(TryRecvError::Empty) => return None,
+        Err(TryRecvError::Disconnected) => Err(tr(lang, "worker_failed").to_owned()),
+    };
+    *pending = None;
+    Some(result)
+}
+
+fn poll_background(state: &SharedState, window: &AppWindow) {
+    let lang = state.borrow().lang;
+    let cleanup = take_result(&mut state.borrow_mut().cleanup, lang);
+    if let Some(result) = cleanup {
+        window.set_busy(false);
+        window.set_cleaning(false);
+        window.set_cancelling(false);
+        window.set_status_text(tr(lang, state.borrow().status_key).into());
+        match result {
+            Ok(()) => {
+                let message = tr(lang, "progress_deleted");
+                state.borrow_mut().logs.push_status(message, false);
+                window.set_activity_text(message.into());
+                refresh_logs(state, window);
+                notify_text(state, window, message.into());
+            }
+            Err(error) => report_error(state, window, "cleanup_failed", &error),
+        }
+        configure_poll_timer(state, window, false);
+    }
+    let exported = take_result(&mut state.borrow_mut().export, lang);
+    if let Some(result) = exported {
+        window.set_exporting_log(false);
+        match result {
+            Ok(path) => {
+                let message = format!("{}: {}", tr(lang, "log_exported"), path.display());
+                state.borrow_mut().logs.push_status(&message, false);
+                refresh_logs(state, window);
+                notify_text(state, window, message);
+            }
+            Err(error) => show_error(
+                state,
+                window,
+                format!("{}{error}", tr(lang, "export_failed")),
+            ),
+        }
+        configure_poll_timer(state, window, false);
     }
 }
 
@@ -1634,34 +1929,51 @@ fn resolve_dialog(state: &SharedState, window: &AppWindow, outcome: DialogOutcom
         (
             DialogAction::Recovery(options),
             outcome @ (DialogOutcome::Primary | DialogOutcome::Secondary),
-        ) => match options.recover_task(matches!(outcome, DialogOutcome::Secondary)) {
-            Ok(options) => launch_task(state, window, options),
-            Err(error) => show_error(state, window, error),
-        },
+        ) => launch_task(
+            state,
+            window,
+            *options,
+            Some(outcome == DialogOutcome::Secondary),
+        ),
         (DialogAction::Retention(options), DialogOutcome::Secondary) => {
-            options.discard_task();
+            discard_progress(state, window, options);
         }
         (DialogAction::Download(url), DialogOutcome::Primary) => match native::open_url(&url) {
             Ok(()) => {
                 window.set_update_version("".into());
-                state.borrow_mut().update_url = None;
+                state.borrow_mut().update = None;
             }
-            Err(error) => show_error(state, window, error),
+            Err(error) => {
+                let lang = state.borrow().lang;
+                show_error(
+                    state,
+                    window,
+                    tr(lang, "update_open_failed").replace("{0}", &error),
+                );
+            }
         },
     }
-    if !window.get_dialog_open() {
-        let next = state.borrow_mut().pending_dialogs.pop_front();
-        if let Some(dialog) = next {
-            present_dialog(state, window, dialog);
-        }
+    service_dialogs(state, window);
+}
+
+fn service_dialogs(state: &SharedState, window: &AppWindow) {
+    if window.get_dialog_open() || state.borrow().native_dialog_open {
+        return;
     }
-    let should_quit = {
-        let state_ref = state.borrow();
-        state_ref.close_when_done && !state_ref.busy
-    };
-    if should_quit && !window.get_dialog_open() {
+    let next = state.borrow_mut().pending_dialogs.pop_front();
+    if let Some(dialog) = next {
+        present_dialog(state, window, dialog);
+        return;
+    }
+    let data = state.borrow();
+    if data.close_when_done && !data.busy && data.cleanup.is_none() && data.export.is_none() {
         let _ = slint::quit_event_loop();
     }
+}
+
+fn report_error(state: &SharedState, window: &AppWindow, key: &str, detail: &str) {
+    let lang = state.borrow().lang;
+    show_error(state, window, format!("{}: {detail}", tr(lang, key)));
 }
 
 fn show_error(state: &SharedState, window: &AppWindow, message: String) {
@@ -1695,7 +2007,10 @@ fn show_dialog(
         secondary,
         action,
     };
-    if window.get_dialog_open() {
+    if window.get_dialog_open()
+        || state.borrow().native_dialog_open
+        || !state.borrow().pending_dialogs.is_empty()
+    {
         state.borrow_mut().pending_dialogs.push_back(dialog);
     } else {
         present_dialog(state, window, dialog);
@@ -1703,6 +2018,7 @@ fn show_dialog(
 }
 
 fn present_dialog(state: &SharedState, window: &AppWindow, dialog: PendingDialog) {
+    window.set_dialog_destructive(matches!(&dialog.action, DialogAction::Close));
     state.borrow_mut().dialog_action = dialog.action;
     window.set_dialog_title(dialog.title.into());
     window.set_dialog_message(dialog.message.into());
@@ -1730,85 +2046,101 @@ fn notify_text(state: &SharedState, window: &AppWindow, text: String) {
 }
 
 fn start_update_check(state: &SharedState, window: &AppWindow, manual: bool) {
-    {
-        let mut state_ref = state.borrow_mut();
-        if state_ref.update_receiver.is_some() {
-            state_ref.update_manual |= manual;
-            return;
+    if state.borrow().update_check.is_some() {
+        if manual {
+            state.borrow_mut().update_check = None;
+            window.set_checking_updates(false);
+            configure_poll_timer(state, window, false);
         }
-        state_ref.update_manual = manual;
+        return;
     }
-    window.set_checking_updates(true);
     let (sender, receiver) = sync_channel(1);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&cancel);
     let result = thread::Builder::new()
         .name("update-check".into())
         .spawn(move || {
-            let _ = sender.send(updates::check());
+            let _ = sender.send(updates::check(&flag));
         });
     if let Err(error) = result {
-        window.set_checking_updates(false);
-        show_error(state, window, error.to_string());
+        if manual {
+            show_error(state, window, error.to_string());
+        }
         return;
     }
-    state.borrow_mut().update_receiver = Some(receiver);
+    state.borrow_mut().update_check = Some(UpdateCheck {
+        receiver,
+        cancel,
+        manual,
+        started: Instant::now(),
+    });
+    window.set_checking_updates(true);
     configure_poll_timer(state, window, false);
 }
 
+fn show_update(state: &SharedState, window: &AppWindow) {
+    let lang = state.borrow().lang;
+    let Some((update, notes)) = state.borrow().update.clone() else {
+        return;
+    };
+    let mut message = tr(lang, "update_available_message").replace("{0}", &update.version);
+    if !notes.is_empty() {
+        message.push_str("\n\n");
+        message.push_str(&notes);
+    }
+    show_dialog(
+        state,
+        window,
+        tr(lang, "update_available_title").into(),
+        message,
+        tr(lang, "update_download").into(),
+        Some(tr(lang, "update_later").into()),
+        DialogAction::Download(update.download_url),
+    );
+}
+
 fn poll_update(state: &SharedState, window: &AppWindow) {
-    let result = {
-        let mut state_ref = state.borrow_mut();
-        let Some(receiver) = &state_ref.update_receiver else {
+    let (result, manual, lang) = {
+        let mut data = state.borrow_mut();
+        let Some(check) = &data.update_check else {
             return;
         };
-        match receiver.try_recv() {
-            Ok(result) => {
-                state_ref.update_receiver = None;
-                Some((result, state_ref.update_manual))
-            }
-            Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => {
-                state_ref.update_receiver = None;
-                Some((
-                    Err(UpdateCheckError::Transport(
-                        "The update worker stopped without a result".into(),
-                    )),
-                    state_ref.update_manual,
-                ))
-            }
-        }
-    };
-    let Some((result, manual)) = result else {
-        return;
+        let result = match check.receiver.try_recv() {
+            Ok(value) => value,
+            Err(TryRecvError::Empty) if check.started.elapsed() < Duration::from_secs(15) => return,
+            Err(TryRecvError::Empty) => Err(UpdateCheckError::Timeout),
+            Err(TryRecvError::Disconnected) => Err(UpdateCheckError::Transport(
+                tr(data.lang, "worker_failed").to_owned(),
+            )),
+        };
+        let manual = check.manual;
+        data.update_check = None;
+        (result, manual, data.lang)
     };
     configure_poll_timer(state, window, false);
     window.set_checking_updates(false);
-    let lang = state.borrow().lang;
     match result {
-        Ok(Some(update)) => {
-            state.borrow_mut().update_url = Some(update.download_url.clone());
+        Ok(Some((update, notes))) => {
             window.set_update_version(update.version.as_str().into());
+            state.borrow_mut().update = Some((update, notes));
+            if manual {
+                show_update(state, window);
+            }
+        }
+        Ok(None) => {
+            state.borrow_mut().update = None;
+            window.set_update_version("".into());
             if manual {
                 show_dialog(
                     state,
                     window,
-                    tr(lang, "update_available_title").into(),
-                    tr(lang, "update_available_message").replace("{0}", &update.version),
-                    tr(lang, "update_download").into(),
-                    Some(tr(lang, "update_later").into()),
-                    DialogAction::Download(update.download_url),
+                    tr(lang, "check_updates").into(),
+                    tr(lang, "update_none").into(),
+                    tr(lang, "dialog_ok").into(),
+                    None,
+                    DialogAction::None,
                 );
             }
-        }
-        Ok(None) if manual => {
-            show_dialog(
-                state,
-                window,
-                tr(lang, "check_updates").into(),
-                tr(lang, "update_none").into(),
-                tr(lang, "dialog_ok").into(),
-                None,
-                DialogAction::None,
-            );
         }
         Err(error) if manual => {
             let key = if error.is_network() {
@@ -1820,13 +2152,13 @@ fn poll_update(state: &SharedState, window: &AppWindow) {
                 state,
                 window,
                 tr(lang, "dialog_error_title").into(),
-                tr(lang, key).replace("{0}", &error.to_string()),
+                tr(lang, key).replace("{0}", &error.localized(lang)),
                 tr(lang, "dialog_ok").into(),
                 None,
                 DialogAction::None,
             );
         }
-        _ => {}
+        Err(_) => {}
     }
 }
 
@@ -1894,7 +2226,7 @@ fn error_advice(lang: Lang, error: &str) -> String {
             "請選擇有寫入權限的輸出與工作目錄，然後重試。",
             "Choose writable output and work folders, then retry.",
             "書き込み可能な出力フォルダーと作業フォルダーを選択して再試行してください。",
-            "쓰기 권한이 있는 출력 폴드러와 작업 폴드러를 선택한 후 다시 시도하세요.",
+            "쓰기 권한이 있는 출력 폴더와 작업 폴더를 선택한 후 다시 시도하세요.",
         )
     } else if lower.contains("timed out") || lower.contains("timeout") {
         phrase(
@@ -1929,7 +2261,7 @@ fn setting_help(lang: Lang, key: &str) -> String {
 }
 
 fn interface_text(lang: Lang, key: &str) -> &'static str {
-    ui_text(lang, key).unwrap_or_else(|| tr(lang, key))
+    tr(lang, key)
 }
 
 fn phrase(lang: Lang, zh: &str, hant: &str, en: &str, ja: &str, ko: &str) -> String {
@@ -1952,6 +2284,14 @@ mod tests {
         assert_eq!(format_elapsed(0), "00:00:00");
         assert_eq!(format_elapsed(3661), "01:01:01");
         assert_eq!(format_elapsed(360_000), "100:00:00");
+    }
+
+    #[test]
+    fn eta_excludes_warmup_and_completion() {
+        assert_eq!(estimated_remaining(2, 20), None);
+        assert_eq!(estimated_remaining(10, 0), None);
+        assert_eq!(estimated_remaining(60, 25), Some(180));
+        assert_eq!(estimated_remaining(600, 99), None);
     }
 
     #[test]
@@ -2111,7 +2451,7 @@ mod tests {
         );
         assert_eq!(
             tracker.action_for_update(false, start),
-            LogScrollAction::KeepCurrent
+            LogScrollAction::KeepCurrent(420.0)
         );
     }
 

@@ -46,6 +46,9 @@ impl Lang {
     reason = "The complete UI translation table keeps all language alternatives next to each key"
 )]
 pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
+    if let Some(label) = crate::ui_text::ui_text(lang, key) {
+        return label;
+    }
     match lang {
         Lang::Ko => match key {
             "app_subtitle" => "음악으로 DVD-Audio 디스크 이미지 만들기",
@@ -138,7 +141,7 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "cancelled" => "작업이 취소되었습니다.",
             "stopping" => "작업을 중지하는 중입니다. 잠시 기다려 주세요…",
             "cancelled_detail" => {
-                "작업이 취소되었습니다. 사용자가 작업을 중지했습니다. 미완료 진행 상황은 유지되며 설정에서 삭제할 수 있습니다."
+                "작업이 취소되었습니다. 완료되지 않은 진행 상태는 유지되었습니다. 제작을 계속하거나 이 작업의 중간 파일을 삭제할 수 있습니다. 음원과 출력된 ISO 파일에는 영향을 주지 않습니다."
             }
             "failed_build" => "제작 실패",
             "json_filter" => "JSON 설정 프로필",
@@ -182,10 +185,12 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "check_updates" => "업데이트 확인",
             "checking_updates" => "확인 중…",
             "update_available_title" => "새 버전 있음",
-            "update_available_message" => "새 버전 {0}이(가) 있습니다. 다운로드 페이지를 열까요?",
-            "update_download" => "다운로드",
+            "update_available_message" => {
+                "새 버전이 있습니다: {0}. 이 PC용 Windows 설치 프로그램(.exe)을 다운로드할까요?"
+            }
+            "update_download" => "설치 프로그램 다운로드",
             "update_later" => "나중에",
-            "update_open_failed" => "다운로드 링크를 열 수 없습니다: {0}",
+            "update_open_failed" => "업데이트 다운로드를 시작할 수 없습니다: {0}",
             "update_none" => "사용 가능한 업데이트가 없습니다.",
             "update_failed" => "업데이트 확인 실패: {0}",
             "update_network_failed" => {
@@ -310,7 +315,7 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "cancelled" => "任务已取消。",
             "stopping" => "正在停止任务，请稍候...",
             "cancelled_detail" => {
-                "任务已取消。你主动停止了本次任务；未完成的进度已保留，可在设置中删除进度并清理。"
+                "任务已取消。未完成的进度已保留；你可以选择继续制作，或删除本次任务的中间文件。音源和已输出的 ISO 不受影响。"
             }
             "failed_build" => "制作失败",
             "json_filter" => "JSON 设置方案",
@@ -352,10 +357,12 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "check_updates" => "检查更新",
             "checking_updates" => "正在检查…",
             "update_available_title" => "发现新版本",
-            "update_available_message" => "发现新版本 {0}，是否打开下载页面？",
-            "update_download" => "下载",
+            "update_available_message" => {
+                "发现新版本 {0}。是否下载适用于此电脑的 Windows 安装程序（.exe）？"
+            }
+            "update_download" => "下载安装程序",
             "update_later" => "稍后",
-            "update_open_failed" => "无法打开下载链接：{0}",
+            "update_open_failed" => "无法启动更新下载：{0}",
             "update_none" => "当前没有可用更新。",
             "update_failed" => "检查更新失败：{0}",
             "update_network_failed" => "无法连接更新服务器，请检查网络后重试。\n{0}",
@@ -442,17 +449,17 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "cancel" => "停止任務",
             "open_output" => "在資料夾中顯示",
             "summary" => "任務摘要",
-            "detail" => "詳細日志",
+            "detail" => "詳細日誌",
             "issues" => "只看提醒",
             "live" => "實時更新",
-            "copy" => "復制當前內容",
-            "export" => "匯出詳細日志...",
+            "copy" => "複製目前內容",
+            "export" => "匯出詳細日誌...",
             "ready" => "準備就緒",
-            "ready_hint" => "選擇音源和成品位置，然后按一下“開始製作”。",
+            "ready_hint" => "選擇音源和成品位置，然後按一下「開始製作」。",
             "operation_section" => "任務狀態",
-            "log_section" => "活動日志",
+            "log_section" => "活動日誌",
             "statistics" => "用時 {0}:{1}:{2} · 提醒 {3}",
-            "running_confirm" => "任務仍在運行。要停止任務并退出嗎？",
+            "running_confirm" => "任務仍在執行。要停止任務並結束嗎？",
             "log_found_audio" => "發現 {0} 個音訊檔案，正在讀取曲目資訊。",
             "log_resample_none" => "音源取樣率符合設定，無需重取樣。",
             "log_resample_count" => "有 {0} 首音訊需要調整取樣率。",
@@ -471,19 +478,19 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "saved" => "方案已儲存：",
             "profile_missing" => "方案檔案不存在：",
             "profile_error" => "方案無法載入：",
-            "started_build" => "正在檢查音源、製作光碟并驗證成品...",
+            "started_build" => "正在檢查音源、製作光碟並驗證成品...",
             "done" => "任務完成。",
             "failed" => "任務失敗。",
             "cancelled" => "任務已取消。",
             "stopping" => "正在停止任務，請稍候...",
             "cancelled_detail" => {
-                "任務已取消。你主動停止了本次任務；未完成的進度已保留，可在設定中刪除進度並清理。"
+                "任務已取消。未完成的進度已保留；你可以選擇繼續製作，或刪除本次任務的中間檔案。音源和已輸出的 ISO 不會受到影響。"
             }
             "failed_build" => "製作失敗",
             "json_filter" => "JSON 設定方案",
-            "text_filter" => "文本日志",
+            "text_filter" => "文字日誌",
             "all_filter" => "所有檔案",
-            "export_failed" => "日志儲存失敗：",
+            "export_failed" => "日誌儲存失敗：",
             "log_started" => "開始處理：{0}",
             "log_pcm_started" => "正在準備音訊：{0}",
             "log_pcm_progress" => "正在準備音訊：{0}（{1}%）",
@@ -519,10 +526,12 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "check_updates" => "檢查更新",
             "checking_updates" => "正在檢查…",
             "update_available_title" => "發現新版本",
-            "update_available_message" => "發現新版本 {0}，是否開啟下載頁面？",
-            "update_download" => "下載",
+            "update_available_message" => {
+                "發現新版本 {0}。是否下載適用於這台電腦的 Windows 安裝程式（.exe）？"
+            }
+            "update_download" => "下載安裝程式",
             "update_later" => "稍後",
-            "update_open_failed" => "無法開啟下載連結：{0}",
+            "update_open_failed" => "無法啟動更新下載：{0}",
             "update_none" => "目前沒有可用更新。",
             "update_failed" => "檢查更新失敗：{0}",
             "update_network_failed" => "無法連線至更新伺服器，請檢查網路後重試。\n{0}",
@@ -548,8 +557,8 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "invalid_title_mode" => "標題分組規則須為 album、one 或正整數。",
             "invalid_album_limit" => "請輸入非負整數，或留空。",
             "select_profile" => "選擇 JSON 方案",
-            "select_log" => "儲存日志",
-            "copy_ok" => "日志已復制到剪貼簿。",
+            "select_log" => "儲存日誌",
+            "copy_ok" => "日誌已複製到剪貼簿。",
             "external_tools" => {
                 "隨包提供所需的媒體元件與 Noto CJK 選單字型，無需安裝 FFmpeg 或外部 MLP 編碼器。"
             }
@@ -646,7 +655,7 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "cancelled" => "Task cancelled.",
             "stopping" => "Stopping the task. Please wait...",
             "cancelled_detail" => {
-                "Task cancelled. You stopped this task; the unfinished progress was kept and can be deleted from the settings."
+                "Task cancelled. The unfinished progress was kept. You can continue production or delete this task's intermediate files. Source audio and published ISO files are not affected."
             }
             "failed_build" => "Production failed",
             "json_filter" => "JSON settings profiles",
@@ -694,10 +703,12 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "check_updates" => "Check for updates",
             "checking_updates" => "Checking…",
             "update_available_title" => "Update available",
-            "update_available_message" => "Version {0} is available. Open the download page?",
-            "update_download" => "Download",
+            "update_available_message" => {
+                "Version {0} is available. Download the Windows installer (.exe) for this PC?"
+            }
+            "update_download" => "Download installer",
             "update_later" => "Later",
-            "update_open_failed" => "Cannot open the download link: {0}",
+            "update_open_failed" => "Could not start the update download: {0}",
             "update_none" => "No update is available.",
             "update_failed" => "Update check failed: {0}",
             "update_network_failed" => {
@@ -770,9 +781,9 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "norm_secam" => "SECAM（仏・露）",
             "norm_ntsc" => "NTSC（日本・米国）",
             "index" => "アルバム索引のしきい値",
-            "font_sc" => "中国語メニュー字体",
-            "font_jp" => "日本語メニュー字体",
-            "font_kr" => "韓国語メニュー字体",
+            "font_sc" => "中国語メニューフォント",
+            "font_jp" => "日本語メニューフォント",
+            "font_kr" => "韓国語メニューフォント",
             "tools" => "その他の設定",
             "author" => "ディスク作成ツール",
             "keep_tmp" => "一時ファイルを保持",
@@ -825,7 +836,7 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "cancelled" => "タスクをキャンセルしました。",
             "stopping" => "タスクを停止しています。しばらくお待ちください...",
             "cancelled_detail" => {
-                "タスクをキャンセルしました。ユーザーがタスクを停止しました。未完了の進捗は保持され、設定から削除できます。"
+                "タスクをキャンセルしました。未完了の進捗は保持されています。制作を続行するか、このタスクの中間ファイルを削除できます。音源と出力済みの ISO ファイルには影響しません。"
             }
             "failed_build" => "作成に失敗しました",
             "json_filter" => "JSON 設定プロファイル",
@@ -874,11 +885,11 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "checking_updates" => "確認中…",
             "update_available_title" => "新しいバージョン",
             "update_available_message" => {
-                "新しいバージョン {0} があります。ダウンロードページを開きますか？"
+                "新しいバージョン {0} を利用できます。この PC 用の Windows インストーラー（.exe）をダウンロードしますか？"
             }
-            "update_download" => "ダウンロード",
+            "update_download" => "インストーラーをダウンロード",
             "update_later" => "後で",
-            "update_open_failed" => "ダウンロードリンクを開けません：{0}",
+            "update_open_failed" => "更新のダウンロードを開始できません：{0}",
             "update_none" => "利用可能な更新はありません。",
             "update_failed" => "更新の確認に失敗しました：{0}",
             "update_network_failed" => {

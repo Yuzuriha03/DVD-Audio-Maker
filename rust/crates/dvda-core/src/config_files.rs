@@ -248,7 +248,7 @@ fn check_json_depth(bytes: &[u8]) -> Result<(), Failure> {
     Ok(())
 }
 
-fn save_profile(path: &str, profile: &Value) -> Result<Value, Failure> {
+fn save_profile(path: &str, profile: &Value, skip_unchanged: bool) -> Result<Value, Failure> {
     if path.is_empty() || path.contains(char::from(0)) {
         return Err(Failure::validation("Argument", "Invalid profile path."));
     }
@@ -256,6 +256,14 @@ fn save_profile(path: &str, profile: &Value) -> Result<Value, Failure> {
     let parent = path
         .parent()
         .ok_or_else(|| Failure::validation("Argument", "Invalid profile parent."))?;
+    let text = serde_json::to_vec_pretty(profile).map_err(|_| Failure::json())?;
+    if skip_unchanged
+        && fs::metadata(&path)
+            .is_ok_and(|metadata| metadata.is_file() && metadata.len() == text.len() as u64)
+        && fs::read(&path).is_ok_and(|previous| previous == text)
+    {
+        return Ok(Value::Null);
+    }
     fs::create_dir_all(parent)?;
     let token = format!(
         "{}-{}-{}",
@@ -270,7 +278,6 @@ fn save_profile(path: &str, profile: &Value) -> Result<Value, Failure> {
     temp_name.push(format!(".{token}.tmp"));
     let temporary = std::path::PathBuf::from(temp_name);
     let result = (|| -> Result<Value, Failure> {
-        let text = serde_json::to_vec_pretty(profile).map_err(|_| Failure::json())?;
         let mut file = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -305,7 +312,12 @@ pub fn dispatch(operation: &str, request: Value) -> Result<Value, String> {
         }
         "profile.save" => {
             let path = request["Path"].as_str().ok_or("Missing profile path")?;
-            Ok(outcome(save_profile(path, &request["Profile"])))
+            let skip_unchanged = request["SkipUnchanged"].as_bool().unwrap_or(false);
+            Ok(outcome(save_profile(
+                path,
+                &request["Profile"],
+                skip_unchanged,
+            )))
         }
         _ => Err(format!(
             "Unsupported configuration file operation: {operation}"

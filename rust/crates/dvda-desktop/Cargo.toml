@@ -16,6 +16,9 @@ slint = { version = "=1.19.1", default-features = false, features = ["std", "com
 raw-window-handle = "0.6"
 rfd = { version = "=0.18.0", default-features = false, features = ["common-controls-v6"] }
 
+[dev-dependencies]
+i-slint-renderer-software = "=1.19.1"
+
 [build-dependencies]
 slint-build = "=1.19.1"
 

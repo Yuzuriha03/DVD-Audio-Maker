@@ -285,14 +285,22 @@ fn run(job: &Job, caller: &mut dyn Callbacks) -> Result<Outcome, String> {
     }
     let pending_index = index_target;
     let staging_root = job.build_directory.join("publish-staging");
-    let can_resume = job.resume_enabled && !job.keep_intermediate;
-    let staging = if can_resume {
-        fs::create_dir_all(&staging_root).map_err(|e| e.to_string())?;
-        staging_root
+    // Retained discs stay at the author's original path. Keep their evidence
+    // separate from movable staged discs when the user changes retention mode.
+    let staging = if job.resume_enabled {
+        let directory = if job.keep_intermediate {
+            staging_root.join("retained")
+        } else {
+            staging_root
+        };
+        fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+        directory
     } else {
         independent_staging(&staging_root)?
     };
-    let mut resume = can_resume.then(|| crate::resume::Store::load(&staging, caller));
+    let mut resume = job
+        .resume_enabled
+        .then(|| crate::resume::Store::load(&staging, caller));
     let mut staged = Vec::new();
     let disc_ranges = disc_progress_ranges(&plan.discs, 50_000, 97_000);
     caller.progress(50_000, 100_000);
@@ -339,7 +347,11 @@ fn run(job: &Job, caller: &mut dyn Callbacks) -> Result<Outcome, String> {
             let output = job.output_root.join(&tag);
             let temporary = job.temporary_root.join(&tag);
             let iso = job.iso_directory.join(format!("{tag}.iso"));
-            let staged_iso = staging.join(job.iso_name(disc.number));
+            let staged_iso = if job.keep_intermediate {
+                iso.clone()
+            } else {
+                staging.join(job.iso_name(disc.number))
+            };
             let signature = resume
                 .as_ref()
                 .map(|_| crate::resume::disc_signature(job, disc))
@@ -386,8 +398,8 @@ fn run(job: &Job, caller: &mut dyn Callbacks) -> Result<Outcome, String> {
             if let Some(store) = resume.as_mut() {
                 store.discard(disc.number);
             }
-            if staged_iso.exists() {
-                fs::remove_file(&staged_iso).map_err(|e| e.to_string())?;
+            if !job.keep_intermediate {
+                remove_file(&staged_iso).map_err(|e| e.to_string())?;
             }
             let menu_arguments = if let Some(receiver) = current_menu {
                 let assets = receive_menu(&receiver, caller, &menu_stop)?;
@@ -573,21 +585,14 @@ fn run(job: &Job, caller: &mut dyn Callbacks) -> Result<Outcome, String> {
             if caller.cancelled() {
                 return Err("Build cancelled".into());
             }
-            let operation = if job.keep_intermediate {
-                "publish.copy"
-            } else {
-                "publish.stage"
-            };
-            let staged_result = if job.keep_intermediate {
-                publication::dispatch(operation, json!({"Source":iso,"Destination":staged_iso}))?
-            } else {
-                publication::dispatch(
-                    operation,
+            if !job.keep_intermediate {
+                let staged_result = publication::dispatch(
+                    "publish.stage",
                     json!({"Source":iso,"Directory":staging,"Name":job.iso_name(disc.number)}),
-                )?
-            };
-            if !staged_result["Failure"].is_null() {
-                return Err(staged_result["Failure"].to_string());
+                )?;
+                if !staged_result["Failure"].is_null() {
+                    return Err(staged_result["Failure"].to_string());
+                }
             }
             let audit_log = format!(
                 "{author_command}\n{}\n{}",
@@ -751,7 +756,7 @@ fn run(job: &Job, caller: &mut dyn Callbacks) -> Result<Outcome, String> {
             );
         }
     }
-    if succeeded && !can_resume {
+    if succeeded && !job.resume_enabled {
         cleanup_directory(&staging, &mut diagnostics, "TEMP_CLEANUP_FAILED");
     }
     if succeeded {

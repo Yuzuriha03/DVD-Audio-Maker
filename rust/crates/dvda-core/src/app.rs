@@ -352,6 +352,17 @@ impl AppOptions {
         Ok(self.clone().bind_workspace(workspace))
     }
 
+    /// Keep a completed production workspace for desktop diagnostics.
+    /// # Errors
+    /// Returns an error for an unbound or unfinished task, or if the directory
+    /// could not be moved out of the resumable task slot.
+    pub fn archive_finished_task(&self) -> Result<PathBuf, String> {
+        self.workspace
+            .as_ref()
+            .ok_or("No task workspace")?
+            .archive_finished()
+    }
+
     pub fn discard_task(&self) {
         if let Some(workspace) = &self.workspace {
             workspace.discard();
@@ -909,6 +920,26 @@ pub fn save_profile(
     values: &Map<String, Value>,
     language: &str,
 ) -> Result<(), String> {
+    write_profile(path, values, language, false)
+}
+
+/// Save changed session values.
+/// # Errors
+/// Returns validation and I/O errors from the profile writer.
+pub fn autosave_profile(
+    path: &Path,
+    values: &Map<String, Value>,
+    language: &str,
+) -> Result<(), String> {
+    write_profile(path, values, language, true)
+}
+
+fn write_profile(
+    path: &Path,
+    values: &Map<String, Value>,
+    language: &str,
+    skip_unchanged: bool,
+) -> Result<(), String> {
     if !path
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
@@ -918,7 +949,7 @@ pub fn save_profile(
     let profile = json!({"Version":1,"Language":language,"Values":values});
     let result = config_files::dispatch(
         "profile.save",
-        json!({"Path":path.to_string_lossy(),"Profile":profile}),
+        json!({"Path":path.to_string_lossy(),"Profile":profile,"SkipUnchanged":skip_unchanged}),
     )?;
     if let Some(failure) = result.get("Failure").filter(|f| !f.is_null()) {
         let detail = failure

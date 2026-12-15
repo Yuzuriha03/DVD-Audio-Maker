@@ -239,7 +239,7 @@ fn task_lifecycle_cleans_success_failure_and_cancel_and_retains_only_unfinished(
 #[cfg(windows)]
 #[test]
 #[ignore = "requires source-built media/formats/author and Windows file-sharing semantics"]
-fn disabled_resume_and_intermediate_mode_ignore_locked_old_record() {
+fn disabled_resume_and_retained_discs_ignore_locked_movable_record() {
     let root = Scratch::new();
     sources(&root.0);
     let options = options(&root.0, "lpcm");
@@ -288,6 +288,43 @@ fn disabled_resume_and_intermediate_mode_ignore_locked_old_record() {
         fs::read(&record).unwrap(),
         b"{ deliberately unreadable old record"
     );
+}
+
+#[test]
+#[ignore = "requires source-built media/formats/author"]
+fn retained_iso_is_reused_in_place_and_published_independently() {
+    let root = Scratch::new();
+    sources(&root.0);
+    let mut options = options(&root.0, "lpcm");
+    options
+        .values
+        .insert("KeepIntermediate".into(), json!(true));
+    let mut cancelled = Events {
+        cancel_on_staged: true,
+        ..Default::default()
+    };
+    let interrupted = app::run_build(&options, false, &mut cancelled).unwrap();
+    assert!(cancelled.cancelled && !interrupted.succeeded);
+    let original = options.path("IsoDirectory").join("disc1.iso");
+    let retained = fs::read(&original).unwrap();
+    let staging = options.path("BuildDirectory").join("publish-staging");
+    assert!(staging.join("retained/resume.json").is_file());
+    assert!(!staging.join("retained/regression_1.iso").exists());
+    let mut events = Events::default();
+    let resumed = app::run_build(&options, false, &mut events).unwrap();
+    assert!(resumed.succeeded, "{:?}", resumed.diagnostics);
+    assert!(events.lines.iter().any(|s| s.starts_with("[续跑]")));
+    assert!(!events.lines.iter().any(|s| s.starts_with("[author] disc")));
+    let published = &resumed.published[0];
+    assert_eq!(fs::read(published).unwrap(), retained);
+    fs::write(&original, b"invalidated").unwrap();
+    assert_eq!(fs::read(published).unwrap(), retained);
+
+    let mut rebuilt = Events::default();
+    let result = app::run_build(&options, false, &mut rebuilt).unwrap();
+    assert!(result.succeeded, "{:?}", result.diagnostics);
+    assert!(rebuilt.lines.iter().any(|s| s.starts_with("[author] disc")));
+    assert!(!rebuilt.lines.iter().any(|s| s.starts_with("[续跑]")));
 }
 
 #[cfg(windows)]
@@ -1409,7 +1446,6 @@ fn application_failed_author_keeps_workspace_and_previous_release() {
     let recovered = app::run_build(&options, false, &mut Events::default()).unwrap();
     assert!(recovered.succeeded, "{:?}", recovered.diagnostics);
     let resume = options
-        // KeepIntermediate deliberately disables resume, as in the old flow.
         .with_profile_values(
             json!({"DVDA_RESUME":true,"DVDA_KEEP_INTERMEDIATE":false})
                 .as_object()

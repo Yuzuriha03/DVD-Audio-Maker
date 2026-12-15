@@ -2,8 +2,8 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering},
-        mpsc::{Sender, TryRecvError},
+        atomic::{AtomicBool, AtomicU16, Ordering},
+        mpsc::{Receiver, Sender, TryRecvError, channel},
     },
     thread,
 };
@@ -12,9 +12,10 @@ use dvda_core::{app::AppOptions, gui::GuiCallbacks};
 use dvda_native::media::Callbacks;
 use serde_json::Value;
 
-use crate::i18n::{Lang, tr};
-
-const LOG_QUEUE_CAPACITY: usize = 4096;
+use crate::{
+    i18n::{Lang, tr},
+    logs::{LogBatch, LogWriter},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TaskStatus {
@@ -30,7 +31,9 @@ pub(crate) struct TaskFinished {
 }
 
 pub(crate) enum WorkerEvent {
-    Log(String),
+    Log(LogBatch),
+    Status(String, bool),
+    Stage(&'static str),
     Retention {
         options: Box<AppOptions>,
         cancelled: bool,
@@ -42,7 +45,6 @@ pub(crate) enum WorkerEvent {
 #[derive(Clone)]
 pub(crate) struct WorkerEventSender {
     events: Sender<WorkerEvent>,
-    queued_logs: Arc<AtomicUsize>,
     progress: Arc<AtomicU16>,
 }
 
@@ -50,27 +52,8 @@ impl WorkerEventSender {
     pub(crate) fn new(events: Sender<WorkerEvent>) -> Self {
         Self {
             events,
-            queued_logs: Arc::default(),
             progress: Arc::default(),
         }
-    }
-
-    fn log(&self, text: &str) {
-        // Bound logs while keeping space for terminal events in the same FIFO.
-        if self
-            .queued_logs
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
-                (count < LOG_QUEUE_CAPACITY).then_some(count + 1)
-            })
-            .is_ok()
-            && self.events.send(WorkerEvent::Log(text.to_owned())).is_err()
-        {
-            self.log_received();
-        }
-    }
-
-    pub(crate) fn log_received(&self) {
-        self.queued_logs.fetch_sub(1, Ordering::Relaxed);
     }
 
     pub(crate) fn take_progress(&self) -> Result<u16, TryRecvError> {
@@ -83,15 +66,17 @@ impl WorkerEventSender {
 
 pub(crate) struct WorkerCallbacks {
     events: WorkerEventSender,
+    log: Sender<String>,
     cancel: Arc<AtomicBool>,
     range: (u16, u16),
     last_progress: u16,
 }
 
 impl WorkerCallbacks {
-    fn new(events: WorkerEventSender, cancel: Arc<AtomicBool>) -> Self {
+    fn new(events: WorkerEventSender, log: Sender<String>, cancel: Arc<AtomicBool>) -> Self {
         Self {
             events,
+            log,
             cancel,
             range: (0, 100),
             last_progress: 0,
@@ -118,7 +103,7 @@ impl WorkerCallbacks {
 
 impl Callbacks for WorkerCallbacks {
     fn emit(&mut self, _stream: i32, text: &str) {
-        self.events.log(text);
+        let _ = self.log.send(text.to_owned());
     }
 
     fn cancelled(&mut self) -> bool {
@@ -134,6 +119,13 @@ impl Callbacks for WorkerCallbacks {
 
 impl GuiCallbacks for WorkerCallbacks {
     fn set_progress_range(&mut self, start: u64, end: u64) {
+        let stage = match (start, end) {
+            dvda_core::gui::BUILD_PREPARE_RANGE => "stage_prepare",
+            dvda_core::gui::BUILD_RANGE => "stage_build",
+            dvda_core::gui::BUILD_VERIFY_RANGE => "stage_verify",
+            _ => "stage_finish",
+        };
+        let _ = self.events.events.send(WorkerEvent::Stage(stage));
         let start = u16::try_from(start.min(100)).unwrap_or(100);
         let end = u16::try_from(end.min(100)).unwrap_or(100);
         self.range = (start, end.max(start));
@@ -150,16 +142,66 @@ pub(crate) fn spawn(
     events: WorkerEventSender,
     cancel: Arc<AtomicBool>,
     lang: Lang,
+    restart: Option<bool>,
+    writer: LogWriter,
 ) -> Result<(), String> {
     thread::Builder::new()
         .name("dvda-task".into())
-        .spawn(move || run(options, events, cancel, lang))
+        .spawn(move || {
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                let bound = if let Some(restart) = restart {
+                    options.recover_task(restart)
+                } else {
+                    options.task_options()
+                };
+                let mut bound = bound?;
+                // The shared workspace defaults to disposable files. Only the
+                // desktop explicitly opts in to retaining the completed job.
+                for key in ["KeepTemporary", "KeepIntermediate"] {
+                    bound
+                        .values
+                        .insert(key.into(), Value::Bool(options.boolean(key)));
+                }
+                run(bound, events.clone(), cancel, lang, writer)?;
+                Ok::<_, String>(())
+            }))
+            .unwrap_or_else(|_| Err(tr(lang, "worker_failed").to_owned()));
+            if let Err(text) = result {
+                let _ = events.events.send(WorkerEvent::Finished(TaskFinished {
+                    status: TaskStatus::Failed,
+                    text,
+                }));
+            }
+        })
         .map(|_| ())
         .map_err(|error| error.to_string())
 }
 
-fn run(options: AppOptions, events: WorkerEventSender, cancel: Arc<AtomicBool>, lang: Lang) {
-    let mut callbacks = WorkerCallbacks::new(events, cancel);
+fn consume_logs(input: &Receiver<String>, events: &Sender<WorkerEvent>, writer: &LogWriter) {
+    while let Ok(first) = input.recv() {
+        let messages = std::iter::once(first).chain(input.try_iter().take(255));
+        let batch = writer.collect(messages);
+        if events.send(WorkerEvent::Log(batch)).is_err() {
+            break;
+        }
+    }
+    writer.lock_and_flush();
+}
+
+fn run(
+    options: AppOptions,
+    events: WorkerEventSender,
+    cancel: Arc<AtomicBool>,
+    lang: Lang,
+    writer: LogWriter,
+) -> Result<(), String> {
+    let (log, input) = channel();
+    let output = events.events.clone();
+    let consumer = thread::Builder::new()
+        .name("dvda-log".into())
+        .spawn(move || consume_logs(&input, &output, &writer))
+        .map_err(|error| error.to_string())?;
+    let mut callbacks = WorkerCallbacks::new(events, log, cancel);
     let (status, text, failure) = catch_unwind(AssertUnwindSafe(|| {
         let outcome = dvda_core::gui::run_command(&options, &mut callbacks);
         emit_preparation_issues(&mut callbacks, &outcome.preparation_issues);
@@ -187,11 +229,43 @@ fn run(options: AppOptions, events: WorkerEventSender, cancel: Arc<AtomicBool>, 
         (
             TaskStatus::Failed,
             tr(lang, "failed").to_owned(),
-            "The production worker panicked".into(),
+            tr(lang, "worker_failed").into(),
         )
     });
+    // Closing the input seals this task's history. Publish completion only
+    // after the last batch has been enqueued, even on cancellation or panic.
+    drop(callbacks.log);
+    consumer
+        .join()
+        .map_err(|_| tr(lang, "worker_failed").to_owned())?;
 
-    if status != TaskStatus::Succeeded {
+    if status == TaskStatus::Succeeded {
+        let keep = options.boolean("KeepTemporary") || options.boolean("KeepIntermediate");
+        let cleanup = if keep {
+            options.archive_finished_task().map(|path| {
+                let message = format!("{}: {}", tr(lang, "files_kept"), path.display());
+                let _ = callbacks
+                    .events
+                    .events
+                    .send(WorkerEvent::Status(message, false));
+            })
+        } else {
+            options.finish_task_checked()
+        };
+        if let Err(error) = cleanup {
+            let key = if keep {
+                "archive_failed"
+            } else {
+                "cleanup_failed"
+            };
+            let _ = callbacks.events.events.send(WorkerEvent::Status(
+                format!("{}: {error}", tr(lang, key)),
+                true,
+            ));
+        }
+        // Release the exclusive lease on this worker before enabling Restart.
+        drop(options);
+    } else {
         let _ = callbacks.events.events.send(WorkerEvent::Retention {
             options: Box::new(options),
             cancelled: status == TaskStatus::Cancelled,
@@ -202,6 +276,7 @@ fn run(options: AppOptions, events: WorkerEventSender, cancel: Arc<AtomicBool>, 
         .events
         .events
         .send(WorkerEvent::Finished(TaskFinished { status, text }));
+    Ok(())
 }
 
 fn emit_preparation_issues(
@@ -235,10 +310,13 @@ fn emit_diagnostics(callbacks: &mut dyn Callbacks, diagnostics: &[Value]) {
                 1 => "[警告]",
                 _ => "[信息]",
             };
-            callbacks.emit(
-                if severity == 2 { 2 } else { 1 },
-                &format!("{prefix} {message} [{code}]"),
-            );
+            let mut text = format!("{prefix} {message}");
+            if !code.trim().is_empty() {
+                text.push_str(" [");
+                text.push_str(code);
+                text.push(']');
+            }
+            callbacks.emit(if severity == 2 { 2 } else { 1 }, &text);
         }
     }
 }
@@ -246,13 +324,38 @@ fn emit_diagnostics(callbacks: &mut dyn Callbacks, diagnostics: &[Value]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc::channel;
+
+    #[test]
+    fn stalled_display_receives_every_message_before_completion() {
+        let (events, display) = channel();
+        let (log, input) = channel();
+        let worker = thread::spawn(move || consume_logs(&input, &events, &LogWriter::default()));
+        for i in 0..10_000 {
+            log.send(format!("frame={i} speed=1")).unwrap();
+        }
+        log.send("[FAIL] last".into()).unwrap();
+        drop(log);
+        worker.join().unwrap();
+
+        let mut history = crate::logs::LogStore::new();
+        for event in display {
+            let WorkerEvent::Log(batch) = event else {
+                panic!("unexpected event");
+            };
+            history.extend(batch);
+        }
+        history.update_view(Lang::En, true, false, "");
+        let text = history.full_text();
+        assert_eq!(text.lines().count(), 10_001);
+        assert!(text.lines().next().unwrap().contains("frame=0 "));
+        assert!(text.lines().last().unwrap().contains("last"));
+    }
 
     #[test]
     fn progress_is_monotonic_and_bounded_until_final_delivery() {
         let (sender, _receiver) = channel();
         let sender = WorkerEventSender::new(sender);
-        let mut callbacks = WorkerCallbacks::new(sender.clone(), Arc::new(AtomicBool::new(false)));
+        let mut callbacks = WorkerCallbacks::new(sender.clone(), channel().0, Arc::new(AtomicBool::new(false)));
         callbacks.set_progress_range(6, 82);
         callbacks.progress(1, 10_000);
         callbacks.progress(5000, 10_000);
