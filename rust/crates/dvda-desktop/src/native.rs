@@ -1000,9 +1000,8 @@ fn destroy_icon(icon: *mut c_void) {
 }
 
 /// Install or update the real window and taskbar icons with surfaces rendered
-/// at the window's physical DPI. The winit icon owns a fixed 144px bitmap for
-/// `ICON_SMALL`; this native path also keeps `ICON_BIG` in sync with live
-/// accent and Contrast Theme changes.
+/// at the window's physical DPI. Both `ICON_SMALL` and `ICON_BIG` follow the
+/// system accent and high-contrast palette.
 pub(crate) fn apply_runtime_icon(
     window: &slint::Window,
     accent: AccentPalette,
@@ -1083,6 +1082,19 @@ unsafe extern "system" fn icon_subclass_proc(
         Rc::from_raw(state_ptr)
     };
     match msg {
+        // The backend can clear a window icon during a delayed attribute
+        // update. Keep the native pair installed for this subclass's lifetime.
+        WM_SETICON if matches!(wparam, ICON_SMALL | ICON_BIG) => {
+            let owned = if wparam == ICON_SMALL {
+                state.small.get()
+            } else {
+                state.big.get()
+            };
+            if !owned.is_null() && lparam != owned as isize {
+                return 0;
+            }
+            unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+        }
         WM_DPICHANGED => {
             let dpi = u32::try_from(wparam & 0xFFFF).unwrap_or(96);
             let _ = state.rebuild(hwnd, Some(dpi));

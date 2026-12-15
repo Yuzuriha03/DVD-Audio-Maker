@@ -16,8 +16,7 @@ use dvda_core::app::AppOptions;
 use raw_window_handle::HasWindowHandle;
 use slint::winit_030::winit::platform::windows::WindowAttributesExtWindows;
 use slint::{
-    Model,
-    CloseRequestResponse, Color, ComponentHandle, Image, ModelRc, SharedString, Timer, TimerMode,
+    CloseRequestResponse, Color, ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode,
     VecModel, Weak,
 };
 
@@ -267,7 +266,6 @@ struct AppState {
     os_env: OsVisualEnv,
     applied_dark: Option<bool>,
     applied_icon_key: Option<(AccentPalette, Option<HighContrastPalette>, bool)>,
-    cached_app_icon: Option<Image>,
     poll_timer: Timer,
     poll_fast: bool,
     last_elapsed_shown: Option<u64>,
@@ -307,7 +305,6 @@ impl AppState {
             os_env: OsVisualEnv::query(),
             applied_dark: None,
             applied_icon_key: None,
-            cached_app_icon: None,
             poll_timer: Timer::default(),
             poll_fast: false,
             last_elapsed_shown: None,
@@ -491,15 +488,11 @@ fn sync_visual_environment_with_env(
         )
     };
 
-    let updated_icon = icon_needed.then(|| {
-        let rendered = icon::render_app_icon(env.accent, env.high_contrast, dark);
-        state.borrow_mut().cached_app_icon = Some(rendered.clone());
-        rendered
-    });
-
     apply_theme_globals(&window.global::<Theme>(), &env);
-    if let Some(app_icon) = &updated_icon {
-        window.set_app_icon(app_icon.clone());
+    // Only the About page uses Slint's large bitmap. Binding it to Window.icon
+    // would let winit replace both DPI-sized Win32 icons on a later redraw.
+    if icon_needed {
+        window.set_app_icon(icon::render_app_icon(env.accent, env.high_contrast, dark));
     }
     if window.get_dark() != dark {
         window.set_dark(dark);
@@ -520,9 +513,6 @@ fn sync_visual_environment_with_env(
 
     if let Some(license) = license {
         apply_theme_globals(&license.global::<Theme>(), &env);
-        if let Some(app_icon) = updated_icon {
-            license.set_app_icon(app_icon);
-        }
         if license.get_dark() != dark {
             license.set_dark(dark);
         }
@@ -937,20 +927,13 @@ fn open_license_window(state: &SharedState, main: &AppWindow) {
             return;
         }
     };
-    let (lang, env, cached_app_icon) = {
-        let state_ref = state.borrow();
-        (
-            state_ref.lang,
-            state_ref.os_env,
-            state_ref.cached_app_icon.clone(),
-        )
+    let (lang, env) = {
+        let data = state.borrow();
+        (data.lang, data.os_env)
     };
     window.set_ui_font_family(native::ui_font_family().into());
     window.set_language(language_index(lang));
     apply_theme_globals(&window.global::<Theme>(), &env);
-    if let Some(app_icon) = cached_app_icon {
-        window.set_app_icon(app_icon);
-    }
     window.set_dark(main.get_dark());
     window.invoke_sync_color_scheme();
     bind_license_documents(&window, main, state);

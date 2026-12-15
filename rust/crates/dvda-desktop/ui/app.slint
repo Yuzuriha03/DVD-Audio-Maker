@@ -139,7 +139,6 @@ component Note inherits Rectangle {
 
 export component AppWindow inherits Window {
     title: "DVD-Audio Maker";
-    icon: root.app-icon;
     preferred-width: 1100px;
     preferred-height: 720px;
     min-width: 820px;
@@ -1990,7 +1989,6 @@ component ParagraphView inherits VerticalLayout {
 
 export component LicenseWindow inherits Window {
     title: root.lookup("author_licenses", language);
-    icon: root.app-icon;
     preferred-width: 940px;
     preferred-height: 660px;
     min-width: 640px;
@@ -2004,7 +2002,6 @@ export component LicenseWindow inherits Window {
     pure callback lookup(string, int) -> string;
     callback select-license(int);
     callback copy-license();
-    in property <image> app-icon: @image-url("../../../../assets/dvd-audio-maker.png");
     in property <string> ui-font-family: "Segoe UI Variable";
     in-out property <int> language: 0;
     in-out property <bool> dark: false;
