@@ -171,7 +171,7 @@ fn check_with_timeout(
         return Err(network_error(NetworkStage::OpenRequest, cancel, deadline));
     }
     let callback_context = Arc::into_raw(Arc::clone(&completion));
-    let context = callback_context.cast::<c_void>() as usize;
+    let context = callback_context as usize;
     // WinHttpCloseHandle can return before its final status callback. The
     // callback owns this strong reference until HANDLE_CLOSING arrives.
     let context_size = u32::try_from(mem::size_of::<usize>()).unwrap_or(0);
@@ -826,7 +826,7 @@ fn wide(value: &str) -> Vec<u16> {
 }
 
 struct Completion {
-    event: Event,
+    event: OwnedHandle,
     status: AtomicU32,
     error: AtomicU32,
     value: AtomicU32,
@@ -843,8 +843,8 @@ unsafe impl Sync for Completion {}
 impl Completion {
     fn new(cancel: &CancelSignal, deadline: Instant) -> Result<Self, UpdateCheckError> {
         ensure_active(cancel, deadline)?;
-        let event = Event(unsafe { CreateEventW(ptr::null(), 0, 0, ptr::null()) } as usize);
-        if event.0 == 0 {
+        let event = unsafe { CreateEventW(ptr::null(), 0, 0, ptr::null()) };
+        if event.is_null() {
             return Err(network_error(
                 NetworkStage::ConfigureRequest,
                 cancel,
@@ -852,7 +852,8 @@ impl Completion {
             ));
         }
         Ok(Self {
-            event,
+            // SAFETY: CreateEventW returned a new, non-null handle owned by this request.
+            event: unsafe { OwnedHandle::from_raw_handle(event) },
             status: AtomicU32::new(0),
             error: AtomicU32::new(0),
             value: AtomicU32::new(0),
@@ -877,7 +878,7 @@ impl Completion {
         self.error.store(0, Ordering::Relaxed);
         self.value.store(0, Ordering::Relaxed);
         unsafe {
-            ResetEvent(self.event.raw());
+            ResetEvent(self.event.as_raw_handle());
         }
     }
 
@@ -903,7 +904,7 @@ impl Completion {
             ensure_active(cancel, deadline)?;
             let remaining = deadline.saturating_duration_since(Instant::now());
             let timeout = u32::try_from(remaining.as_millis().max(1)).unwrap_or(u32::MAX);
-            let handles = [self.event.raw(), cancel.event()];
+            let handles = [self.event.as_raw_handle(), cancel.event()];
             let result = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, timeout) };
             if result == WAIT_CANCELLED {
                 return Err(UpdateCheckError::Cancelled);
@@ -928,51 +929,33 @@ impl Completion {
     }
 }
 
-struct Event(usize);
-
-impl Drop for Event {
-    fn drop(&mut self) {
-        if self.0 != 0 {
-            unsafe {
-                CloseHandle(self.raw());
-            }
-        }
-    }
-}
-
-impl Event {
-    fn raw(&self) -> *mut c_void {
-        self.0 as *mut c_void
-    }
-}
-
 #[repr(C)]
 struct WinHttpAsyncResult {
     api: usize,
     error: u32,
 }
 
-type WinHttpStatusCallback =
-    unsafe extern "system" fn(HInternet, *mut c_void, u32, *mut c_void, u32);
+type WinHttpStatusCallback = unsafe extern "system" fn(HInternet, usize, u32, *mut c_void, u32);
 
 unsafe extern "system" fn http_status_callback(
     _handle: HInternet,
-    context: *mut c_void,
+    context: usize,
     status: u32,
     info: *mut c_void,
     info_length: u32,
 ) {
-    if context.is_null() {
+    if context == 0 {
         return;
     }
+    let context = context as *const Completion;
     if status == WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING {
         // Release the strong reference reserved for the request context.
         unsafe {
-            drop(Arc::from_raw(context.cast::<Completion>()));
+            drop(Arc::from_raw(context));
         }
         return;
     }
-    let completion = unsafe { &*context.cast::<Completion>() };
+    let completion = unsafe { &*context };
     let mut published_status = status;
     match status {
         WINHTTP_CALLBACK_STATUS_REQUEST_ERROR => {
@@ -1013,7 +996,7 @@ unsafe extern "system" fn http_status_callback(
     }
     completion.status.store(published_status, Ordering::Release);
     unsafe {
-        SetEvent(completion.event.raw());
+        SetEvent(completion.event.as_raw_handle());
     }
 }
 
@@ -1134,7 +1117,6 @@ unsafe extern "system" {
         wait_all: i32,
         milliseconds: u32,
     ) -> u32;
-    fn CloseHandle(handle: *mut c_void) -> i32;
     fn GetModuleHandleW(module_name: *const u16) -> *mut c_void;
     fn FormatMessageW(
         flags: u32,
@@ -1240,7 +1222,7 @@ mod tests {
         unsafe {
             http_status_callback(
                 ptr::null_mut(),
-                ptr::from_ref(&completion).cast_mut().cast(),
+                ptr::from_ref(&completion) as usize,
                 WINHTTP_CALLBACK_STATUS_REQUEST_ERROR,
                 context,
                 u32::try_from(size_of::<WinHttpAsyncResult>()).unwrap(),
@@ -1268,7 +1250,7 @@ mod tests {
         unsafe {
             http_status_callback(
                 ptr::null_mut(),
-                raw.cast_mut().cast(),
+                raw as usize,
                 WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING,
                 ptr::null_mut(),
                 0,
@@ -1286,7 +1268,7 @@ mod tests {
         unsafe {
             http_status_callback(
                 ptr::null_mut(),
-                ptr::from_ref(&completion).cast_mut().cast(),
+                ptr::from_ref(&completion) as usize,
                 WINHTTP_CALLBACK_STATUS_READ_COMPLETE,
                 payload.as_mut_ptr().cast(),
                 u32::try_from(payload.len()).unwrap(),
@@ -1309,7 +1291,7 @@ mod tests {
             ptr::copy_nonoverlapping(payload.as_ptr(), buffer, payload.len());
             http_status_callback(
                 ptr::null_mut(),
-                ptr::from_ref(&completion).cast_mut().cast(),
+                ptr::from_ref(&completion) as usize,
                 WINHTTP_CALLBACK_STATUS_READ_COMPLETE,
                 buffer.cast(),
                 u32::try_from(payload.len()).unwrap(),

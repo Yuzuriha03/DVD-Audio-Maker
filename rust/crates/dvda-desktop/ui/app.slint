@@ -1145,7 +1145,7 @@ export component AppWindow inherits Window {
                                 alignment: stretch;
                                 spacing: 8px;
                                 // Leave subpixel rounding to Flexbox's stretch distribution.
-                                property <length> tile-width: self.width >= 640px
+                                property <length> tile-width: self.width >= 600px
                                     ? (self.width - 25px) / 4 : (self.width - 9px) / 2;
                                 StatTile {
                                     horizontal-stretch: 1;
