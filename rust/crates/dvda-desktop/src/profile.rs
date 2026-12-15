@@ -458,10 +458,11 @@ pub(crate) fn profile_language(path: &Path) -> Option<String> {
 }
 
 pub(crate) fn normalized_profile_path_with_default(value: &str, default: &Path) -> PathBuf {
-    let mut path = PathBuf::from(value.trim());
-    if path.as_os_str().is_empty() {
-        path = default.to_owned();
+    let value = value.trim();
+    if value.is_empty() {
+        return default.to_owned();
     }
+    let mut path = PathBuf::from(value);
     if path.extension().is_none() {
         path.set_extension("json");
     }
