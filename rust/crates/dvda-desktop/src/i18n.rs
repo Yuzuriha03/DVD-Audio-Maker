@@ -186,7 +186,7 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "checking_updates" => "확인 중…",
             "update_available_title" => "새 버전 있음",
             "update_available_message" => {
-                "새 버전이 있습니다: {0}. 이 PC용 Windows 설치 프로그램(.exe)을 다운로드할까요?"
+                "새 버전이 있습니다: {0}. 이 PC용 Windows 실행 파일(.exe)을 다운로드할까요?"
             }
             "update_download" => "다운로드",
             "update_later" => "나중에",
@@ -358,7 +358,7 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "checking_updates" => "正在检查…",
             "update_available_title" => "发现新版本",
             "update_available_message" => {
-                "发现新版本 {0}。是否下载适用于此电脑的 Windows 安装程序（.exe）？"
+                "发现新版本 {0}。是否下载适用于此电脑的 Windows 可执行程序（.exe）？"
             }
             "update_download" => "下载",
             "update_later" => "稍后",
@@ -527,7 +527,7 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "checking_updates" => "正在檢查…",
             "update_available_title" => "發現新版本",
             "update_available_message" => {
-                "發現新版本 {0}。是否下載適用於這台電腦的 Windows 安裝程式（.exe）？"
+                "發現新版本 {0}。是否下載適用於這台電腦的 Windows 可執行檔（.exe）？"
             }
             "update_download" => "下載",
             "update_later" => "稍後",
@@ -704,7 +704,7 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "checking_updates" => "Checking…",
             "update_available_title" => "Update available",
             "update_available_message" => {
-                "Version {0} is available. Download the Windows installer (.exe) for this PC?"
+                "Version {0} is available. Download the Windows executable (.exe) for this PC?"
             }
             "update_download" => "Download",
             "update_later" => "Later",
@@ -885,7 +885,7 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "checking_updates" => "確認中…",
             "update_available_title" => "新しいバージョン",
             "update_available_message" => {
-                "新しいバージョン {0} を利用できます。この PC 用の Windows インストーラー（.exe）をダウンロードしますか？"
+                "新しいバージョン {0} を利用できます。この PC 用の Windows 実行ファイル（.exe）をダウンロードしますか？"
             }
             "update_download" => "ダウンロード",
             "update_later" => "後で",
@@ -1100,6 +1100,23 @@ mod tests {
         }
         assert_eq!(Lang::Ko.code(), "ko");
         assert_eq!(tr(Lang::Ko, "language_ko"), "한국어");
+    }
+
+    #[test]
+    fn update_prompt_describes_the_portable_windows_executable() {
+        for lang in [Lang::Zh, Lang::ZhHant, Lang::En, Lang::Ja, Lang::Ko] {
+            let prompt = tr(lang, "update_available_message").to_ascii_lowercase();
+            assert!(prompt.contains(".exe"), "{}", lang.code());
+            assert!(
+                !prompt.contains("installer")
+                    && !prompt.contains("安装程序")
+                    && !prompt.contains("安裝程式")
+                    && !prompt.contains("インストーラー")
+                    && !prompt.contains("설치 프로그램"),
+                "{}",
+                lang.code()
+            );
+        }
     }
 
     #[test]

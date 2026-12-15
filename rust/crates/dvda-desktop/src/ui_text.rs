@@ -480,6 +480,40 @@ mod tests {
         "documents",
         "updates",
         "current_version",
+        "clear_logs",
+        "clear_search",
+        "jump_log_bottom",
+        "log_autoscroll_paused",
+        "log_empty_search",
+        "log_empty_search_hint",
+        "log_search_placeholder",
+        "wrap_logs",
+        "edit_cut",
+        "edit_copy",
+        "edit_paste",
+        "edit_select_all",
+        "increment",
+        "decrement",
+        "copy_license_document",
+        "cancel_update",
+        "eta_remaining",
+        "stage_prepare",
+        "stage_build",
+        "stage_verify",
+        "stage_finish",
+        "worker_failed",
+        "invalid_folder",
+        "profile_save_failed",
+        "cleanup_failed",
+        "cleaning",
+        "progress_deleted",
+        "files_kept",
+        "archive_failed",
+        "active_log",
+        "clipboard_failed",
+        "open_failed",
+        "log_exported",
+        "bits_reset",
     ];
 
     #[test]
@@ -494,11 +528,18 @@ mod tests {
     }
 
     #[test]
-    fn slint_layout_only_requests_known_labels() {
-        let layout = include_str!("../ui/app.slint");
+    fn every_interface_label_is_referenced_by_ui_or_backend() {
+        let references = concat!(
+            include_str!("../ui/app.slint"),
+            include_str!("../ui/components.slint"),
+            include_str!("app.rs"),
+            include_str!("profile.rs"),
+            include_str!("task.rs"),
+            include_str!("logs.rs"),
+        );
         for key in KEYS {
             assert!(
-                layout.contains(&format!("\"{key}\"")),
+                references.contains(&format!("\"{key}\"")),
                 "unused interface label {key}"
             );
         }

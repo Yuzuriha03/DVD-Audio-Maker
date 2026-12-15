@@ -800,7 +800,46 @@ pub fn default_profile_path() -> PathBuf {
         .ok()
         .and_then(|path| path.parent().map(Path::to_owned))
         .unwrap_or_else(|| PathBuf::from("."));
-    base.join("settings.json")
+    let portable = base.join("settings.json");
+    if let Some(local) = local_profile_path()
+        && local.is_file()
+        && (!portable.is_file() || !can_replace_profile(&portable))
+    {
+        return local;
+    }
+    portable
+}
+
+/// Per-user settings for Windows installations whose program directory is read-only.
+#[must_use]
+pub fn local_profile_path() -> Option<PathBuf> {
+    env::var_os("LOCALAPPDATA")
+        .filter(|dir| !dir.is_empty())
+        .map(|dir| {
+            PathBuf::from(dir)
+                .join("DVD-Audio-Maker")
+                .join("settings.json")
+        })
+}
+
+fn can_replace_profile(path: &Path) -> bool {
+    if std::fs::OpenOptions::new().write(true).open(path).is_err() {
+        return false;
+    }
+    // Saving replaces the file atomically, which also requires permission to
+    // create a temporary sibling. Query the directory without creating files.
+    #[cfg(windows)]
+    if let Some(parent) = path.parent() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_ADD_FILE: u32 = 2;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        return std::fs::OpenOptions::new()
+            .access_mode(FILE_ADD_FILE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(parent)
+            .is_ok();
+    }
+    true
 }
 
 fn read_values(path: &Path, local_app_data: &str) -> Result<Map<String, Value>, String> {

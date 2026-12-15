@@ -190,9 +190,7 @@ export component Switch inherits Rectangle {
                         : Theme.text-disabled)
                     : (!root.enabled ? Theme.text-disabled : Theme.text-secondary);
                 background: !root.enabled
-                    ? (root.checked
-                        ? (Theme.high-contrast ? Theme.hc-disabled : Theme.control-track-disabled)
-                        : (Theme.high-contrast ? Theme.hc-window : Theme.control-track-disabled))
+                    ? Theme.switch-track-disabled
                     : root.checked
                         ? (Theme.high-contrast
                             ? (touch.pressed ? Theme.hc-highlight-text : touch.has-hover ? Theme.hc-highlight : Theme.hc-highlight)
@@ -211,9 +209,7 @@ export component Switch inherits Rectangle {
                         : (parent.height - self.height) / 2;
                     border-radius: self.height / 2;
                     background: !root.enabled
-                        ? (Theme.high-contrast
-                            ? (root.checked ? Theme.hc-window : Theme.hc-disabled)
-                            : Theme.control-thumb-disabled)
+                        ? Theme.switch-thumb-disabled
                         : Theme.high-contrast
                             ? (root.checked
                                 ? (touch.pressed ? Theme.hc-highlight : Theme.hc-highlight-text)
@@ -262,8 +258,9 @@ export component LineEdit inherits Rectangle {
     private property <length> cursor-x: 0px;
 
     function reveal-cursor() {
-        let trailing = viewport.width - text-input.text-cursor-width - 2px;
-        if text-input.preferred-width <= viewport.width {
+        let cursor-width = max(2px, text-input.text-cursor-width);
+        let trailing = max(0px, viewport.width - cursor-width - 4px);
+        if text-input.preferred-width <= trailing {
             root.text-offset-x = 0px;
         } else if root.cursor-x + root.text-offset-x > trailing {
             root.text-offset-x = trailing - root.cursor-x;
@@ -272,7 +269,7 @@ export component LineEdit inherits Rectangle {
         }
         root.text-offset-x = clamp(
             root.text-offset-x,
-            min(0px, viewport.width - text-input.preferred-width - text-input.text-cursor-width),
+            min(0px, viewport.width - text-input.preferred-width - cursor-width - 2px),
             0px
         );
     }
@@ -383,7 +380,7 @@ export component LineEdit inherits Rectangle {
             text-input := TextInput {
                 x: root.text-offset-x;
                 y: 0px;
-                width: max(viewport.width, self.preferred-width + 4px);
+                width: max(viewport.width, self.preferred-width + max(2px, self.text-cursor-width) + 4px);
                 height: parent.height;
                 single-line: true;
                 text <=> root.text;
@@ -437,7 +434,7 @@ export component ComboBox inherits Rectangle {
     callback selected(string);
 
     function select-item(index: int) {
-        if root.enabled && index >= 0 && index < root.model.length {
+        if root.enabled && index >= 0 && index < root.model.length && index != root.current-index {
             root.current-index = index;
             root.popup-highlighted-index = index;
             root.selected(root.model[index]);
@@ -448,6 +445,7 @@ export component ComboBox inherits Rectangle {
         if root.enabled && root.model.length > 0 {
             root.popup-highlighted-index = clamp(root.current-index, 0, root.model.length - 1);
             popup.show();
+            root.scroll-request += 1;
         }
     }
 
@@ -458,6 +456,9 @@ export component ComboBox inherits Rectangle {
                 0,
                 root.model.length - 1
             );
+            // A manual wheel or scrollbar move breaks the declarative content-y
+            // binding, so keyboard navigation restores the highlighted row.
+            root.scroll-request += 1;
         }
     }
 
@@ -488,9 +489,16 @@ export component ComboBox inherits Rectangle {
         : touch.has-hover || root.popup-open ? Theme.hc-highlight-text : Theme.hc-button-text;
     private property <int> popup-highlighted-index: 0;
     private property <bool> suppress-trigger-open: false;
+    private property <bool> keyboard-focus: false;
+    private property <int> scroll-request: 0;
 
     changed model => {
         root.popup-highlighted-index = clamp(root.popup-highlighted-index, 0, max(0, root.model.length - 1));
+    }
+    changed enabled => {
+        if !root.enabled && popup.is-open {
+            popup.close();
+        }
     }
     changed popup-open => {
         if (root.popup-open) {
@@ -503,7 +511,8 @@ export component ComboBox inherits Rectangle {
     }
     dismiss-guard := Timer {
         interval: 180ms;
-        running: root.suppress-trigger-open;
+        // Keep the guard active while a slow outside press is still held.
+        running: root.suppress-trigger-open && !touch.pressed;
         triggered => { root.suppress-trigger-open = false; }
     }
 
@@ -545,8 +554,11 @@ export component ComboBox inherits Rectangle {
     focus := FocusScope {
         enabled: root.enabled;
         focus-on-click: false;
+        focus-gained(reason) => { root.keyboard-focus = reason != FocusReason.pointer-click; }
+        focus-lost(_) => { root.keyboard-focus = false; }
         key-pressed(event) => {
             if (!self.enabled) { return reject; }
+            root.keyboard-focus = true;
             if (!event.repeat && (event.text == Key.Return || event.text == " ")) {
                 if (popup.is-open) { popup.close(); } else { root.open-menu(); }
                 return accept;
@@ -568,9 +580,13 @@ export component ComboBox inherits Rectangle {
         touch := TouchArea {
             enabled: root.enabled;
             mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
-            changed pressed => { if (self.pressed) { focus.focus(); } }
+            changed pressed => {
+                if (self.pressed) {
+                    focus.focus();
+                    root.keyboard-focus = false;
+                }
+            }
             clicked => {
-                focus.focus();
                 if (popup.is-open) {
                     popup.close();
                 } else if (root.suppress-trigger-open) {
@@ -590,7 +606,7 @@ export component ComboBox inherits Rectangle {
             }
         }
     }
-    if focus.has-focus : FocusRing {
+    if focus.has-focus && root.keyboard-focus : FocusRing {
         x: -2px;
         y: -2px;
         width: parent.width + 4px;
@@ -645,6 +661,11 @@ export component ComboBox inherits Rectangle {
             popup-focus := FocusScope {
                 width: 100%;
                 height: 100%;
+                enabled: root.enabled;
+                property <int> scroll-request: root.scroll-request;
+                changed scroll-request => {
+                    popup-scroll.content-y = root.popup-scroll-y;
+                }
                 key-pressed(event) => {
                     if (event.text == Key.UpArrow) {
                         root.move-highlight(-1);
@@ -688,8 +709,9 @@ export component ComboBox inherits Rectangle {
                 popup-scroll := ScrollView {
                     x: 4px;
                     y: 4px;
-                    width: parent.width - 8px;
-                    height: parent.height - 8px;
+                    width: max(0px, parent.width - 8px);
+                    height: max(0px, parent.height - 8px);
+                    enabled: root.enabled;
                     content-width: self.visible-width;
                     content-height: root.popup-content-height;
                     content-y: root.popup-scroll-y;
@@ -726,12 +748,15 @@ export component ComboBox inherits Rectangle {
                                 root.select-item(index);
                                 popup.close();
                                 focus.focus();
+                                root.keyboard-focus = true;
                             }
 
                             item-touch := TouchArea {
+                                enabled: root.enabled;
                                 mouse-cursor: MouseCursor.pointer;
                                 clicked => {
                                     focus.focus();
+                                    root.keyboard-focus = false;
                                     root.select-item(index);
                                     popup.close();
                                 }
@@ -854,7 +879,7 @@ export component FluentTooltip inherits Rectangle {
 
     label := Text {
         x: 10px;
-        width: parent.width - 20px;
+        width: max(0px, parent.width - 20px);
         height: parent.height;
         text: root.shown-text;
         color: Theme.text;
@@ -880,17 +905,19 @@ export component Reveal inherits Rectangle {
     in property <bool> animated: true;
 
     private property <length> expanded-height: content.preferred-height + root.top-gap;
-    private property <bool> in-motion: root.expanded-height - self.height > 0.5px || (self.height > 0.5px && !root.open);
-    visible: root.open || self.height > 0.5px;
-    height: root.open ? (content.preferred-height + root.top-gap) : 0px;
-    opacity: root.open ? 1 : 0;
-    clip: root.open ? root.in-motion : self.height > 0.5px;
-    animate height { duration: root.animated ? Theme.motion-slow : 0ms; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
-    animate opacity { duration: root.animated ? Theme.motion-normal : 0ms; easing: ease-out; }
+    // Animate a dimension-free factor. Layout-dependent heights can reflow
+    // while open, so animating height directly lags after wrapping or resizing.
+    private property <float> reveal-progress: root.open ? 1.0 : 0.0;
+    private property <bool> in-motion: root.reveal-progress > 0.001 && root.reveal-progress < 0.999;
+    animate reveal-progress { duration: root.animated ? Theme.motion-slow : 0ms; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
+
+    visible: root.reveal-progress > 0.001;
+    height: max(0px, root.expanded-height * root.reveal-progress);
+    opacity: root.reveal-progress;
+    clip: root.in-motion;
 
     content := VerticalLayout {
-        y: root.open ? root.top-gap : root.top-gap - 8px;
-        animate y { duration: root.animated ? Theme.motion-slow : 0ms; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
+        y: root.top-gap - (1 - root.reveal-progress) * 8px;
         width: parent.width;
         height: self.preferred-height;
         spacing: Theme.card-gap;
@@ -1195,25 +1222,32 @@ export component Expander inherits Rectangle {
     in property <bool> animated: true;
 
     private property <length> expanded-height: content.preferred-height;
-    private property <bool> in-motion: root.expanded-height - body.height > 0.5px || (body.height > 0.5px && !root.expanded);
+    private property <float> expanded-progress: root.expanded ? 1.0 : 0.0;
+    private property <bool> in-motion: root.expanded-progress > 0.001 && root.expanded-progress < 0.999;
+    animate expanded-progress { duration: root.animated ? Theme.motion-slow : 0ms; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
     private property <color> ink: !root.enabled
         ? Theme.text-disabled
         : (Theme.high-contrast
-            ? ((header-touch.has-hover || header-touch.pressed) ? Theme.hc-highlight-text : Theme.hc-button-text)
+            ? (header-touch.pressed
+                ? Theme.hc-highlight
+                : (header-touch.has-hover ? Theme.hc-highlight-text : Theme.hc-button-text))
             : Theme.text);
     private property <color> secondary-ink: !root.enabled
         ? Theme.text-disabled
         : (Theme.high-contrast
-            ? ((header-touch.has-hover || header-touch.pressed) ? Theme.hc-highlight-text : Theme.hc-text)
+            ? (header-touch.pressed
+                ? Theme.hc-highlight
+                : (header-touch.has-hover ? Theme.hc-highlight-text : Theme.hc-text))
             : Theme.text-secondary);
     border-radius: Theme.radius-card;
     border-width: 1px;
     border-color: Theme.high-contrast && root.enabled && (header-touch.has-hover || header-touch.pressed)
-        ? (header-touch.pressed ? Theme.hc-hotlight : Theme.hc-highlight)
+        ? (header-touch.pressed ? Theme.hc-highlight : Theme.hc-hotlight)
         : Theme.card-elevation-stroke;
     background: Theme.high-contrast ? Theme.hc-window : Theme.card;
 
     VerticalLayout {
+        padding: 1px;
         header := Rectangle {
             min-height: 64px;
             accessible-role: button;
@@ -1224,11 +1258,13 @@ export component Expander inherits Rectangle {
             accessible-expanded: root.expanded;
             accessible-action-default => { if root.enabled { root.expanded = !root.expanded; } }
             accessible-action-expand => { if root.enabled { root.expanded = !root.expanded; } }
-            background: Theme.high-contrast && (header-touch.pressed || header-touch.has-hover)
-                ? Theme.hc-highlight
-                : header-touch.pressed ? Theme.subtle-pressed : header-touch.has-hover ? Theme.subtle-hover : transparent;
-            border-top-left-radius: Theme.radius-card;
-            border-top-right-radius: Theme.radius-card;
+            background: !root.enabled
+                ? transparent
+                : (Theme.high-contrast && (header-touch.pressed || header-touch.has-hover)
+                    ? (header-touch.pressed ? Theme.hc-highlight-text : Theme.hc-highlight)
+                    : (header-touch.pressed ? Theme.subtle-pressed : header-touch.has-hover ? Theme.subtle-hover : transparent));
+            border-top-left-radius: max(0px, Theme.radius-card - 1px);
+            border-top-right-radius: max(0px, Theme.radius-card - 1px);
             animate background { duration: Theme.motion-fast; easing: ease-out; }
             header-touch := TouchArea {
                 enabled: root.enabled;
@@ -1280,7 +1316,9 @@ export component Expander inherits Rectangle {
                         width: 32px;
                         height: 32px;
                         border-radius: Theme.radius-control;
-                        background: header-touch.pressed ? Theme.subtle-pressed : header-touch.has-hover ? Theme.subtle-hover : transparent;
+                        background: !root.enabled || Theme.high-contrast
+                            ? transparent
+                            : (header-touch.pressed ? Theme.subtle-pressed : header-touch.has-hover ? Theme.subtle-hover : transparent);
                         animate background { duration: Theme.motion-fast; easing: ease-out; }
                         Icon {
                             source: @image-url("icons/chevron-down.svg");
@@ -1295,22 +1333,20 @@ export component Expander inherits Rectangle {
             }
         }
         Rectangle {
-            visible: root.expanded || self.height > 0.5px;
+            visible: root.expanded || root.expanded-progress > 0.001;
             height: root.expanded ? 1px : 0px;
             background: root.expanded ? Theme.divider : transparent;
-            animate height { duration: root.animated ? Theme.motion-normal : 0ms; easing: ease-out; }
         }
         body := Rectangle {
-            visible: root.expanded || self.height > 0.5px;
-            height: root.expanded ? content.preferred-height : 0px;
-            opacity: root.expanded ? 1 : 0;
-            animate height { duration: root.animated ? Theme.motion-slow : 0ms; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
-            animate opacity { duration: root.animated ? Theme.motion-normal : 0ms; easing: ease-out; }
+            visible: root.expanded-progress > 0.001;
+            height: max(0px, root.expanded-height * root.expanded-progress);
+            opacity: root.expanded-progress;
             clip: root.in-motion;
             background: Theme.high-contrast ? Theme.hc-window : Theme.card-secondary;
+            border-bottom-left-radius: max(0px, Theme.radius-card - 1px);
+            border-bottom-right-radius: max(0px, Theme.radius-card - 1px);
             content := VerticalLayout {
-                y: root.expanded ? 0px : -8px;
-                animate y { duration: root.animated ? Theme.motion-slow : 0ms; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
+                y: -(1 - root.expanded-progress) * 8px;
                 width: parent.width;
                 height: self.preferred-height;
                 padding-top: 2px;
@@ -1338,7 +1374,7 @@ export component Segmented inherits Rectangle {
     callback selected(int);
 
     property <int> count: max(1, root.model.length);
-    property <length> segment-width: (root.width - 4px) / root.count;
+    property <length> segment-width: max(0px, (root.width - 4px) / root.count);
     private property <bool> active-pressed: false;
 
     function select(index: int) {
@@ -1359,7 +1395,7 @@ export component Segmented inherits Rectangle {
     border-color: Theme.control-stroke;
     background: root.enabled
         ? (Theme.high-contrast ? Theme.hc-window : Theme.control-track)
-        : (Theme.high-contrast ? Theme.hc-window : Theme.control-track-disabled);
+        : Theme.segmented-track-disabled;
 
     focus := FocusScope {
         enabled: root.enabled;
@@ -1390,19 +1426,19 @@ export component Segmented inherits Rectangle {
         visible: root.current-index >= 0 && root.current-index < root.model.length;
         x: 2px + root.current-index * root.segment-width;
         y: 2px;
-        width: root.segment-width;
+        width: max(0px, root.segment-width);
         height: root.height - 4px;
         border-radius: Theme.radius-control;
         background: root.enabled
             ? Theme.control-thumb
-            : (Theme.high-contrast ? Theme.hc-disabled : Theme.control-thumb-disabled);
+            : Theme.segmented-thumb-disabled;
         border-width: 1px;
         border-color: root.enabled ? Theme.control-elevation-stroke : Theme.control-stroke;
         animate x { duration: Theme.motion-pane; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
         animate width { duration: Theme.motion-pane; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
         animate background { duration: Theme.motion-normal; easing: ease-out; }
         if !Theme.high-contrast && root.enabled : Rectangle {
-            x: (parent.width - self.width) / 2;
+            x: max(0px, (parent.width - self.width) / 2);
             y: parent.height - 4px;
             width: root.active-pressed ? 10px : 16px;
             height: 3px;
@@ -1445,12 +1481,12 @@ export component Segmented inherits Rectangle {
             clicked => { root.select(index); }
         }
         Text {
-            x: 8px;
-            width: parent.width - 16px;
+            x: 4px;
+            width: max(0px, parent.width - 8px);
             height: parent.height - (Theme.high-contrast ? 0px : 2px);
             text: item;
             color: !root.enabled
-                ? (Theme.high-contrast && index == root.current-index ? Theme.hc-window : Theme.text-disabled)
+                ? Theme.text-disabled
                 : index == root.current-index
                     ? (Theme.high-contrast
                         ? (segment-touch.pressed ? Theme.hc-highlight : Theme.text-on-accent)
@@ -1482,6 +1518,7 @@ export component FluentSlider inherits HorizontalLayout {
 
     property <int> span: max(1, root.maximum - root.minimum);
     property <float> ratio: clamp((root.value - root.minimum) / root.span, 0.0, 1.0);
+    private property <bool> keyboard-focus: false;
 
     function set-clamped(next: int) {
         if root.enabled {
@@ -1522,11 +1559,17 @@ export component FluentSlider inherits HorizontalLayout {
         accessible-value: root.value + root.suffix;
         accessible-value-minimum: root.minimum;
         accessible-value-maximum: root.maximum;
+        accessible-value-step: 1;
+        accessible-action-increment => { root.set-clamped(root.value + 1); }
+        accessible-action-decrement => { root.set-clamped(root.value - 1); }
 
         focus := FocusScope {
             enabled: root.enabled;
             focus-on-click: false;
+            focus-gained(reason) => { root.keyboard-focus = reason != FocusReason.pointer-click; }
+            focus-lost(_) => { root.keyboard-focus = false; }
             key-pressed(event) => {
+                root.keyboard-focus = true;
                 if event.text == Key.LeftArrow || event.text == Key.DownArrow {
                     root.set-clamped(root.value - 1);
                     return accept;
@@ -1554,38 +1597,63 @@ export component FluentSlider inherits HorizontalLayout {
                 reject
             }
         }
-        if focus.has-focus : FocusRing { x: -2px; y: 0px; width: parent.width + 4px; height: parent.height; radius: Theme.radius-control; }
+        if focus.has-focus && root.keyboard-focus : FocusRing { x: -2px; y: 0px; width: parent.width + 4px; height: parent.height; radius: Theme.radius-control; }
 
         // Inactive track
         Rectangle {
             x: 10px;
             y: (parent.height - self.height) / 2;
-            width: parent.width - 20px;
-            height: 4px;
+            width: max(0px, parent.width - 20px);
+            height: Theme.high-contrast ? 6px : 4px;
             border-radius: 2px;
             background: root.enabled ? Theme.control-track : Theme.control-track-disabled;
         }
 
         // Active filled track
         Rectangle {
-            x: 10px;
+            x: Theme.high-contrast ? 11px : 10px;
             y: (parent.height - self.height) / 2;
-            width: (parent.width - 20px) * root.ratio;
+            width: max(0px, (parent.width - 20px) * root.ratio - (Theme.high-contrast ? 2px : 0px));
             height: 4px;
             border-radius: 2px;
             background: root.enabled ? Theme.accent : Theme.text-disabled;
         }
 
+        // High-contrast tracks use the window fill and an explicit outline so
+        // the progress fill never depends on yellow-cyan foreground contrast.
+        if Theme.high-contrast && root.enabled : Rectangle {
+            x: 10px;
+            y: (parent.height - self.height) / 2;
+            width: max(0px, parent.width - 20px);
+            height: 6px;
+            border-radius: 2px;
+            border-width: 1px;
+            border-color: Theme.hc-text;
+            background: transparent;
+        }
+        if Theme.high-contrast && !root.enabled : Rectangle {
+            x: 10px;
+            y: (parent.height - self.height) / 2;
+            width: max(0px, parent.width - 20px);
+            height: 6px;
+            border-radius: 2px;
+            border-width: 1px;
+            border-color: Theme.hc-disabled;
+            background: transparent;
+        }
+
         // WinUI 3 outer & inner thumb
         Rectangle {
-            x: (parent.width - 20px) * root.ratio;
+            x: max(0px, (parent.width - 20px) * root.ratio);
             y: (parent.height - self.height) / 2;
             width: 20px;
             height: 20px;
             border-radius: 10px;
             background: Theme.high-contrast ? Theme.hc-window : (Theme.dark ? #454545 : #ffffff);
             border-width: 1px;
-            border-color: Theme.control-elevation-stroke;
+            border-color: Theme.high-contrast
+                ? (root.enabled ? Theme.hc-text : Theme.hc-disabled)
+                : Theme.control-elevation-stroke;
             drop-shadow-blur: 4px;
             drop-shadow-offset-y: 1px;
             drop-shadow-color: Theme.shadow;
@@ -1610,6 +1678,7 @@ export component FluentSlider inherits HorizontalLayout {
             changed pressed => {
                 if self.pressed {
                     focus.focus();
+                    root.keyboard-focus = false;
                     root.update-from-x(self.mouse-x);
                 }
             }
@@ -1641,11 +1710,12 @@ export component NumberBox inherits HorizontalLayout {
     // Fired on Enter and focus loss so the host can clamp and canonicalize.
     callback committed();
     out property <bool> has-focus: input.has-focus;
+    private property <bool> skip-next-commit: false;
 
     spacing: 8px;
     alignment: end;
 
-    if !root.valid && root.range-hint != "" : VerticalLayout {
+    if root.enabled && !root.valid && root.range-hint != "" : VerticalLayout {
         alignment: center;
         Text {
             text: root.range-hint;
@@ -1666,8 +1736,8 @@ export component NumberBox inherits HorizontalLayout {
         HorizontalLayout {
             x: 2px;
             y: 2px;
-            width: parent.width - 4px;
-            height: parent.height - 4px;
+            width: max(0px, parent.width - 4px);
+            height: max(0px, parent.height - 4px);
             spacing: 4px;
 
             input := LineEdit {
@@ -1682,10 +1752,22 @@ export component NumberBox inherits HorizontalLayout {
                 paste-label: root.paste-label;
                 select-all-label: root.select-all-label;
                 focus-changed(focused) => {
-                    if (!focused && root.enabled) { root.committed(); }
+                    // Tab or click into a stepper must not canonicalize the old
+                    // text first, which would make one click advance twice.
+                    if !focused && root.enabled {
+                        if root.skip-next-commit {
+                            root.skip-next-commit = false;
+                        } else {
+                            root.committed();
+                        }
+                    }
                 }
                 key-pressed(event) => {
                     if (!root.enabled || event.modifiers.shift) { return reject; }
+                    if (root.show-spinners && event.text == Key.Tab) {
+                        root.skip-next-commit = true;
+                        return reject;
+                    }
                     if (event.text == Key.UpArrow) {
                         root.step(1);
                         return accept;
@@ -1720,13 +1802,24 @@ export component NumberBox inherits HorizontalLayout {
                 up-touch := TouchArea {
                     enabled: root.enabled;
                     mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
-                    changed pressed => { if (self.pressed) { up-focus.focus(); } }
-                    clicked => { root.step(1); }
+                    changed pressed => {
+                        root.skip-next-commit = self.pressed;
+                    }
+                    clicked => {
+                        root.step(1);
+                        root.skip-next-commit = false;
+                    }
                 }
                 up-focus := FocusScope {
                     enabled: root.enabled;
                     focus-on-click: false;
                     focus-on-tab-navigation: root.enabled;
+                    focus-lost(_) => {
+                        if root.enabled {
+                            root.skip-next-commit = false;
+                            root.committed();
+                        }
+                    }
                     key-pressed(event) => {
                         if (!event.repeat && (event.text == Key.Return || event.text == " ")) {
                             root.step(1);
@@ -1774,13 +1867,24 @@ export component NumberBox inherits HorizontalLayout {
                 down-touch := TouchArea {
                     enabled: root.enabled;
                     mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
-                    changed pressed => { if (self.pressed) { down-focus.focus(); } }
-                    clicked => { root.step(-1); }
+                    changed pressed => {
+                        root.skip-next-commit = self.pressed;
+                    }
+                    clicked => {
+                        root.step(-1);
+                        root.skip-next-commit = false;
+                    }
                 }
                 down-focus := FocusScope {
                     enabled: root.enabled;
                     focus-on-click: false;
                     focus-on-tab-navigation: root.enabled;
+                    focus-lost(_) => {
+                        if root.enabled {
+                            root.skip-next-commit = false;
+                            root.committed();
+                        }
+                    }
                     key-pressed(event) => {
                         if (!event.repeat && (event.text == Key.Return || event.text == " ")) {
                             root.step(-1);
@@ -1830,6 +1934,17 @@ export component ChoiceCard inherits Rectangle {
     private property <color> secondary-ink: !root.enabled
         ? Theme.text-disabled
         : (root.hc-active ? root.ink : Theme.text-secondary);
+    private property <bool> keyboard-focus: false;
+    private property <color> icon-badge-bg: !root.enabled
+        ? (Theme.high-contrast ? Theme.hc-window : Theme.card-secondary)
+        : root.hc-active
+            ? (touch.pressed ? Theme.hc-highlight : Theme.hc-highlight-text)
+            : (root.selected ? Theme.accent : (Theme.high-contrast ? Theme.hc-window : Theme.subtle-selected));
+    private property <color> icon-badge-ink: !root.enabled
+        ? Theme.text-disabled
+        : root.hc-active
+            ? (touch.pressed ? Theme.hc-highlight-text : Theme.hc-highlight)
+            : (root.selected ? Theme.text-on-accent : (Theme.high-contrast ? Theme.hc-button-text : Theme.text-secondary));
 
     accessible-role: radio-button;
     accessible-label: root.title;
@@ -1844,7 +1959,7 @@ export component ChoiceCard inherits Rectangle {
     border-radius: Theme.radius-card;
     border-width: root.selected ? 2px : 1px;
     border-color: root.selected
-        ? Theme.accent
+        ? (root.enabled ? Theme.accent : Theme.text-disabled)
         : (Theme.high-contrast && root.enabled && (touch.has-hover || touch.pressed)
             ? (touch.pressed ? Theme.hc-highlight : Theme.hc-hotlight)
             : (touch.has-hover && root.enabled ? Theme.control-elevation-stroke : Theme.card-elevation-stroke));
@@ -1860,21 +1975,29 @@ export component ChoiceCard inherits Rectangle {
     touch := TouchArea {
         enabled: root.enabled;
         mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
-        changed pressed => { if (self.pressed) { focus.focus(); } }
+        changed pressed => {
+            if (self.pressed) {
+                focus.focus();
+                root.keyboard-focus = false;
+            }
+        }
         clicked => { root.activated(); }
     }
     focus := FocusScope {
         enabled: root.enabled;
         focus-on-click: false;
+        focus-gained(reason) => { root.keyboard-focus = reason != FocusReason.pointer-click; }
+        focus-lost(_) => { root.keyboard-focus = false; }
         key-pressed(event) => {
             if !event.repeat && (event.text == Key.Return || event.text == " ") {
+                root.keyboard-focus = true;
                 root.activated();
                 return accept;
             }
             reject
         }
     }
-    if focus.has-focus : FocusRing { x: -2px; y: -2px; width: parent.width + 4px; height: parent.height + 4px; radius: Theme.radius-card; }
+    if focus.has-focus && root.keyboard-focus : FocusRing { x: -2px; y: -2px; width: parent.width + 4px; height: parent.height + 4px; radius: Theme.radius-card; }
 
     VerticalLayout {
         padding: 16px;
@@ -1884,16 +2007,14 @@ export component ChoiceCard inherits Rectangle {
                 width: 36px;
                 height: 36px;
                 border-radius: 18px;
-                background: root.selected || root.hc-active
-                    ? (Theme.high-contrast ? Theme.hc-highlight : Theme.accent)
-                    : (Theme.high-contrast ? Theme.hc-window : Theme.subtle-selected);
+                border-width: !root.enabled ? 1px : 0px;
+                border-color: Theme.text-disabled;
+                background: root.icon-badge-bg;
                 animate background { duration: Theme.motion-normal; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
                 Icon {
                     source: root.icon;
                     size: 18px;
-                    colorize: root.selected || root.hc-active
-                        ? Theme.text-on-accent
-                        : (!root.enabled ? Theme.text-disabled : (Theme.high-contrast ? Theme.hc-button-text : Theme.text-secondary));
+                    colorize: root.icon-badge-ink;
                     animate colorize { duration: Theme.motion-normal; easing: ease-out; }
                 }
             }
@@ -1904,12 +2025,18 @@ export component ChoiceCard inherits Rectangle {
                     width: 18px;
                     height: 18px;
                     border-radius: 9px;
-                    border-width: root.selected ? 0px : 1px;
+                    border-width: root.selected && !Theme.high-contrast ? 0px : 1px;
                     border-color: root.enabled
-                        ? (Theme.high-contrast ? Theme.hc-text : Theme.text-tertiary)
+                        ? (Theme.high-contrast
+                            ? (touch.pressed ? Theme.hc-highlight : (root.hc-active ? Theme.hc-highlight-text : Theme.hc-text))
+                            : Theme.text-tertiary)
                         : Theme.text-disabled;
                     background: root.selected
-                        ? (root.enabled ? Theme.accent : Theme.control-track-disabled)
+                        ? (root.enabled
+                            ? (Theme.high-contrast
+                                ? (touch.pressed ? Theme.hc-highlight : Theme.hc-highlight-text)
+                                : Theme.accent)
+                            : Theme.switch-thumb-disabled)
                         : transparent;
                     animate background, border-color { duration: Theme.motion-normal; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
                     Rectangle {
@@ -1917,8 +2044,10 @@ export component ChoiceCard inherits Rectangle {
                         height: self.width;
                         border-radius: self.width / 2;
                         background: root.enabled
-                            ? Theme.text-on-accent
-                            : (Theme.high-contrast ? Theme.hc-window : Theme.text-disabled);
+                            ? (Theme.high-contrast
+                                ? (touch.pressed ? Theme.hc-highlight-text : Theme.hc-highlight)
+                                : Theme.text-on-accent)
+                            : (Theme.high-contrast ? Theme.hc-window : Theme.window-background);
                         animate width, border-radius { duration: Theme.motion-normal; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
                     }
                 }
@@ -1949,6 +2078,7 @@ export component IconButton inherits Rectangle {
     in property <bool> enabled: true;
     in property <length> icon-size: 16px;
     out property <bool> has-hover: touch.has-hover;
+    out property <bool> has-focus: focus.has-focus;
     callback clicked();
 
     accessible-role: button;
@@ -1984,6 +2114,7 @@ export component IconButton inherits Rectangle {
             reject
         }
     }
+    forward-focus: focus;
     if focus.has-focus : FocusRing { x: -2px; y: -2px; width: parent.width + 4px; height: parent.height + 4px; radius: Theme.radius-control; }
 
     Icon {
@@ -2107,6 +2238,7 @@ export component NavItem inherits Rectangle {
     in property <Severity> badge-severity: Severity.warning;
     in property <bool> active: false;
     out property <bool> has-hover: touch.has-hover;
+    out property <bool> has-focus: focus.has-focus;
     callback activated();
 
     property <brush> badge-fill: Theme.high-contrast
@@ -2165,6 +2297,7 @@ export component NavItem inherits Rectangle {
             reject
         }
     }
+    forward-focus: focus;
     if focus.has-focus : FocusRing { x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px; radius: Theme.radius-control; }
 
     Rectangle {
@@ -2185,9 +2318,11 @@ export component NavItem inherits Rectangle {
         size: 18px;
         colorize: Theme.high-contrast
             ? root.ink
-            : (root.selected
+            : (root.enabled && root.selected
                 ? Theme.accent
-                : (touch.has-hover && root.enabled ? Theme.text : Theme.text-secondary));
+                : (!root.enabled
+                    ? Theme.text-disabled
+                    : (touch.has-hover ? Theme.text : Theme.text-secondary)));
         animate colorize { duration: Theme.motion-normal; easing: ease-out; }
     }
     Text {
@@ -2246,6 +2381,7 @@ export component StatTile inherits Rectangle {
     in property <string> value;
     in property <brush> tint: Theme.text-secondary;
     in property <brush> value-color: Theme.text;
+    private property <bool> compact-value: root.value.character-count > 10;
 
     accessible-role: text;
     accessible-label: root.label;
@@ -2274,8 +2410,9 @@ export component StatTile inherits Rectangle {
         Text {
             text: root.value;
             color: root.value-color;
-            font-size: Theme.subtitle;
+            font-size: root.compact-value ? 14px : Theme.subtitle;
             font-weight: 600;
+            wrap: root.compact-value ? word-wrap : no-wrap;
             overflow: elide;
         }
         @children
@@ -2289,16 +2426,18 @@ export component ProgressBar inherits Rectangle {
     in property <brush> fill: Theme.accent;
     in property <bool> show-track: true;
 
-    height: 3px;
+    height: Theme.high-contrast ? 7px : 3px;
     border-radius: 1.5px;
-    background: root.show-track ? Theme.control-stroke : transparent;
+    background: root.show-track
+        ? (Theme.high-contrast ? Theme.hc-window : Theme.control-stroke)
+        : transparent;
     clip: true;
     accessible-role: progress-indicator;
     accessible-value: root.indeterminate ? "" : round(root.progress * 100) + "%";
 
     if !root.indeterminate : Rectangle {
         x: 0px;
-        width: parent.width * clamp(root.progress, 0, 1);
+        width: max(0px, parent.width * clamp(root.progress, 0, 1));
         border-radius: parent.border-radius;
         background: root.fill;
         animate width { duration: Theme.motion-slow; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
@@ -2336,6 +2475,14 @@ export component ProgressBar inherits Rectangle {
             border-radius: root.border-radius;
             background: root.fill;
         }
+    }
+    if Theme.high-contrast && root.show-track : Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: parent.border-radius;
+        border-width: 1px;
+        border-color: Theme.hc-text;
+        background: transparent;
     }
 }
 

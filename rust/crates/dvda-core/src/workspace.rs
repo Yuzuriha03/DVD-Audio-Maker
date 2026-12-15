@@ -314,12 +314,35 @@ fn archive_directory(path: &Path) -> Result<PathBuf, String> {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    let target = path.with_file_name(format!("kept-task-{stamp}"));
-    if target.try_exists().map_err(|err| err.to_string())? {
-        return Err(format!("{} already exists", target.display()));
+    archive_directory_with_stamp(path, stamp)
+}
+
+fn archive_directory_with_stamp(path: &Path, stamp: u128) -> Result<PathBuf, String> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    for sequence in 0..1024 {
+        let suffix = if sequence == 0 {
+            stamp.to_string()
+        } else {
+            format!(
+                "{stamp}-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            )
+        };
+        let target = path.with_file_name(format!("kept-task-{suffix}"));
+        if target.try_exists().map_err(|err| err.to_string())? {
+            continue;
+        }
+        match fs::rename(path, &target) {
+            Ok(()) => return Ok(target),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("{}: {error}", path.display())),
+        }
     }
-    fs::rename(path, &target).map_err(|err| format!("{}: {err}", path.display()))?;
-    Ok(target)
+    Err(format!(
+        "Cannot archive {}: no unique kept-task name",
+        path.display()
+    ))
 }
 
 /// Writes the completed marker on a retained task directory.
@@ -485,6 +508,24 @@ mod tests {
         task.discard();
         drop(task);
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn archive_collision_retries_with_a_unique_name() {
+        let container = Workspace::create(Path::new("unused"), false).unwrap();
+        let root = container.path();
+        let first = root.join("first");
+        let second = root.join("second");
+        fs::create_dir_all(&first).unwrap();
+        fs::create_dir_all(&second).unwrap();
+        fs::write(first.join("trace"), b"one").unwrap();
+        fs::write(second.join("trace"), b"two").unwrap();
+
+        let saved_first = archive_directory_with_stamp(&first, 42).unwrap();
+        let saved_second = archive_directory_with_stamp(&second, 42).unwrap();
+        assert_ne!(saved_first, saved_second);
+        assert_eq!(fs::read(saved_first.join("trace")).unwrap(), b"one");
+        assert_eq!(fs::read(saved_second.join("trace")).unwrap(), b"two");
     }
 
     #[test]

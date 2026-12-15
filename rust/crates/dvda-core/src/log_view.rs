@@ -101,7 +101,7 @@ pub fn space_message(lang: Lang, text: &str) -> Option<String> {
         phrase(
             lang,
             "制盘临时文件与成品 ISO",
-            "制盤暫存檔案與成品 ISO",
+            "光碟製作暫存檔案與成品 ISO",
             "Authoring temporary files and finished ISOs",
             "作成用一時ファイルと完成 ISO",
             "제작 임시 파일 및 완성된 ISO",
@@ -189,14 +189,40 @@ const SUMMARY_PREFIXES: &[&str] = &[
     "报告已写入:",
     "manifest.json 已生成",
     "[信息]",
+    "[資訊]",
     "[bridge]",
 ];
+
+fn split_diagnostic_code(text: &str) -> (&str, Option<&str>) {
+    let trimmed = text.trim_end();
+    if let Some((message, code)) = trimmed.rsplit_once(" [")
+        && let Some(code) = code.strip_suffix(']')
+        && !code.is_empty()
+        && !code.contains(['[', ']', ' ', '\t', '\r', '\n'])
+    {
+        return (message.trim_end(), Some(code));
+    }
+    (trimmed, None)
+}
+
+/// Translate diagnostic text independently of its optional trailing machine code.
+#[must_use]
+pub fn translate_diagnostic(language: &str, text: &str) -> String {
+    let (message, code) = split_diagnostic_code(text.trim());
+    let mut output = localization::translate(language, message);
+    if let Some(code) = code {
+        output.push_str(" [");
+        output.push_str(code);
+        output.push(']');
+    }
+    output
+}
 
 fn localized_problem(language: &str, text: &str) -> String {
     let lower = text.to_ascii_lowercase();
     for (markers, zh, hant, en, ja, ko) in [
         (
-            &["[error]", "[err]", "[fail]", "[fatal]"][..],
+            &["[error]", "[err]", "[fail]", "[fatal]", "[错误]", "[錯誤]"][..],
             "[错误]",
             "[錯誤]",
             "[error]",
@@ -204,27 +230,37 @@ fn localized_problem(language: &str, text: &str) -> String {
             "[오류]",
         ),
         (
-            &["[warn]", "[warning]", "[war]"][..],
+            &["[warn]", "[warning]", "[war]", "[警告]"][..],
             "[警告]",
             "[警告]",
             "[warning]",
             "[警告]",
             "[경고]",
         ),
+        (
+            &["[info]", "[information]", "[信息]", "[資訊]"][..],
+            "[信息]",
+            "[資訊]",
+            "[info]",
+            "[情報]",
+            "[정보]",
+        ),
     ] {
         for marker in markers {
             if lower.starts_with(marker) {
                 let rest = text[marker.len()..].trim_start();
                 let marker_text = phrase(Lang::from_code(language), zh, hant, en, ja, ko);
-                let translated = localization::translate(language, rest);
-                if translated.is_empty() {
-                    return marker_text.to_owned();
+                let translated = translate_diagnostic(language, rest);
+                let mut output = marker_text.to_owned();
+                if !translated.is_empty() {
+                    output.push(' ');
+                    output.push_str(&translated);
                 }
-                return format!("{marker_text} {translated}");
+                return output;
             }
         }
     }
-    localization::translate(language, text)
+    translate_diagnostic(language, text)
 }
 
 fn is_metric(text: &str) -> bool {
@@ -412,6 +448,8 @@ pub fn problem(text: &str) -> bool {
             "[warning]",
             "[警告]",
             "[错误]",
+            "[錯誤]",
+            "[失敗]",
             "warning:",
             "warn:",
             "[ffmpeg pcm]",
@@ -426,6 +464,8 @@ pub fn problem(text: &str) -> bool {
             .any(|phrase| lower.contains(phrase))
         || text.contains("失败")
         || text.contains("错误")
+        || text.contains("失敗")
+        || text.contains("錯誤")
 }
 
 /// Result of formatting a whole multi-line task log.
@@ -506,7 +546,7 @@ pub fn task_message(lang: Lang, raw: &str) -> Option<String> {
             "{} {position}",
             label(
                 "制作光盘：",
-                "制作光碟：",
+                "製作光碟：",
                 "Creating disc:",
                 "ディスク作成中：",
                 "디스크 제작 중:"
@@ -526,7 +566,7 @@ pub fn task_message(lang: Lang, raw: &str) -> Option<String> {
             "{} {position}",
             label(
                 "分析音频布局，光盘：",
-                "分析音訊布局，光碟：",
+                "分析音訊佈局，光碟：",
                 "Analyzing audio layout, disc:",
                 "音声配置を解析中、ディスク：",
                 "오디오 배치 분석 중, 디스크:"
@@ -536,7 +576,7 @@ pub fn task_message(lang: Lang, raw: &str) -> Option<String> {
             "{} {position}",
             label(
                 "制作光盘导航：",
-                "制作光碟導航：",
+                "製作光碟導航：",
                 "Creating disc navigation:",
                 "ディスクナビゲーションを作成中：",
                 "디스크 탐색 정보 만드는 중:"
@@ -566,7 +606,7 @@ pub fn task_message(lang: Lang, raw: &str) -> Option<String> {
             "{} {position}",
             label(
                 "检查已制作的菜单，光盘：",
-                "檢查已制作的選單，光碟：",
+                "檢查已製作的選單，光碟：",
                 "Checking authored menus, disc:",
                 "作成済みメニューを確認中、ディスク：",
                 "제작된 메뉴 확인 중, 디스크:"
@@ -675,7 +715,7 @@ pub fn task_message(lang: Lang, raw: &str) -> Option<String> {
         "verify_pcm_start" => {
             return Some(match lang {
                 Lang::Zh => format!("开始完整音频对照：0/{t} 首，自动 {c} 路并行。"),
-                Lang::ZhHant => format!("開始完整音訊對照：0/{t} 首，自動 {c} 路并行。"),
+                Lang::ZhHant => format!("開始完整音訊對照：0/{t} 首，自動 {c} 路並行。"),
                 Lang::En => {
                     format!("Starting full audio comparison: 0/{t} tracks, {c} automatic workers.")
                 }
@@ -703,7 +743,7 @@ pub fn task_message(lang: Lang, raw: &str) -> Option<String> {
                     "第 {n} 张光盘有 {c} 条播放封面超过 2 MB 的提示；已继续制作，明细见详细日志。"
                 ),
                 Lang::ZhHant => format!(
-                    "第 {n} 張光碟有 {c} 條播放封面超過 2 MB 的提示；已繼續製作，明細見詳細日志。"
+                    "第 {n} 張光碟有 {c} 條播放封面超過 2 MB 的提示；已繼續製作，明細見詳細日誌。"
                 ),
                 Lang::En => format!(
                     "Disc {n}: {c} playback-cover size notices (over 2 MB). Creation continued; see the full log."
@@ -722,7 +762,7 @@ pub fn task_message(lang: Lang, raw: &str) -> Option<String> {
                     "第 {n} 张光盘：制盘工具报告菜单按钮坐标警告，详细日志已保留，稍后汇总。"
                 ),
                 Lang::ZhHant => format!(
-                    "第 {n} 張光碟：制盤工具報告選單按鈕坐標警告，詳細日志已保留，稍后匯總。"
+                    "第 {n} 張光碟：光碟製作工具報告選單按鈕座標警告，詳細日誌已保留，稍後彙總。"
                 ),
                 Lang::En => format!(
                     "Disc {n}: the author reported menu button-coordinate warnings. Details are retained; a summary will follow."
@@ -741,7 +781,7 @@ pub fn task_message(lang: Lang, raw: &str) -> Option<String> {
                     "第 {n} 张光盘：菜单按钮坐标警告共 {c} 条，请结合成品校验和播放结果检查；可导出详细日志。"
                 ),
                 Lang::ZhHant => format!(
-                    "第 {n} 張光碟：選單按鈕坐標警告共 {c} 條，請結合成品校驗和播放結果檢查；可匯出詳細日志。"
+                    "第 {n} 張光碟：選單按鈕座標警告共 {c} 條，請結合成品校驗和播放結果檢查；可匯出詳細日誌。"
                 ),
                 Lang::En => format!(
                     "Disc {n}: {c} menu button-coordinate warnings. Review verification and playback results; export the full log for details."
@@ -1063,6 +1103,53 @@ mod tests {
         assert_eq!(
             render_line("zh-CN", "[错误] 音频校验失败 [123]"),
             "[错误] 音频校验失败 [123]"
+        );
+    }
+
+    #[test]
+    fn core_diagnostics_translate_body_and_preserve_the_code() {
+        let raw = "[错误] 处理超时。请检查音源和工具状态；可导出详细日志排查。 [MLP_TIMEOUT]";
+        for (language, prefix) in [
+            ("zh-CN", "[错误]"),
+            ("zh-TW", "[錯誤]"),
+            ("en", "[error]"),
+            ("ja", "[エラー]"),
+            ("ko", "[오류]"),
+        ] {
+            let rendered = render_line(language, raw);
+            assert!(rendered.starts_with(prefix), "{language}: {rendered}");
+            assert!(
+                rendered.ends_with(" [MLP_TIMEOUT]"),
+                "{language}: {rendered}"
+            );
+            if language != "zh-CN" {
+                assert!(!rendered.contains("处理超时"), "{language}: {rendered}");
+            }
+        }
+
+        let info = render_line("en", "[信息] 指定的 MLP 元数据上下文文件不存在。 [CTX_01]");
+        assert!(info.starts_with("[info] "), "{info}");
+        assert_eq!(info.matches('[').count(), 2, "{info}");
+        assert!(info.ends_with(" [CTX_01]"), "{info}");
+        assert!(!info.contains("元数据"), "{info}");
+        let formatted = format_log("en", raw);
+        assert_eq!(formatted.problems, 1);
+        assert_eq!(formatted.problem_text, render_line("en", raw));
+    }
+
+    #[test]
+    fn traditional_task_text_uses_traditional_terms() {
+        assert_eq!(
+            render_line("zh-TW", &task("author_disc", "", "")),
+            "製作光碟： 2/5"
+        );
+        assert_eq!(
+            render_line("zh-TW", &task("author_check_menu", "", "")),
+            "檢查已製作的選單，光碟： 2/5"
+        );
+        assert_eq!(
+            render_line("zh-TW", &task("verify_pcm_start", "", "")),
+            "開始完整音訊對照：0/5 首，自動 2 路並行。"
         );
     }
 

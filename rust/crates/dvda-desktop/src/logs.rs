@@ -303,7 +303,6 @@ impl LogStore {
         self.writer.lock().flush();
     }
 
-    #[cfg(test)]
     pub(crate) fn take_file_error(&self) -> Option<String> {
         self.writer
             .lock()
@@ -514,28 +513,28 @@ pub(crate) fn localized_detail(lang: Lang, text: &str) -> String {
     if dvda_core::log_view::is_unrendered_structured_payload(text) {
         return String::new();
     }
-    for prefix in ["[FAIL] ", "[WARN] ", "[WAR] "] {
-        if let Some(message) = text.strip_prefix(prefix) {
-            return format!("{prefix}{}", localization::translate(lang.code(), message));
+    for prefix in ["[FAIL]", "[WARN]", "[WAR]"] {
+        if let Some(tail) = text.strip_prefix(prefix) {
+            let message = dvda_core::log_view::translate_diagnostic(lang.code(), tail);
+            return format!("{prefix} {message}");
         }
     }
-    for (prefix, key) in [
-        ("[警告] ", "log_warning_prefix"),
-        ("[错误] ", "log_error_prefix"),
-        ("[信息] ", ""),
-    ] {
+    for prefix in ["[警告]", "[错误]", "[錯誤]", "[信息]", "[資訊]"] {
         if let Some(tail) = text.strip_prefix(prefix) {
-            let (message, code) = tail
-                .rsplit_once(" [")
-                .filter(|(_, code)| code.ends_with(']'))
-                .map(|(message, code)| (message, format!(" [{code}")))
-                .unwrap_or((tail, String::new()));
-            return format!(
-                "{}{}{}",
-                tr(lang, key),
-                localization::translate(lang.code(), message),
-                code
-            );
+            let label = match prefix {
+                "[错误]" | "[錯誤]" => tr(lang, "log_error_prefix"),
+                "[警告]" => tr(lang, "log_warning_prefix"),
+                _ => dvda_core::log_view::phrase(
+                    dvda_core::log_view::Lang::from_code(lang.code()),
+                    "信息：",
+                    "資訊：",
+                    "Info: ",
+                    "情報：",
+                    "정보: ",
+                ),
+            };
+            let message = dvda_core::log_view::translate_diagnostic(lang.code(), tail);
+            return format!("{label}{message}");
         }
     }
     for key in [
@@ -548,6 +547,7 @@ pub(crate) fn localized_detail(lang: Lang, text: &str) -> String {
         "cancelled_detail",
         "stopping",
         "started_build",
+        "progress_deleted",
     ] {
         if [Lang::Zh, Lang::ZhHant, Lang::En, Lang::Ja, Lang::Ko]
             .iter()
@@ -571,7 +571,7 @@ pub(crate) fn open_session_log() -> std::io::Result<(fs::File, PathBuf)> {
                 return Err(primary_error);
             };
             let fallback = PathBuf::from(local_app_data)
-                .join("DVD-Audio Maker")
+                .join("DVD-Audio-Maker")
                 .join("logs");
             fs::create_dir_all(&fallback)?;
             open_session_log_in(&fallback)

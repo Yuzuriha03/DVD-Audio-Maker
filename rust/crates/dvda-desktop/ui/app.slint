@@ -258,10 +258,11 @@ export component AppWindow inherits Window {
     // Responsive NavigationView state with manual PaneToggleButton override
     private property <bool> pane-override: false;
     private property <bool> pane-manual-compact: false;
-    property <bool> auto-compact: root.width < 960px;
+    property <bool> auto-compact: root.width > 0px && root.width < 960px;
     property <bool> compact: root.pane-override ? root.pane-manual-compact : root.auto-compact;
     property <length> pane-width: root.compact ? 56px : 280px;
-    private property <bool> pane-overlay: root.auto-compact && (!root.compact || nav-pane.width > 56px);
+    private property <bool> overlay-open: root.auto-compact && !root.compact;
+    private property <bool> pane-overlay: root.overlay-open || (root.auto-compact && nav-pane.width > 56px);
     // A narrow window keeps the compact rail's 56px column. Expanding the
     // pane overlays the content as a WinUI NavigationView overlay instead of
     // squeezing editors and status controls into an unusably narrow column.
@@ -271,9 +272,11 @@ export component AppWindow inherits Window {
     animate reserved-pane-width { duration: Theme.motion-pane; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
     property <length> gutter: max(Theme.page-padding, (root.width - root.reserved-pane-width - Theme.content-max-width) / 2);
     property <length> content-width: root.width - root.reserved-pane-width - 2 * root.gutter;
-    property <bool> form-enabled: !root.busy && !root.dialog-open;
+    private property <bool> content-enabled: !root.dialog-open && !root.overlay-open;
+    property <bool> form-enabled: !root.busy && root.content-enabled;
     property <bool> show-command-bar: root.busy || (root.active-page != 4 && root.active-page != 5);
     private property <bool> log-paused: !root.live-log || root.log-autoscroll-paused;
+    private property <int> display-kind: root.cleaning ? 1 : root.status-kind;
     property <string> state-label: root.cleaning ? root.lookup("cleaning",root.language) : root.cancelling
         ? root.lookup("state_stopping", root.language)
         : root.status-kind == 1
@@ -291,6 +294,8 @@ export component AppWindow inherits Window {
     private property <bool> dialog-key-focus: false;
 
     public function focus-dialog() {
+        message-input.set-selection-offsets(0, 0);
+        message-scroll.content-y = 0px;
         root.dialog-focused-button = root.dialog-destructive && root.dialog-show-secondary ? 1 : 0;
         root.dialog-key-focus = false;
         dialog-focus.focus();
@@ -338,8 +343,9 @@ export component AppWindow inherits Window {
     }
     changed dialog-open => {
         if root.dialog-open {
-            message-scroll.content-y = 0px;
             root.focus-dialog();
+        } else if root.overlay-open {
+            nav-toggle.focus();
         } else {
             shortcut-focus.focus();
         }
@@ -363,7 +369,30 @@ export component AppWindow inherits Window {
         root.sync-bit-depth();
     }
     changed bits-value => { root.sync-bit-depth(); }
+    private property <bool> nav-focused: nav-toggle.has-focus || nav-start.has-focus
+        || nav-audio.has-focus || nav-menu.has-focus || nav-task.has-focus
+        || nav-prefs.has-focus || nav-about.has-focus;
+
+    function close-overlay() {
+        if root.overlay-open {
+            root.pane-manual-compact = true;
+            root.pane-override = true;
+        }
+    }
+
+    function select-page(page: int) {
+        // Commit the active editor before hiding its page.
+        if !root.nav-focused { shortcut-focus.focus(); }
+        root.active-page = page;
+        root.close-overlay();
+    }
+
+    changed overlay-open => {
+        if root.overlay-open && !root.dialog-open { nav-toggle.focus(); }
+    }
     changed active-page => {
+        if !root.dialog-open && !root.nav-focused { shortcut-focus.focus(); }
+        root.close-overlay();
         if root.active-page == 3 {
             root.refresh-logs();
         }
@@ -375,34 +404,55 @@ export component AppWindow inherits Window {
         width: 100%;
         height: 100%;
         key-pressed(event) => {
-            if root.dialog-open {
+            if root.dialog-open || event.modifiers.alt || event.modifiers.meta {
                 reject
+            } else if root.overlay-open && (event.text == Key.Tab || event.text == Key.Backtab) {
+                let backwards = event.modifiers.shift || event.text == Key.Backtab;
+                if backwards {
+                    if nav-about.has-focus { nav-prefs.focus(); }
+                    else if nav-prefs.has-focus { nav-task.focus(); }
+                    else if nav-task.has-focus { nav-menu.focus(); }
+                    else if nav-menu.has-focus { nav-audio.focus(); }
+                    else if nav-audio.has-focus { nav-start.focus(); }
+                    else if nav-start.has-focus { nav-toggle.focus(); }
+                    else { nav-about.focus(); }
+                } else {
+                    if nav-toggle.has-focus { nav-start.focus(); }
+                    else if nav-start.has-focus { nav-audio.focus(); }
+                    else if nav-audio.has-focus { nav-menu.focus(); }
+                    else if nav-menu.has-focus { nav-task.focus(); }
+                    else if nav-task.has-focus { nav-prefs.focus(); }
+                    else if nav-prefs.has-focus { nav-about.focus(); }
+                    else { nav-toggle.focus(); }
+                }
+                accept
             } else if event.modifiers.control && !event.repeat {
+                if event.text == "s" || event.text == "S" {
+                    if root.form-enabled {
+                        if event.modifiers.shift { root.save-profile-as(); }
+                        else { root.save-profile(); }
+                    }
+                    return accept;
+                }
+                if event.modifiers.shift { return reject; }
                 if event.text == "o" || event.text == "O" {
                     if root.form-enabled { root.open-profile(); }
                     return accept;
                 }
-                if event.text == "s" || event.text == "S" {
-                    if root.form-enabled { root.save-profile(); }
-                    return accept;
-                }
-                if event.text == "1" { root.active-page = 0; return accept; }
-                if event.text == "2" { root.active-page = 1; return accept; }
-                if event.text == "3" { root.active-page = 2; return accept; }
-                if event.text == "4" { root.active-page = 3; return accept; }
-                if event.text == "5" { root.active-page = 4; return accept; }
-                if event.text == "6" { root.active-page = 5; return accept; }
+                if event.text == "1" { root.select-page(0); return accept; }
+                if event.text == "2" { root.select-page(1); return accept; }
+                if event.text == "3" { root.select-page(2); return accept; }
+                if event.text == "4" { root.select-page(3); return accept; }
+                if event.text == "5" { root.select-page(5); return accept; }
+                if event.text == "6" { root.select-page(4); return accept; }
                 reject
-            } else if event.text == Key.F5 && !event.repeat {
-                if root.active-page == 4 {
-                    root.check-updates();
-                } else {
-                    root.refresh-logs();
-                }
-                return accept;
-            } else if event.text == Key.Escape && root.pane-overlay && !event.repeat {
-                root.pane-manual-compact = true;
-                root.pane-override = true;
+            } else if event.text == Key.F5 && !event.repeat && !event.modifiers.shift
+                && !event.modifiers.control && !root.overlay-open {
+                if root.active-page == 4 { root.check-updates(); return accept; }
+                if root.active-page == 3 { root.refresh-logs(); return accept; }
+                reject
+            } else if event.text == Key.Escape && root.overlay-open && !event.repeat {
+                root.close-overlay();
                 return accept;
             } else {
                 reject
@@ -425,11 +475,16 @@ export component AppWindow inherits Window {
             height: root.height;
             z: 10;
             clip: true;
-            background: Theme.pane-background;
+            background: !root.pane-overlay && root.mica-enabled && !Theme.high-contrast
+                ? transparent : Theme.pane-background;
             drop-shadow-blur: root.pane-overlay ? 24px : 0px;
             drop-shadow-offset-x: root.pane-overlay ? 6px : 0px;
             drop-shadow-color: Theme.shadow;
             animate width { duration: Theme.motion-pane; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
+            TouchArea {
+                enabled: root.pane-overlay && !root.dialog-open;
+                scroll-event(event) => { accept }
+            }
             VerticalLayout {
                 padding-top: 10px;
                 padding-bottom: 10px;
@@ -477,7 +532,7 @@ export component AppWindow inherits Window {
                     selected: root.active-page == 0;
                     compact: root.compact;
                     enabled: !root.dialog-open;
-                    activated => { root.active-page = 0; }
+                    activated => { root.select-page(0); }
                 }
                 nav-audio := NavItem {
                     icon: @image-url("icons/audio.svg");
@@ -486,7 +541,7 @@ export component AppWindow inherits Window {
                     selected: root.active-page == 1;
                     compact: root.compact;
                     enabled: !root.dialog-open;
-                    activated => { root.active-page = 1; }
+                    activated => { root.select-page(1); }
                 }
                 nav-menu := NavItem {
                     icon: @image-url("icons/menu.svg");
@@ -495,7 +550,7 @@ export component AppWindow inherits Window {
                     selected: root.active-page == 2;
                     compact: root.compact;
                     enabled: !root.dialog-open;
-                    activated => { root.active-page = 2; }
+                    activated => { root.select-page(2); }
                 }
                 nav-task := NavItem {
                     icon: @image-url("icons/task.svg");
@@ -507,7 +562,7 @@ export component AppWindow inherits Window {
                     badge: root.problem-count;
                     badge-severity: Severity.warning;
                     active: root.busy;
-                    activated => { root.active-page = 3; }
+                    activated => { root.select-page(3); }
                 }
                 Rectangle { vertical-stretch: 1; }
                 Rectangle {
@@ -521,7 +576,7 @@ export component AppWindow inherits Window {
                     selected: root.active-page == 5;
                     compact: root.compact;
                     enabled: !root.dialog-open;
-                    activated => { root.active-page = 5; }
+                    activated => { root.select-page(5); }
                 }
                 nav-about := NavItem {
                     icon: @image-url("icons/about.svg");
@@ -532,7 +587,7 @@ export component AppWindow inherits Window {
                     enabled: !root.dialog-open;
                     badge: root.update-version != "" ? 1 : 0;
                     badge-severity: Severity.info;
-                    activated => { root.active-page = 4; }
+                    activated => { root.select-page(4); }
                 }
             }
         }
@@ -567,7 +622,7 @@ export component AppWindow inherits Window {
                             action-label: root.lookup("update_download", root.language);
                             close-label: root.lookup("close_notice", root.language);
                             closable: true;
-                            enabled: !root.dialog-open && !root.checking-updates;
+                            enabled: root.content-enabled && !root.checking-updates;
                             action => { root.download-update(); }
                             closed => { root.update-version = ""; }
                         }
@@ -598,7 +653,7 @@ export component AppWindow inherits Window {
                                 copy-label: root.lookup("edit_copy", root.language);
                                 paste-label: root.lookup("edit_paste", root.language);
                                 select-all-label: root.lookup("edit_select_all", root.language);
-                                enabled: root.form-enabled;
+                                enabled: root.form-enabled && root.active-page == 0;
                                 browse => { root.browse-target("source"); }
                             }
                             PathCard {
@@ -612,7 +667,7 @@ export component AppWindow inherits Window {
                                 copy-label: root.lookup("edit_copy", root.language);
                                 paste-label: root.lookup("edit_paste", root.language);
                                 select-all-label: root.lookup("edit_select_all", root.language);
-                                enabled: root.form-enabled;
+                                enabled: root.form-enabled && root.active-page == 0;
                                 browse => { root.browse-target("final"); }
                             }
                         }
@@ -622,11 +677,11 @@ export component AppWindow inherits Window {
                                 icon: @image-url("icons/text.svg");
                                 title: root.lookup("title", root.language);
                                 description: root.field-help("DVDA_TITLE", root.language);
-                                enabled: root.form-enabled;
+                                enabled: root.form-enabled && root.active-page == 0;
                                 LineEdit {
                                     width: 240px;
                                     text <=> root.disc-title;
-                                    enabled: root.form-enabled;
+                                    enabled: root.form-enabled && root.active-page == 0;
                                     accessible-label: root.lookup("title", root.language);
                                     cut-label: root.lookup("edit_cut", root.language);
                                     copy-label: root.lookup("edit_copy", root.language);
@@ -640,7 +695,7 @@ export component AppWindow inherits Window {
                                     icon: @image-url("icons/capacity.svg");
                                     title: root.lookup("capacity", root.language);
                                     description: root.field-help("DVDA_DISC_BYTES", root.language);
-                                    enabled: root.form-enabled;
+                                    enabled: root.form-enabled && root.active-page == 0;
                                     Segmented {
                                         horizontal-stretch: 1;
                                         max-width: 460px;
@@ -648,7 +703,7 @@ export component AppWindow inherits Window {
                                         label: root.lookup("capacity", root.language);
                                         model: [root.lookup("dvd5", root.language), root.lookup("dvd9", root.language), root.lookup("custom", root.language)];
                                         current-index <=> root.capacity-index;
-                                        enabled: root.form-enabled;
+                                        enabled: root.form-enabled && root.active-page == 0;
                                     }
                                 }
                                 Reveal {
@@ -657,7 +712,7 @@ export component AppWindow inherits Window {
                                     SettingsCard {
                                         icon: @image-url("icons/tag.svg");
                                         title: root.lookup("custom_bytes", root.language);
-                                        enabled: root.form-enabled;
+                                        enabled: root.form-enabled && root.active-page == 0;
                                         NumberBox {
                                             input-width: 176px;
                                             show-spinners: false;
@@ -665,7 +720,7 @@ export component AppWindow inherits Window {
                                             valid: root.valid-number(root.custom-bytes, 2);
                                             range-hint: "1 – 10,000,000,000";
                                             label: root.lookup("custom_bytes", root.language);
-                                            enabled: root.form-enabled;
+                                            enabled: root.form-enabled && root.active-page == 0;
                                             increment-label: root.lookup("increment", root.language);
                                             decrement-label: root.lookup("decrement", root.language);
                                             cut-label: root.lookup("edit_cut", root.language);
@@ -684,7 +739,7 @@ export component AppWindow inherits Window {
                                 icon: @image-url("icons/settings.svg");
                                 title: root.lookup("advanced", root.language);
                                 description: root.lookup("advanced_desc_start", root.language);
-                                enabled: !root.dialog-open;
+                                enabled: root.content-enabled && root.active-page == 0;
                                 PathCard {
                                     flat: true;
                                     has-icon: false;
@@ -696,7 +751,7 @@ export component AppWindow inherits Window {
                                     copy-label: root.lookup("edit_copy", root.language);
                                     paste-label: root.lookup("edit_paste", root.language);
                                     select-all-label: root.lookup("edit_select_all", root.language);
-                                    enabled: root.form-enabled;
+                                    enabled: root.form-enabled && root.active-page == 0;
                                     browse => { root.browse-target("work"); }
                                 }
                                 RowDivider { }
@@ -705,11 +760,11 @@ export component AppWindow inherits Window {
                                     has-icon: false;
                                     title: root.lookup("iso_prefix", root.language);
                                     description: root.field-help("DVDA_ISO_PREFIX", root.language);
-                                    enabled: root.form-enabled;
+                                    enabled: root.form-enabled && root.active-page == 0;
                                     LineEdit {
                                         width: 220px;
                                         text <=> root.iso-prefix;
-                                        enabled: root.form-enabled;
+                                        enabled: root.form-enabled && root.active-page == 0;
                                         accessible-label: root.lookup("iso_prefix", root.language);
                                         cut-label: root.lookup("edit_cut", root.language);
                                         copy-label: root.lookup("edit_copy", root.language);
@@ -723,14 +778,14 @@ export component AppWindow inherits Window {
                                     has-icon: false;
                                     title: root.lookup("group_limit", root.language);
                                     description: root.field-help("DVDA_GROUP_TRACK_LIMIT", root.language);
-                                    enabled: root.form-enabled;
+                                    enabled: root.form-enabled && root.active-page == 0;
                                     NumberBox {
                                         input-width: 88px;
                                         text <=> root.group-limit;
                                         valid: root.valid-number(root.group-limit, 0);
                                         range-hint: "1 – 99";
                                         label: root.lookup("group_limit", root.language);
-                                        enabled: root.form-enabled;
+                                        enabled: root.form-enabled && root.active-page == 0;
                                         increment-label: root.lookup("increment", root.language);
                                         decrement-label: root.lookup("decrement", root.language);
                                         cut-label: root.lookup("edit_cut", root.language);
@@ -747,10 +802,10 @@ export component AppWindow inherits Window {
                                     has-icon: false;
                                     title: root.lookup("keep_files", root.language);
                                     description: root.field-help("DVDA_KEEP_INTERMEDIATE", root.language);
-                                    enabled: root.form-enabled;
+                                    enabled: root.form-enabled && root.active-page == 0;
                                     Switch {
                                         checked <=> root.keep-files;
-                                        enabled: root.form-enabled;
+                                        enabled: root.form-enabled && root.active-page == 0;
                                         accessible-label: root.lookup("keep_files", root.language);
                                     }
                                 }
@@ -775,7 +830,7 @@ export component AppWindow inherits Window {
                                     title: root.lookup("mlp", root.language);
                                     description: root.lookup("mode_mlp_desc", root.language);
                                     selected: root.audio-mode == 0;
-                                    enabled: root.form-enabled;
+                                    enabled: root.form-enabled && root.active-page == 1;
                                     activated => { root.audio-mode = 0; }
                                 }
                                 ChoiceCard {
@@ -784,7 +839,7 @@ export component AppWindow inherits Window {
                                     title: root.lookup("lpcm", root.language);
                                     description: root.lookup("mode_lpcm_desc", root.language);
                                     selected: root.audio-mode == 1;
-                                    enabled: root.form-enabled;
+                                    enabled: root.form-enabled && root.active-page == 1;
                                     activated => { root.audio-mode = 1; }
                                 }
                                 ChoiceCard {
@@ -793,7 +848,7 @@ export component AppWindow inherits Window {
                                     title: root.lookup("import", root.language);
                                     description: root.lookup("mode_import_desc", root.language);
                                     selected: root.audio-mode == 2;
-                                    enabled: root.form-enabled;
+                                    enabled: root.form-enabled && root.active-page == 1;
                                     activated => { root.audio-mode = 2; }
                                 }
                             }
@@ -818,7 +873,7 @@ export component AppWindow inherits Window {
                                         copy-label: root.lookup("edit_copy", root.language);
                                         paste-label: root.lookup("edit_paste", root.language);
                                         select-all-label: root.lookup("edit_select_all", root.language);
-                                        enabled: root.form-enabled;
+                                        enabled: root.form-enabled && root.active-page == 1;
                                         browse => { root.browse-target("import"); }
                                     }
                                 }
@@ -830,14 +885,14 @@ export component AppWindow inherits Window {
                                 icon: @image-url("icons/waveform.svg");
                                 title: root.lookup("sample_rate", root.language);
                                 description: root.field-help("DVDA_MLP_SAMPLE_RATE", root.language);
-                                enabled: root.form-enabled && root.audio-mode != 2;
+                                enabled: root.form-enabled && root.active-page == 1 && root.audio-mode != 2;
                                 Segmented {
                                     horizontal-stretch: 1;
                                     segment-min-width: 70px;
                                     label: root.lookup("sample_rate", root.language);
                                     model: ["44.1 kHz", "48 kHz", "88.2 kHz", "96 kHz", "176.4 kHz", "192 kHz"];
                                     current-index <=> root.rate-index;
-                                    enabled: root.form-enabled && root.audio-mode != 2;
+                                    enabled: root.form-enabled && root.active-page == 1 && root.audio-mode != 2;
                                 }
                             }
                             VerticalLayout {
@@ -846,7 +901,7 @@ export component AppWindow inherits Window {
                                     icon: @image-url("icons/bits.svg");
                                     title: root.lookup("bits", root.language);
                                     description: root.field-help("DVDA_MLP_BITS", root.language);
-                                    enabled: root.form-enabled && root.audio-mode != 2;
+                                    enabled: root.form-enabled && root.active-page == 1 && root.audio-mode != 2;
                                     Segmented {
                                         width: root.audio-mode == 1 ? 180px : 264px;
                                         animate width { duration: Theme.motion-pane; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
@@ -858,7 +913,7 @@ export component AppWindow inherits Window {
                                             root.bits-value = index == 0 ? 16
                                                 : root.audio-mode != 1 && index == 1 ? 20 : 24;
                                         }
-                                        enabled: root.form-enabled && root.audio-mode != 2;
+                                        enabled: root.form-enabled && root.active-page == 1 && root.audio-mode != 2;
                                     }
                                 }
                                 Reveal {
@@ -868,10 +923,10 @@ export component AppWindow inherits Window {
                                         icon: @image-url("icons/wave.svg");
                                         title: root.lookup("dither16", root.language);
                                         description: root.field-help("DVDA_DITHER_16", root.language);
-                                        enabled: root.form-enabled;
+                                        enabled: root.form-enabled && root.active-page == 1;
                                         Switch {
                                             checked <=> root.dither;
-                                            enabled: root.form-enabled;
+                                            enabled: root.form-enabled && root.active-page == 1;
                                             accessible-label: root.lookup("dither16", root.language);
                                         }
                                     }
@@ -895,10 +950,10 @@ export component AppWindow inherits Window {
                                     icon: @image-url("icons/menu.svg");
                                     title: root.lookup("menu_enable", root.language);
                                     description: root.field-help("DVDA_MENU", root.language);
-                                    enabled: root.form-enabled;
+                                    enabled: root.form-enabled && root.active-page == 2;
                                     Switch {
                                         checked <=> root.menu-enabled;
-                                        enabled: root.form-enabled;
+                                        enabled: root.form-enabled && root.active-page == 2;
                                         accessible-label: root.lookup("menu_enable", root.language);
                                     }
                                 }
@@ -909,10 +964,10 @@ export component AppWindow inherits Window {
                                         icon: @image-url("icons/image.svg");
                                         title: root.lookup("stills", root.language);
                                         description: root.field-help("DVDA_MENU_STILLPICS", root.language);
-                                        enabled: root.form-enabled && root.menu-enabled;
+                                        enabled: root.form-enabled && root.active-page == 2 && root.menu-enabled;
                                         Switch {
                                             checked <=> root.stills;
-                                            enabled: root.form-enabled && root.menu-enabled;
+                                            enabled: root.form-enabled && root.active-page == 2 && root.menu-enabled;
                                             accessible-label: root.lookup("stills", root.language);
                                         }
                                     }
@@ -920,14 +975,14 @@ export component AppWindow inherits Window {
                                         icon: @image-url("icons/list.svg");
                                         title: root.lookup("tracks", root.language);
                                         description: root.field-help("DVDA_MENU_TRACKS_PER_PAGE", root.language);
-                                        enabled: root.form-enabled && root.menu-enabled;
+                                        enabled: root.form-enabled && root.active-page == 2 && root.menu-enabled;
                                         NumberBox {
                                             input-width: 88px;
                                             text <=> root.tracks-per-page;
                                             valid: root.valid-number(root.tracks-per-page, 1);
                                             range-hint: "1 – 32";
                                             label: root.lookup("tracks", root.language);
-                                            enabled: root.form-enabled && root.menu-enabled;
+                                            enabled: root.form-enabled && root.active-page == 2 && root.menu-enabled;
                                             increment-label: root.lookup("increment", root.language);
                                             decrement-label: root.lookup("decrement", root.language);
                                             cut-label: root.lookup("edit_cut", root.language);
@@ -942,14 +997,14 @@ export component AppWindow inherits Window {
                                         icon: @image-url("icons/contrast.svg");
                                         title: root.lookup("cover", root.language);
                                         description: root.field-help("DVDA_MENU_COVER_DIM", root.language);
-                                        enabled: root.form-enabled && root.menu-enabled;
+                                        enabled: root.form-enabled && root.active-page == 2 && root.menu-enabled;
                                         FluentSlider {
                                             value <=> root.cover-dim-value;
                                             minimum: 0;
                                             maximum: 100;
                                             suffix: "%";
                                             label: root.lookup("cover", root.language);
-                                            enabled: root.form-enabled && root.menu-enabled;
+                                            enabled: root.form-enabled && root.active-page == 2 && root.menu-enabled;
                                             edited(val) => { root.cover-dim = "\{val}"; }
                                         }
                                     }
@@ -957,14 +1012,14 @@ export component AppWindow inherits Window {
                                         icon: @image-url("icons/tv.svg");
                                         title: root.lookup("norm", root.language);
                                         description: root.field-help("DVDA_MENU_NORM", root.language);
-                                        enabled: root.form-enabled && root.menu-enabled;
+                                        enabled: root.form-enabled && root.active-page == 2 && root.menu-enabled;
                                         Segmented {
                                             horizontal-stretch: 1;
                                             segment-min-width: 120px;
                                             label: root.lookup("norm", root.language);
                                             model: [root.lookup("norm_pal", root.language), root.lookup("norm_secam", root.language), root.lookup("norm_ntsc", root.language)];
                                             current-index <=> root.norm-index;
-                                            enabled: root.form-enabled && root.menu-enabled;
+                                            enabled: root.form-enabled && root.active-page == 2 && root.menu-enabled;
                                         }
                                     }
                                     VerticalLayout {
@@ -974,7 +1029,7 @@ export component AppWindow inherits Window {
                                             title: root.lookup("advanced", root.language);
                                             description: root.lookup("advanced_desc_menu", root.language);
                                             animated: false;
-                                            enabled: !root.dialog-open;
+                                            enabled: root.content-enabled && root.active-page == 2;
                                             PathCard {
                                                 flat: true;
                                                 has-icon: false;
@@ -987,7 +1042,7 @@ export component AppWindow inherits Window {
                                                 copy-label: root.lookup("edit_copy", root.language);
                                                 paste-label: root.lookup("edit_paste", root.language);
                                                 select-all-label: root.lookup("edit_select_all", root.language);
-                                                enabled: root.form-enabled && root.menu-enabled;
+                                                enabled: root.form-enabled && root.active-page == 2 && root.menu-enabled;
                                                 browse => { root.browse-target("font-sc"); }
                                             }
                                             RowDivider { }
@@ -1002,7 +1057,7 @@ export component AppWindow inherits Window {
                                                 copy-label: root.lookup("edit_copy", root.language);
                                                 paste-label: root.lookup("edit_paste", root.language);
                                                 select-all-label: root.lookup("edit_select_all", root.language);
-                                                enabled: root.form-enabled && root.menu-enabled;
+                                                enabled: root.form-enabled && root.active-page == 2 && root.menu-enabled;
                                                 browse => { root.browse-target("font-jp"); }
                                             }
                                             RowDivider { }
@@ -1017,7 +1072,7 @@ export component AppWindow inherits Window {
                                                 copy-label: root.lookup("edit_copy", root.language);
                                                 paste-label: root.lookup("edit_paste", root.language);
                                                 select-all-label: root.lookup("edit_select_all", root.language);
-                                                enabled: root.form-enabled && root.menu-enabled;
+                                                enabled: root.form-enabled && root.active-page == 2 && root.menu-enabled;
                                                 browse => { root.browse-target("font-kr"); }
                                             }
                                         }
@@ -1089,13 +1144,14 @@ export component AppWindow inherits Window {
                             FlexboxLayout {
                                 alignment: stretch;
                                 spacing: 8px;
+                                // Leave subpixel rounding to Flexbox's stretch distribution.
                                 property <length> tile-width: self.width >= 640px
-                                    ? (self.width - 24px) / 4 : (self.width - 8px) / 2;
+                                    ? (self.width - 25px) / 4 : (self.width - 9px) / 2;
                                 StatTile {
                                     horizontal-stretch: 1;
                                     min-width: parent.tile-width;
-                                    icon: root.status-kind == 2 ? @image-url("icons/success.svg") : root.status-kind == 3 ? @image-url("icons/error.svg") : root.status-kind == 4 ? @image-url("icons/cancelled.svg") : @image-url("icons/task.svg");
-                                    tint: root.status-kind == 2 ? Theme.success : root.status-kind == 3 ? Theme.critical : root.status-kind == 4 ? Theme.caution : Theme.accent;
+                                    icon: root.display-kind == 2 ? @image-url("icons/success.svg") : root.display-kind == 3 ? @image-url("icons/error.svg") : root.display-kind == 4 ? @image-url("icons/cancelled.svg") : @image-url("icons/task.svg");
+                                    tint: root.display-kind == 2 ? Theme.success : root.display-kind == 3 ? Theme.critical : root.display-kind == 4 ? Theme.caution : Theme.accent;
                                     label: root.lookup("stat_status", root.language);
                                     value: root.state-label;
                                 }
@@ -1105,13 +1161,13 @@ export component AppWindow inherits Window {
                                     icon: @image-url("icons/waveform.svg");
                                     tint: Theme.accent;
                                     label: root.lookup("stat_progress", root.language);
-                                    value: root.progress + "%";
+                                    value: root.cleaning ? "…" : root.progress + "%";
                                     VerticalLayout {
                                         padding-top: 4px;
                                         ProgressBar {
                                             progress: root.progress / 100;
-                                            indeterminate: root.busy && root.progress == 0;
-                                            fill: root.status-kind == 3 ? Theme.critical : root.status-kind == 4 ? Theme.caution : root.status-kind == 2 ? Theme.success : Theme.accent;
+                                            indeterminate: root.cleaning || (root.busy && root.progress == 0);
+                                            fill: root.display-kind == 3 ? Theme.critical : root.display-kind == 4 ? Theme.caution : root.display-kind == 2 ? Theme.success : Theme.accent;
                                         }
                                     }
                                 }
@@ -1151,12 +1207,12 @@ export component AppWindow inherits Window {
                                             spacing-horizontal: 12px;
                                             spacing-vertical: 8px;
                                             Segmented {
-                                                width: 220px;
-                                                segment-min-width: 96px;
+                                                width: 252px;
+                                                segment-min-width: 112px;
                                                 label: root.lookup("log_section", root.language);
                                                 model: [root.lookup("summary", root.language), root.lookup("detail", root.language)];
                                                 current-index <=> root.log-mode;
-                                                enabled: !root.dialog-open;
+                                                enabled: root.content-enabled && root.active-page == 3;
                                                 selected(_) => { root.refresh-logs(); }
                                             }
                                             HorizontalLayout {
@@ -1172,7 +1228,7 @@ export component AppWindow inherits Window {
                                                     icon: @image-url("icons/copy.svg");
                                                     icon-size: 16px;
                                                     colorize-icon: true;
-                                                    enabled: !root.dialog-open && root.log-blocks.length > 0;
+                                                    enabled: root.content-enabled && root.active-page == 3 && root.log-blocks.length > 0;
                                                     clicked => { root.copy-log(); }
                                                 }
                                                 Button {
@@ -1180,7 +1236,7 @@ export component AppWindow inherits Window {
                                                     icon: @image-url("icons/close.svg");
                                                     icon-size: 14px;
                                                     colorize-icon: true;
-                                                    enabled: !root.dialog-open && !root.cleaning && !root.exporting-log;
+                                                    enabled: root.content-enabled && root.active-page == 3 && !root.cleaning && !root.exporting-log;
                                                     clicked => { root.clear-log(); }
                                                 }
                                                 Button {
@@ -1188,7 +1244,7 @@ export component AppWindow inherits Window {
                                                     icon: @image-url("icons/export.svg");
                                                     icon-size: 16px;
                                                     colorize-icon: true;
-                                                    enabled: !root.dialog-open && !root.exporting-log;
+                                                    enabled: root.content-enabled && root.active-page == 3 && !root.exporting-log;
                                                     clicked => { root.export-log(); }
                                                 }
                                             }
@@ -1206,7 +1262,7 @@ export component AppWindow inherits Window {
                                                     min-width: 160px;
                                                     text <=> root.log-query;
                                                     placeholder-text: root.lookup("log_search_placeholder", root.language);
-                                                    enabled: !root.dialog-open;
+                                                    enabled: root.content-enabled && root.active-page == 3;
                                                     accessible-label: root.lookup("log_search_placeholder", root.language);
                                                     cut-label: root.lookup("edit_cut", root.language);
                                                     copy-label: root.lookup("edit_copy", root.language);
@@ -1217,7 +1273,7 @@ export component AppWindow inherits Window {
                                                 IconButton {
                                                     icon: @image-url("icons/close.svg");
                                                     label: root.lookup("clear_search", root.language);
-                                                    enabled: !root.dialog-open && root.log-query != "";
+                                                    enabled: root.content-enabled && root.active-page == 3 && root.log-query != "";
                                                     clicked => {
                                                         root.log-query = "";
                                                         root.refresh-logs();
@@ -1227,18 +1283,18 @@ export component AppWindow inherits Window {
                                             Switch {
                                                 text: root.lookup("wrap_logs", root.language);
                                                 checked <=> root.wrap-log;
-                                                enabled: !root.dialog-open;
+                                                enabled: root.content-enabled && root.active-page == 3;
                                             }
                                             Switch {
                                                 text: root.lookup("issues", root.language);
                                                 checked <=> root.issues-only;
-                                                enabled: !root.dialog-open && root.log-mode == 0;
+                                                enabled: root.content-enabled && root.active-page == 3 && root.log-mode == 0;
                                                 toggled => { root.refresh-logs(); }
                                             }
                                             Switch {
                                                 text: root.lookup("live", root.language);
                                                 checked <=> root.live-log;
-                                                enabled: !root.dialog-open;
+                                                enabled: root.content-enabled && root.active-page == 3;
                                                 toggled => { root.refresh-logs(); }
                                             }
                                         }
@@ -1247,14 +1303,14 @@ export component AppWindow inherits Window {
                                     Rectangle {
                                         vertical-stretch: 1;
                                         min-height: 148px;
-                                        preferred-height: 280px;
+                                        preferred-height: 148px;
                                         log-output := LogViewer {
                                             x: 8px;
                                             y: 8px;
-                                            width: parent.width - 16px;
-                                            height: parent.height - 16px;
+                                            width: max(0px, parent.width - 16px);
+                                            height: max(0px, parent.height - 16px);
                                             visible: root.log-blocks.length > 0;
-                                            enabled: !root.dialog-open;
+                                            enabled: root.content-enabled && root.active-page == 3;
                                             blocks: root.log-blocks;
                                             copy-all => { root.copy-log(); }
                                             copy-selection(range) => { root.copy-log-selection(range); }
@@ -1302,10 +1358,10 @@ export component AppWindow inherits Window {
                                             }
                                         }
                                         if root.log-blocks.length > 0 && root.log-paused : Rectangle {
-                                            x: parent.width - self.width - 16px;
-                                            y: parent.height - self.height - 16px;
-                                            width: pause-banner.preferred-width + 18px;
-                                            height: 38px;
+                                            x: max(0px, parent.width - self.width - 30px);
+                                            y: max(0px, parent.height - self.height - 30px);
+                                            width: min(pause-banner.preferred-width, max(0px, parent.width - 40px));
+                                            height: pause-banner.preferred-height;
                                             border-radius: Theme.radius-control;
                                             background: Theme.card-solid;
                                             border-width: 1px;
@@ -1313,13 +1369,15 @@ export component AppWindow inherits Window {
                                             drop-shadow-blur: 12px;
                                             drop-shadow-offset-y: 3px;
                                             drop-shadow-color: Theme.shadow;
+                                            TouchArea { scroll-event(event) => { accept } }
                                             pause-banner := HorizontalLayout {
+                                                padding: 4px;
                                                 padding-left: 10px;
-                                                padding-right: 4px;
                                                 spacing: 8px;
                                                 alignment: center;
                                                 Text {
                                                     text: root.lookup("log_autoscroll_paused", root.language);
+                                                    overflow: elide;
                                                     color: Theme.text-secondary;
                                                     font-size: Theme.caption;
                                                     vertical-alignment: center;
@@ -1327,7 +1385,7 @@ export component AppWindow inherits Window {
                                                 Button {
                                                     text: root.lookup("jump_log_bottom", root.language);
                                                     primary: true;
-                                                    enabled: !root.dialog-open;
+                                                    enabled: root.content-enabled && root.active-page == 3;
                                                     clicked => { root.jump-log-bottom(); }
                                                 }
                                             }
@@ -1418,7 +1476,7 @@ export component AppWindow inherits Window {
                                 title: root.lookup("updates", root.language);
                                 description: (root.update-version != "" ? root.lookup("update_available_title", root.language) + " " + root.update-version : root.lookup("current_version", root.language) + " " + root.version)
                                     + (root.checking-updates ? " · " + root.lookup("checking_updates", root.language) : "");
-                                enabled: !root.dialog-open;
+                                enabled: root.content-enabled && root.active-page == 4;
                                 HorizontalLayout {
                                     spacing: 12px;
                                     if root.checking-updates : VerticalLayout {
@@ -1428,12 +1486,12 @@ export component AppWindow inherits Window {
                                     if root.update-version != "" : Button {
                                         text: root.lookup("update_download", root.language);
                                         primary: true;
-                                        enabled: !root.dialog-open && !root.checking-updates;
+                                        enabled: root.content-enabled && root.active-page == 4 && !root.checking-updates;
                                         clicked => { root.download-update(); }
                                     }
                                     Button {
                                         text: root.lookup(root.checking-updates ? "cancel_update" : "check_updates", root.language);
-                                        enabled: !root.dialog-open;
+                                        enabled: root.content-enabled && root.active-page == 4;
                                         clicked => { root.check-updates(); }
                                     }
                                 }
@@ -1443,7 +1501,7 @@ export component AppWindow inherits Window {
                                 title: root.lookup("open_project", root.language);
                                 description: root.lookup("project_url", root.language);
                                 clickable: true;
-                                enabled: !root.dialog-open;
+                                enabled: root.content-enabled && root.active-page == 4;
                                 action-icon: @image-url("icons/external.svg");
                                 clicked => { root.open-project(); }
                             }
@@ -1452,7 +1510,7 @@ export component AppWindow inherits Window {
                                 title: root.lookup("author_licenses", root.language);
                                 description: root.lookup("licenses_desc", root.language);
                                 clickable: true;
-                                enabled: !root.dialog-open;
+                                enabled: root.content-enabled && root.active-page == 4;
                                 action-icon: @image-url("icons/external.svg");
                                 clicked => { root.open-licenses(); }
                             }
@@ -1472,7 +1530,7 @@ export component AppWindow inherits Window {
                                 icon: @image-url("icons/palette.svg");
                                 title: root.lookup("theme", root.language);
                                 description: root.lookup("theme_desc", root.language);
-                                enabled: !root.dialog-open;
+                                enabled: root.content-enabled && root.active-page == 5;
                                 theme-choice := Segmented {
                                     width: 288px;
                                     segment-min-width: 88px;
@@ -1483,7 +1541,7 @@ export component AppWindow inherits Window {
                                         root.lookup("dark_theme", root.language),
                                     ];
                                     current-index <=> root.theme-mode;
-                                    enabled: !root.dialog-open;
+                                    enabled: root.content-enabled && root.active-page == 5;
                                     selected(index) => { root.theme-mode-changed(index); }
                                 }
                             }
@@ -1491,14 +1549,14 @@ export component AppWindow inherits Window {
                                 icon: @image-url("icons/globe.svg");
                                 title: root.lookup("language", root.language);
                                 description: root.lookup("language_desc", root.language);
-                                enabled: root.form-enabled;
+                                enabled: root.form-enabled && root.active-page == 5;
                                 ComboBox {
                                     width: 180px;
                                     viewport-height: root.height;
                                     max-visible-items: 5;
                                     model: ["简体中文", "繁體中文", "English", "日本語", "한국어"];
                                     current-index <=> root.language;
-                                    enabled: root.form-enabled;
+                                    enabled: root.form-enabled && root.active-page == 5;
                                     accessible-label: root.lookup("language", root.language);
                                     selected(_) => { root.language-changed(root.language); }
                                 }
@@ -1509,14 +1567,14 @@ export component AppWindow inherits Window {
                                 icon: @image-url("icons/file.svg");
                                 title: root.lookup("profile", root.language);
                                 description: root.lookup("profile_desc", root.language);
-                                enabled: root.form-enabled;
+                                enabled: root.form-enabled && root.active-page == 5;
                                 VerticalLayout {
                                     horizontal-stretch: 1;
                                     spacing: 10px;
                                     LineEdit {
                                         text <=> root.profile-path;
                                         placeholder-text: "settings.json";
-                                        enabled: root.form-enabled;
+                                        enabled: root.form-enabled && root.active-page == 5;
                                         accessible-label: root.lookup("profile", root.language);
                                         cut-label: root.lookup("edit_cut", root.language);
                                         copy-label: root.lookup("edit_copy", root.language);
@@ -1531,7 +1589,7 @@ export component AppWindow inherits Window {
                                             icon: @image-url("icons/folder-open.svg");
                                             icon-size: 16px;
                                             colorize-icon: true;
-                                            enabled: root.form-enabled;
+                                            enabled: root.form-enabled && root.active-page == 5;
                                             clicked => { root.open-profile(); }
                                         }
                                         Button {
@@ -1539,12 +1597,12 @@ export component AppWindow inherits Window {
                                             icon: @image-url("icons/export.svg");
                                             icon-size: 16px;
                                             colorize-icon: true;
-                                            enabled: root.form-enabled;
+                                            enabled: root.form-enabled && root.active-page == 5;
                                             clicked => { root.save-profile(); }
                                         }
                                         Button {
                                             text: root.lookup("save_as", root.language);
-                                            enabled: root.form-enabled;
+                                            enabled: root.form-enabled && root.active-page == 5;
                                             clicked => { root.save-profile-as(); }
                                         }
                                     }
@@ -1568,7 +1626,7 @@ export component AppWindow inherits Window {
                             width: parent.width;
                             show-track: false;
                             progress: root.progress / 100;
-                            indeterminate: root.progress == 0;
+                            indeterminate: root.cleaning || root.progress == 0;
                         }
                         HorizontalLayout {
                             padding-left: root.gutter;
@@ -1576,7 +1634,7 @@ export component AppWindow inherits Window {
                             spacing: 14px;
                             VerticalLayout {
                                 alignment: center;
-                                StatusGlyph { kind: root.status-kind; }
+                                StatusGlyph { kind: root.display-kind; }
                             }
                             VerticalLayout {
                                 alignment: center;
@@ -1591,7 +1649,8 @@ export component AppWindow inherits Window {
                                     accessible-live-region: polite;
                                 }
                                 Text {
-                                    text: root.stage-text != "" ? root.stage-text : (root.activity-text == "" ? root.lookup("ready_hint", root.language) : root.activity-text);
+                                    text: root.cleaning ? "" : root.activity-text != "" ? root.activity-text
+                                        : root.stage-text != "" ? root.stage-text : root.lookup("ready_hint", root.language);
                                     color: Theme.text-secondary;
                                     font-size: Theme.caption;
                                     overflow: elide;
@@ -1635,7 +1694,7 @@ export component AppWindow inherits Window {
                                     icon: @image-url("icons/folder-open.svg");
                                     icon-size: 16px;
                                     colorize-icon: true;
-                                    enabled: !root.dialog-open;
+                                    enabled: root.content-enabled;
                                     clicked => { root.open-output(); }
                                 }
                             }
@@ -1646,7 +1705,7 @@ export component AppWindow inherits Window {
                                     icon: @image-url("icons/stop.svg");
                                     icon-size: 14px;
                                     colorize-icon: true;
-                                    enabled: !root.cancelling && !root.dialog-open;
+                                    enabled: root.content-enabled && !root.cancelling;
                                     clicked => { root.cancel-task(); }
                                 }
                                 if !root.busy : Button {
@@ -1655,7 +1714,7 @@ export component AppWindow inherits Window {
                                     icon-size: 14px;
                                     colorize-icon: true;
                                     primary: true;
-                                    enabled: !root.dialog-open && !root.cleaning;
+                                    enabled: root.content-enabled && !root.cleaning;
                                     clicked => { root.start-task(); }
                                 }
                             }
@@ -1671,17 +1730,15 @@ export component AppWindow inherits Window {
                 width: 100%;
                 height: 100%;
                 z: 9;
-                clicked => {
-                    root.pane-manual-compact = true;
-                    root.pane-override = true;
-                }
+                clicked => { root.close-overlay(); }
+                scroll-event(event) => { accept }
             }
         }
     }
     }
 
     // Unclipped floating tooltip for PaneToggleButton and collapsed NavigationView items
-    property <string> nav-tooltip-text: root.compact && nav-toggle.has-hover
+    property <string> nav-tooltip-text: nav-toggle.has-hover
         ? root.lookup("toggle_nav", root.language)
         : !root.compact
             ? ""
@@ -1698,7 +1755,7 @@ export component AppWindow inherits Window {
                                 : nav-about.has-hover
                                     ? root.lookup("about", root.language)
                                     : "";
-    property <length> nav-tooltip-active-y: root.compact && nav-toggle.has-hover
+    property <length> nav-tooltip-active-y: nav-toggle.has-hover
         ? nav-header.y + 4px
         : nav-start.has-hover
             ? nav-start.y + 4px
@@ -1711,17 +1768,15 @@ export component AppWindow inherits Window {
                         : nav-prefs.has-hover
                             ? nav-prefs.y + 4px
                             : nav-about.y + 4px;
-    private property <length> nav-tooltip-last-x: 54px;
     private property <length> nav-tooltip-last-y: 14px;
     changed nav-tooltip-text => {
         if root.nav-tooltip-text != "" {
-            root.nav-tooltip-last-x = root.compact && nav-toggle.has-hover ? 54px : (nav-pane.width + 6px);
             root.nav-tooltip-last-y = root.nav-tooltip-active-y;
         }
     }
 
     FluentTooltip {
-        x: root.nav-tooltip-last-x;
+        x: nav-pane.width + 6px;
         y: root.nav-tooltip-last-y;
         z: 40;
         text: root.nav-tooltip-text;
@@ -1733,7 +1788,7 @@ export component AppWindow inherits Window {
         visible: root.toast-visible || self.opacity > 0.01;
         opacity: root.toast-visible ? 1 : 0;
         animate opacity { duration: Theme.motion-normal; easing: ease-out; }
-        width: min(560px, max(160px, content-area.width - 32px));
+        width: min(560px, max(0px, content-area.width - 32px), max(160px, toast-layout.preferred-width));
         z: 45;
         height: 44px;
         x: content-area.x + (content-area.width - self.width) / 2;
@@ -1820,6 +1875,7 @@ export component AppWindow inherits Window {
                     || event.text == Key.Backtab
                     || event.text == Key.LeftArrow
                     || event.text == Key.RightArrow {
+                    dialog-focus.focus();
                     root.dialog-key-focus = true;
                     if root.dialog-show-secondary {
                         root.dialog-focused-button = root.dialog-focused-button == 0 ? 1 : 0;
@@ -1874,7 +1930,7 @@ export component AppWindow inherits Window {
                             min-height: min(message-input.preferred-height, 40px);
                             preferred-height: min(message-input.preferred-height, 360px);
                             viewport := Rectangle {
-                                width: max(1px, message-scroll.width - 18px);
+                                width: max(1px, message-scroll.visible-width);
                                 height: message-input.preferred-height;
                                 ContextMenuArea {
                                     enabled: root.dialog-open;
@@ -1882,16 +1938,17 @@ export component AppWindow inherits Window {
                                         MenuItem {
                                             title: root.lookup("edit_copy", root.language);
                                             enabled: message-input.has-selection;
-                                            activated => { message-input.copy(); }
+                                            activated => { message-input.focus(); message-input.copy(); }
                                         }
                                         MenuItem {
                                             title: root.lookup("edit_select_all", root.language);
                                             enabled: !root.dialog-message.is-empty;
-                                            activated => { message-input.select-all(); }
+                                            activated => { message-input.focus(); message-input.select-all(); }
                                         }
                                     }
                                     message-input := TextInput {
-                                        width: max(1px, message-scroll.width - 18px);
+                                        width: max(1px, message-scroll.visible-width);
+                                        enabled: root.dialog-open;
                                         text: root.dialog-message;
                                         color: Theme.text-secondary;
                                         font-size: Theme.body;
@@ -2009,6 +2066,29 @@ export component LicenseWindow inherits Window {
     in property <[string]> license-names: [];
     in property <[LicenseParagraph]> license-paragraphs: [];
     in-out property <int> license-index: 0;
+    private property <string> copy-message;
+    private property <bool> copy-error;
+
+    public function copy-feedback(message: string, failed: bool) {
+        root.copy-error = failed;
+        root.copy-message = message;
+        copy-timer.running = true;
+        copy-timer.restart();
+    }
+
+    copy-timer := Timer {
+        interval: root.copy-error ? 6s : 2s;
+        running: false;
+        triggered => {
+            root.copy-message = "";
+            self.running = false;
+        }
+    }
+
+    function scroll-document(delta: length) {
+        let bottom = max(0px, license-list.content-height - license-list.visible-height);
+        license-list.content-y = clamp(license-list.content-y - delta, -bottom, 0px);
+    }
 
     property <length> reading-gutter: max(32px, (document.width - 780px) / 2);
 
@@ -2021,6 +2101,7 @@ export component LicenseWindow inherits Window {
     }
     changed license-index => {
         license-list.content-y = 0px;
+        root.copy-message = "";
     }
 
     license-focus := FocusScope {
@@ -2033,10 +2114,17 @@ export component LicenseWindow inherits Window {
                 root.close();
                 return accept;
             }
-            if event.modifiers.control && (event.text == "c" || event.text == "C") && !event.repeat {
+            if event.modifiers.alt || event.modifiers.meta { return reject; }
+            if event.modifiers.control && !event.modifiers.shift && (event.text == "c" || event.text == "C") && !event.repeat {
                 root.copy-license();
                 return accept;
             }
+            if event.text == Key.UpArrow { root.scroll-document(-36px); return accept; }
+            if event.text == Key.DownArrow { root.scroll-document(36px); return accept; }
+            if event.text == Key.PageUp { root.scroll-document(-license-list.visible-height * 0.85); return accept; }
+            if event.text == Key.PageDown { root.scroll-document(license-list.visible-height * 0.85); return accept; }
+            if event.text == Key.Home { license-list.content-y = 0px; return accept; }
+            if event.text == Key.End { root.scroll-document(license-list.content-height); return accept; }
             reject
         }
     HorizontalLayout {
@@ -2047,7 +2135,6 @@ export component LicenseWindow inherits Window {
             padding-right: 8px;
             padding-bottom: 12px;
             spacing: 4px;
-            alignment: start;
             VerticalLayout {
                 padding-left: 10px;
                 padding-bottom: 14px;
@@ -2065,14 +2152,30 @@ export component LicenseWindow inherits Window {
                     font-size: Theme.caption;
                 }
             }
-            for name[index] in root.license-names : NavItem {
-                icon: @image-url("icons/file.svg");
-                filled-icon: @image-url("icons/file-filled.svg");
-                label: name;
-                selected: root.license-index == index;
-                activated => { root.select-license(index); }
+            documents := ScrollView {
+                vertical-stretch: 1;
+                min-height: 36px;
+                VerticalLayout {
+                    width: documents.visible-width;
+                    spacing: 4px;
+                    alignment: start;
+                    for name[index] in root.license-names : NavItem {
+                        icon: @image-url("icons/file.svg");
+                        filled-icon: @image-url("icons/file-filled.svg");
+                        label: name;
+                        selected: root.license-index == index;
+                        activated => { root.select-license(index); }
+                    }
+                }
             }
-            Rectangle { vertical-stretch: 1; }
+            if root.copy-message != "" : Text {
+                text: root.copy-message;
+                color: root.copy-error ? Theme.critical : Theme.success;
+                font-size: Theme.caption;
+                wrap: word-wrap;
+                horizontal-alignment: center;
+                accessible-live-region: polite;
+            }
             Button {
                 icon: @image-url("icons/copy.svg");
                 icon-size: 16px;

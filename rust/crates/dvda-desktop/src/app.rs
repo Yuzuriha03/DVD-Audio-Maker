@@ -27,8 +27,8 @@ use crate::{
     logs::LogStore,
     native::{self, AccentPalette, HighContrastPalette},
     profile::{
-        ProfileForm, normalized_profile_path, profile_language, step_field_number,
-        valid_field_number,
+        ProfileForm, normalized_profile_path, profile_language, save_default_profile,
+        step_field_number, valid_field_number,
     },
     task::{self, TaskFinished, TaskStatus, WorkerEvent, WorkerEventSender},
     updates::{self, UpdateCheckError},
@@ -146,13 +146,13 @@ type UpdateResult = Result<Option<(dvda_core::updates::Update, String)>, UpdateC
 struct UpdateCheck {
     receiver: Receiver<UpdateResult>,
     started: Instant,
-    cancel: Arc<AtomicBool>,
+    cancel: updates::CancelSignal,
     manual: bool,
 }
 
 impl Drop for UpdateCheck {
     fn drop(&mut self) {
-        self.cancel.store(true, Ordering::Relaxed);
+        self.cancel.cancel();
     }
 }
 
@@ -210,24 +210,28 @@ struct PendingDialog {
     action: DialogAction,
 }
 
-struct NativeDialogGuard<'a>(&'a SharedState);
+struct NativeDialogGuard<'a> {
+    state: &'a SharedState,
+    window: &'a AppWindow,
+}
 
 impl<'a> NativeDialogGuard<'a> {
-    fn enter(state: &'a SharedState) -> Option<Self> {
+    fn enter(state: &'a SharedState, window: &'a AppWindow) -> Option<Self> {
         {
             let mut state_ref = state.borrow_mut();
-            if state_ref.native_dialog_open {
+            if state_ref.native_dialog_open || !state_ref.pending_dialogs.is_empty() {
                 return None;
             }
             state_ref.native_dialog_open = true;
         }
-        Some(Self(state))
+        Some(Self { state, window })
     }
 }
 
 impl Drop for NativeDialogGuard<'_> {
     fn drop(&mut self) {
-        self.0.borrow_mut().native_dialog_open = false;
+        self.state.borrow_mut().native_dialog_open = false;
+        service_dialogs(self.state, self.window);
     }
 }
 
@@ -334,7 +338,11 @@ pub(crate) fn run(profile: Option<PathBuf>, language: Option<&str>) -> Result<()
             }
         });
     let mut form = ProfileForm::from_options(&options);
-    let invalid_bits = form.validate_depth().is_err();
+    let invalid_rate = form.audio_issue() == Some("invalid_sample_rate");
+    if invalid_rate {
+        form.sample_rate_value = 48_000;
+    }
+    let invalid_bits = form.audio_issue() == Some("invalid_bits");
     if invalid_bits {
         form.bits_value = 24;
     }
@@ -363,6 +371,21 @@ pub(crate) fn run(profile: Option<PathBuf>, language: Option<&str>) -> Result<()
     }
     sync_visual_environment(&state, &window, false);
 
+    if invalid_rate {
+        let reset = phrase(
+            lang,
+            "已将采样率重置为 48 kHz。",
+            "已將取樣率重設為 48 kHz。",
+            "The sample rate was reset to 48 kHz.",
+            "サンプルレートを 48 kHz に戻しました。",
+            "샘플 레이트를 48 kHz로 재설정했습니다.",
+        );
+        show_error(
+            &state,
+            &window,
+            format!("{} {reset}", tr(lang, "invalid_sample_rate")),
+        );
+    }
     if invalid_bits {
         show_error(
             &state,
@@ -380,14 +403,16 @@ pub(crate) fn run(profile: Option<PathBuf>, language: Option<&str>) -> Result<()
             sync_visual_environment(&state, window, true);
         }
     });
-    slint::run_event_loop().map_err(|error| error.to_string())?;
+    let result = slint::run_event_loop();
     {
-        let state_ref = state.borrow();
+        let mut state_ref = state.borrow_mut();
         state_ref.poll_timer.stop();
         state_ref.log_scroll_sync_timer.stop();
+        state_ref.update_check = None;
     }
     autosave(&state, &window);
-    Ok(())
+    state.borrow_mut().logs.flush();
+    result.map_err(|error| error.to_string())
 }
 
 fn configure_poll_timer(state: &SharedState, window: &AppWindow, force: bool) {
@@ -406,14 +431,14 @@ fn configure_poll_timer(state: &SharedState, window: &AppWindow, force: bool) {
         state_ref.poll_fast = fast;
     }
     let interval = Duration::from_millis(if fast { 100 } else { 1000 });
-    let state_weak = Rc::clone(state);
+    let state_weak = Rc::downgrade(state);
     let window_weak = window.as_weak();
     state
         .borrow()
         .poll_timer
         .start(TimerMode::Repeated, interval, move || {
-            if let Some(window) = window_weak.upgrade() {
-                poll(&state_weak, &window);
+            if let (Some(state), Some(window)) = (state_weak.upgrade(), window_weak.upgrade()) {
+                poll(&state, &window);
             }
         });
 }
@@ -631,6 +656,7 @@ fn bind_close_handler(window: &AppWindow, state: &SharedState) {
             };
             if native_dialog_open
                 || window.get_dialog_open()
+                || !state.borrow().pending_dialogs.is_empty()
                 || state.borrow().cleanup.is_some()
                 || state.borrow().export.is_some()
                 || state.borrow().close_when_done
@@ -666,7 +692,7 @@ fn bind_native_theme(window: &AppWindow, state: &SharedState) {
         move |mode| {
             if let Some(window) = window.upgrade() {
                 window.set_theme_mode(mode);
-                sync_visual_environment(&state, &window, true);
+                sync_visual_environment(&state, &window, false);
                 autosave(&state, &window);
             }
         }
@@ -702,7 +728,7 @@ fn browse_target(state: &SharedState, window: &AppWindow, target: &str) {
         _ => return,
     };
     let path = {
-        let Some(_guard) = NativeDialogGuard::enter(state) else {
+        let Some(_guard) = NativeDialogGuard::enter(state, window) else {
             return;
         };
         let lang = state.borrow().lang;
@@ -739,7 +765,7 @@ fn open_profile(state: &SharedState, window: &AppWindow) {
         return;
     }
     let path = {
-        let Some(_guard) = NativeDialogGuard::enter(state) else {
+        let Some(_guard) = NativeDialogGuard::enter(state, window) else {
             return;
         };
         let current = window.get_profile_path().to_string();
@@ -757,13 +783,13 @@ fn open_profile(state: &SharedState, window: &AppWindow) {
     match AppOptions::load(Some(&path)) {
         Ok(options) => {
             let form = ProfileForm::from_options(&options);
-            if let Err(issue) = form.validate_depth() {
+            if let Some(issue) = form.audio_issue() {
                 let lang = state.borrow().lang;
                 show_error(state, window, tr(lang, issue).into());
                 return;
             }
             form.apply(window);
-            sync_visual_environment(state, window, true);
+            sync_visual_environment(state, window, false);
             window.set_profile_path(path.to_string_lossy().as_ref().into());
             if let Some(code) = profile_language(&path) {
                 let lang = Lang::from_code(&code);
@@ -803,7 +829,7 @@ fn save_profile_as(state: &SharedState, window: &AppWindow) {
         return;
     }
     let path = {
-        let Some(_guard) = NativeDialogGuard::enter(state) else {
+        let Some(_guard) = NativeDialogGuard::enter(state, window) else {
             return;
         };
         let current = normalized_profile_path(&window.get_profile_path());
@@ -819,11 +845,14 @@ fn save_profile_as(state: &SharedState, window: &AppWindow) {
             .add_filter(tr(lang, "json_filter"), &["json"])
             .save_file()
     };
-    let Some(path) = path else {
+    let Some(mut path) = path else {
         return;
     };
     if window.get_busy() || window.get_dialog_open() {
         return;
+    }
+    if path.extension().is_none() {
+        path.set_extension("json");
     }
     save_profile_to(state, window, &path);
 }
@@ -839,16 +868,23 @@ fn save_profile_to(state: &SharedState, window: &AppWindow, path: &Path) {
         return;
     }
     let base = state.borrow().base.clone();
-    match form.save(path, base.as_ref(), lang) {
-        Ok(()) => {
+    let save = |dest: &Path| form.save(dest, base.as_ref(), lang);
+    let is_default = path == dvda_core::app::default_profile_path();
+    let saved = if is_default {
+        save_default_profile(save)
+    } else {
+        save(path).map(|()| path.to_owned())
+    };
+    match saved {
+        Ok(path) => {
             window.set_profile_path(path.to_string_lossy().as_ref().into());
-            state.borrow_mut().base = AppOptions::load(Some(path)).ok().or(base);
+            state.borrow_mut().base = AppOptions::load(Some(&path)).ok().or(base);
             state
                 .borrow_mut()
                 .logs
                 .push_status(&format!("{}{}", tr(lang, "saved"), path.display()), false);
             refresh_logs(state, window);
-            if path != dvda_core::app::default_profile_path() {
+            if !is_default {
                 autosave(state, window);
             }
         }
@@ -860,12 +896,17 @@ fn autosave(state: &SharedState, window: &AppWindow) {
     let lang = state.borrow().lang;
     let base = state.borrow().base.clone();
     let form = ProfileForm::from_window(window);
-    if let Err(error) = form.autosave(&dvda_core::app::default_profile_path(), base.as_ref(), lang)
-    {
-        state.borrow_mut().logs.push_status(
+    let current = normalized_profile_path(&window.get_profile_path());
+    let default = dvda_core::app::default_profile_path();
+    match save_default_profile(|path| form.autosave(path, base.as_ref(), lang)) {
+        Ok(path) if current == default && path != default => {
+            window.set_profile_path(path.to_string_lossy().as_ref().into());
+        }
+        Ok(_) => {}
+        Err(error) => state.borrow_mut().logs.push_status(
             &format!("{}: {error}", tr(lang, "profile_save_failed")),
             true,
-        );
+        ),
     }
 }
 
@@ -877,7 +918,9 @@ fn change_language(state: &SharedState, window: &AppWindow) {
 fn apply_language(state: &SharedState, window: &AppWindow) {
     let lang = lang_from_index(window.get_language());
     state.borrow_mut().lang = lang;
-    let key = if window.get_cancelling() {
+    let key = if window.get_cleaning() {
+        "cleaning"
+    } else if window.get_cancelling() {
         "stopping"
     } else {
         state.borrow().status_key
@@ -936,7 +979,7 @@ fn open_license_window(state: &SharedState, main: &AppWindow) {
     apply_theme_globals(&window.global::<Theme>(), &env);
     window.set_dark(main.get_dark());
     window.invoke_sync_color_scheme();
-    bind_license_documents(&window, main, state);
+    bind_license_documents(&window);
     if let Err(error) = window.show() {
         show_error(state, main, error.to_string());
         return;
@@ -963,7 +1006,7 @@ fn open_license_window(state: &SharedState, main: &AppWindow) {
     });
 }
 
-fn bind_license_documents(window: &LicenseWindow, main: &AppWindow, state: &SharedState) {
+fn bind_license_documents(window: &LicenseWindow) {
     let names = Rc::new(VecModel::from(
         DOCUMENTS
             .iter()
@@ -975,19 +1018,33 @@ fn bind_license_documents(window: &LicenseWindow, main: &AppWindow, state: &Shar
     window.on_lookup(|key, language| interface_text(lang_from_index(language), &key).into());
     window.on_copy_license({
         let weak = window.as_weak();
-        let parent = main.as_weak();
-        let state = Rc::clone(state);
         move || {
-            let (Some(license), Some(main)) = (weak.upgrade(), parent.upgrade()) else {
+            let Some(license) = weak.upgrade() else {
                 return;
             };
             let Ok(index) = usize::try_from(license.get_license_index()) else {
                 return;
             };
-            if let Some(&(_, text)) = DOCUMENTS.get(index)
-                && let Err(error) = native::set_clipboard_text(license.window(), text)
-            {
-                report_error(&state, &main, "clipboard_failed", &error);
+            if let Some(&(_, text)) = DOCUMENTS.get(index) {
+                let lang = lang_from_index(license.get_language());
+                match native::set_clipboard_text(license.window(), text) {
+                    Ok(()) => license.invoke_copy_feedback(
+                        phrase(
+                            lang,
+                            "文档已复制",
+                            "文件已複製",
+                            "Document copied",
+                            "文書をコピーしました",
+                            "문서를 복사했습니다",
+                        )
+                        .into(),
+                        false,
+                    ),
+                    Err(error) => license.invoke_copy_feedback(
+                        format!("{}: {error}", tr(lang, "clipboard_failed")).into(),
+                        true,
+                    ),
+                }
             }
         }
     });
@@ -1137,7 +1194,12 @@ fn paragraph_kind(index: usize, text: &str) -> LicenseParagraphKind {
 }
 
 fn start_task(state: &SharedState, window: &AppWindow) {
-    if window.get_busy() || window.get_dialog_open() || state.borrow().native_dialog_open {
+    if window.get_busy()
+        || window.get_dialog_open()
+        || state.borrow().native_dialog_open
+        || !state.borrow().pending_dialogs.is_empty()
+        || state.borrow().close_when_done
+    {
         return;
     }
     let lang = state.borrow().lang;
@@ -1355,6 +1417,12 @@ fn poll(state: &SharedState, window: &AppWindow) {
             apply_log_scroll_action(state, window, LogScrollAction::FollowBottom);
         }
     }
+    let file_error = state.borrow().logs.take_file_error();
+    if let Some(notice) = file_error {
+        state.borrow_mut().logs.push_status(&notice, true);
+        refresh_logs(state, window);
+        window.set_activity_text(notice.into());
+    }
     service_dialogs(state, window);
     poll_os_visual_environment(state, window);
 }
@@ -1434,7 +1502,7 @@ fn poll_os_visual_environment(state: &SharedState, window: &AppWindow) {
     if native::take_visual_env_dirty() {
         let env = OsVisualEnv::query();
         if env != state.borrow().os_env {
-            sync_visual_environment_with_env(state, window, true, env);
+            sync_visual_environment_with_env(state, window, false, env);
         }
     }
 }
@@ -1492,19 +1560,19 @@ fn apply_log_scroll_action(state: &SharedState, window: &AppWindow, action: LogS
 /// Slint's delayed `TextInput` `ChangeTracker` runs, so a focused read-only
 /// caret cannot snap the `ScrollView` back to the top when new logs arrive.
 fn schedule_log_scroll_resync(state: &SharedState, window: &AppWindow, action: LogScrollAction) {
-    let state_weak = Rc::clone(state);
+    let state_weak = Rc::downgrade(state);
     let window_weak = window.as_weak();
     let mut state_ref = state.borrow_mut();
     state_ref.pending_log_scroll_sync = Some(action);
     state_ref
         .log_scroll_sync_timer
         .start(TimerMode::SingleShot, Duration::ZERO, move || {
-            let Some(window) = window_weak.upgrade() else {
+            let (Some(state), Some(window)) = (state_weak.upgrade(), window_weak.upgrade()) else {
                 return;
             };
-            let pending = state_weak.borrow_mut().pending_log_scroll_sync.take();
+            let pending = state.borrow_mut().pending_log_scroll_sync.take();
             if let Some(action) = pending {
-                apply_log_scroll_action(&state_weak, &window, action);
+                apply_log_scroll_action(&state, &window, action);
             }
         });
 }
@@ -1642,7 +1710,7 @@ fn estimated_remaining(elapsed: u64, percent: u64) -> Option<u64> {
 }
 
 fn open_output(state: &SharedState, window: &AppWindow) {
-    let path = PathBuf::from(window.get_final_dir().to_string());
+    let path = PathBuf::from(window.get_final_dir().trim());
     if !path.is_dir() {
         let lang = state.borrow().lang;
         show_dialog(
@@ -1689,7 +1757,7 @@ fn export_log(state: &SharedState, window: &AppWindow) {
     }
     let lang = state.borrow().lang;
     let path = {
-        let Some(_guard) = NativeDialogGuard::enter(state) else {
+        let Some(_guard) = NativeDialogGuard::enter(state, window) else {
             return;
         };
         owned_file_dialog(window)
@@ -2035,8 +2103,16 @@ fn start_update_check(state: &SharedState, window: &AppWindow, manual: bool) {
         return;
     }
     let (sender, receiver) = sync_channel(1);
-    let cancel = Arc::new(AtomicBool::new(false));
-    let flag = Arc::clone(&cancel);
+    let cancel = match updates::CancelSignal::new() {
+        Ok(cancel) => cancel,
+        Err(error) => {
+            if manual {
+                show_error(state, window, error.to_string());
+            }
+            return;
+        }
+    };
+    let flag = cancel.clone();
     let result = thread::Builder::new()
         .name("update-check".into())
         .spawn(move || {
@@ -2262,15 +2338,15 @@ mod tests {
     #[test]
     fn dismissing_an_update_check_signals_its_worker() {
         let (_tx, receiver) = sync_channel(1);
-        let flag = Arc::new(AtomicBool::new(false));
+        let flag = updates::CancelSignal::new().unwrap();
         let check = UpdateCheck {
             receiver,
-            cancel: Arc::clone(&flag),
+            cancel: flag.clone(),
             started: Instant::now(),
             manual: true,
         };
         drop(check);
-        assert!(flag.load(Ordering::Relaxed));
+        assert!(flag.is_cancelled());
     }
 
     #[test]

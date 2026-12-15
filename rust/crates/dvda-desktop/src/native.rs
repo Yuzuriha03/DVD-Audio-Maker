@@ -417,43 +417,87 @@ pub(crate) fn open_url(url: &str) -> Result<(), String> {
 }
 
 fn open_target(target: &OsStr) -> Result<(), String> {
+    const SEE_MASK_FLAG_NO_UI: u32 = 0x0000_0400;
     let verb = wide("open");
     let target = wide_os(target);
-    let result = unsafe {
-        ShellExecuteW(
-            ptr::null_mut(),
-            verb.as_ptr(),
-            target.as_ptr(),
-            ptr::null(),
-            ptr::null(),
-            5,
-        )
+    let mut info = ShellExecuteInfoW {
+        cb_size: u32::try_from(size_of::<ShellExecuteInfoW>()).unwrap_or(0),
+        f_mask: SEE_MASK_FLAG_NO_UI,
+        hwnd: ptr::null_mut(),
+        verb: verb.as_ptr(),
+        file: target.as_ptr(),
+        parameters: ptr::null(),
+        directory: ptr::null(),
+        show: 5,
+        instance: ptr::null_mut(),
+        id_list: ptr::null_mut(),
+        class: ptr::null(),
+        class_key: ptr::null_mut(),
+        hot_key: 0,
+        icon_or_monitor: ptr::null_mut(),
+        process: ptr::null_mut(),
     };
-    if result as usize > 32 {
+    if unsafe { ShellExecuteExW(&raw mut info) } != 0 {
         Ok(())
     } else {
-        Err(shell_execute_error(result as usize))
+        let win32_code = std::io::Error::last_os_error()
+            .raw_os_error()
+            .and_then(|code| usize::try_from(code).ok())
+            .unwrap_or(0);
+        // ShellExecuteEx reports ordinary failures through GetLastError. Only
+        // the legacy HINSTANCE slot can carry non-Win32 SE_ERR_* numbers.
+        Err(shell_execute_error(win32_code, info.instance as usize))
     }
 }
 
-/// `ShellExecuteW` reports errors in its return value instead of setting the
-/// thread's last-error code. Format that value directly so a missing file or
-/// denied launch never turns into "The operation completed successfully".
-fn shell_execute_error(code: usize) -> String {
+#[repr(C)]
+struct ShellExecuteInfoW {
+    cb_size: u32,
+    f_mask: u32,
+    hwnd: *mut c_void,
+    verb: *const u16,
+    file: *const u16,
+    parameters: *const u16,
+    directory: *const u16,
+    show: i32,
+    instance: *mut c_void,
+    id_list: *mut c_void,
+    class: *const u16,
+    class_key: *mut c_void,
+    hot_key: u32,
+    icon_or_monitor: *mut c_void,
+    process: *mut c_void,
+}
+
+/// Format the two error domains separately: `GetLastError` is a Win32 status,
+/// while `SHELLEXECUTEINFO::hInstApp` may return a legacy `SE_ERR_*` number.
+/// Values such as 26 and 32 mean different things in those domains.
+fn shell_execute_error(win32_code: usize, legacy_shell_code: usize) -> String {
     const FORMAT_MESSAGE_FROM_SYSTEM: u32 = 0x0000_1000;
     const FORMAT_MESSAGE_IGNORE_INSERTS: u32 = 0x0000_0200;
-    let fallback = || code.to_string();
-    // Several legacy SE_ERR_* values do not mean the same thing as the Win32
-    // error with that number (32, for example, is SE_ERR_DLLNOTFOUND).
-    if !matches!(code, 2 | 3 | 5 | 8 | 11 | 26) {
-        return fallback();
+    if win32_code == 0 {
+        let detail = match legacy_shell_code {
+            2 => "The file was not found.",
+            3 => "The path was not found.",
+            5 => "Access is denied.",
+            8 => "The system is out of memory.",
+            26 => "A sharing violation occurred.",
+            27 => "The file association is incomplete.",
+            28 => "The DDE transaction timed out.",
+            29 => "The DDE transaction failed.",
+            30 => "The DDE transaction is busy.",
+            31 => "No application is associated with this file.",
+            32 => "A required DLL was not found.",
+            _ => return legacy_shell_code.to_string(),
+        };
+        return format!("{legacy_shell_code}: {detail}");
     }
     let mut buffer = [0_u16; 512];
     let length = unsafe {
         FormatMessageW(
             FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
             ptr::null(),
-            u32::try_from(code).unwrap_or(u32::MAX),
+            u32::try_from(win32_code).unwrap_or(u32::MAX),
             0,
             buffer.as_mut_ptr(),
             u32::try_from(buffer.len()).unwrap_or(512),
@@ -465,7 +509,10 @@ fn shell_execute_error(code: usize) -> String {
         let text = text.trim();
         (!text.is_empty()).then(|| text.to_owned())
     });
-    detail.map_or_else(fallback, |detail| format!("{code}: {detail}"))
+    detail.map_or_else(
+        || win32_code.to_string(),
+        |detail| format!("{win32_code}: {detail}"),
+    )
 }
 
 fn window_hwnd(window: &slint::Window) -> Option<*mut c_void> {
@@ -1415,14 +1462,7 @@ unsafe extern "system" {
 
 #[link(name = "shell32")]
 unsafe extern "system" {
-    fn ShellExecuteW(
-        owner: *mut c_void,
-        operation: *const u16,
-        file: *const u16,
-        parameters: *const u16,
-        directory: *const u16,
-        show: i32,
-    ) -> *mut c_void;
+    fn ShellExecuteExW(info: *mut ShellExecuteInfoW) -> i32;
 }
 
 #[link(name = "dwmapi")]
@@ -1512,10 +1552,19 @@ mod tests {
 
     #[test]
     fn shell_execute_failures_report_the_returned_code() {
-        let missing_file = shell_execute_error(2);
+        let missing_file = shell_execute_error(2, 0);
         assert!(missing_file.contains('2'));
         assert_ne!(missing_file, "");
-        assert_eq!(shell_execute_error(0), "0");
+        let sharing = shell_execute_error(0, 26);
+        assert!(sharing.contains("26"));
+        assert!(sharing.to_ascii_lowercase().contains("sharing"));
+        assert!(!sharing.to_ascii_lowercase().contains("dos"));
+        let win32_sharing = shell_execute_error(32, 0);
+        let legacy_dll = shell_execute_error(0, 32);
+        assert!(win32_sharing.starts_with("32: "));
+        assert!(legacy_dll.contains("DLL"));
+        assert_ne!(win32_sharing, legacy_dll);
+        assert_eq!(shell_execute_error(0, 0), "0");
     }
 
     #[test]

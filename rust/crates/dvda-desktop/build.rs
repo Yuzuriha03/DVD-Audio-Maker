@@ -212,10 +212,15 @@ fn sdk_resource_compiler(directory: &Path) -> Option<(usize, PathBuf)> {
     if direct.is_file() {
         return Some((0, direct));
     }
+    // Use only host architectures that Windows can execute for the current
+    // process architecture. x64 cannot run ARM64 resource tools; it can run
+    // x86 tools, while ARM64 can run x64 tools under emulation.
     let architectures: &[&str] = if cfg!(target_arch = "aarch64") {
         &["arm64", "x64"]
+    } else if cfg!(target_arch = "x86") {
+        &["x86"]
     } else {
-        &["x64", "arm64"]
+        &["x64", "x86"]
     };
     architectures.iter().enumerate().find_map(|(rank, arch)| {
         let path = directory.join(arch).join("rc.exe");

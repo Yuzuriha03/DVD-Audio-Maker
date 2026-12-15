@@ -1,7 +1,13 @@
 use std::{
+    cell::UnsafeCell,
     ffi::c_void,
-    fmt, ptr,
-    sync::atomic::{AtomicBool, Ordering},
+    fmt, mem,
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    ptr,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU32, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -16,7 +22,28 @@ const WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY: u32 = 4;
 const WINHTTP_OPTION_DISABLE_FEATURE: u32 = 63;
 const WINHTTP_DISABLE_REDIRECTS: u32 = 2;
 const ERROR_WINHTTP_TIMEOUT: i32 = 12_002;
+const ERROR_INVALID_DATA: u32 = 13;
+const WINHTTP_FLAG_ASYNC: u32 = 0x1000_0000;
+const WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE: u32 = 0x0002_0000;
+const WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE: u32 = 0x0004_0000;
+const WINHTTP_CALLBACK_STATUS_READ_COMPLETE: u32 = 0x0008_0000;
+const WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING: u32 = 0x0000_0800;
+const WINHTTP_CALLBACK_STATUS_REQUEST_ERROR: u32 = 0x0020_0000;
+const WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE: u32 = 0x0040_0000;
+const WINHTTP_CALLBACK_FLAG_COMPLETIONS: u32 = WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE
+    | WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE
+    | WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE
+    | WINHTTP_CALLBACK_STATUS_READ_COMPLETE
+    | WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING
+    | WINHTTP_CALLBACK_STATUS_REQUEST_ERROR;
+const WINHTTP_OPTION_CONTEXT_VALUE: u32 = 45;
+const WAIT_OBJECT_0: u32 = 0;
+const WAIT_CANCELLED: u32 = WAIT_OBJECT_0 + 1;
+const WAIT_TIMEOUT: u32 = 258;
+const FORMAT_MESSAGE_FROM_HMODULE: u32 = 0x0000_0800;
+const FORMAT_MESSAGE_IGNORE_INSERTS: u32 = 0x0000_0200;
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
+const READ_BUFFER_BYTES: usize = 16 * 1024;
 pub(crate) const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 const PRODUCT_VERSION: &str = env!("DVDA_DESKTOP_PRODUCT_VERSION");
 
@@ -28,15 +55,64 @@ pub(crate) fn display_version() -> String {
     format!("v{}", update_version())
 }
 
+/// Waitable cancellation shared by the update UI and its background worker.
+/// The manual-reset event avoids periodic polling while a `WinHTTP` operation
+/// is in flight, including when cancellation happens before the wait begins.
+#[derive(Clone)]
+pub(crate) struct CancelSignal {
+    inner: Arc<CancelState>,
+}
+
+struct CancelState {
+    requested: AtomicBool,
+    event: OwnedHandle,
+}
+
+impl CancelSignal {
+    pub(crate) fn new() -> std::io::Result<Self> {
+        let event = unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) };
+        if event.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(Self {
+            // SAFETY: CreateEventW returned a non-null event handle owned here.
+            inner: Arc::new(CancelState {
+                requested: AtomicBool::new(false),
+                event: unsafe { OwnedHandle::from_raw_handle(event) },
+            }),
+        })
+    }
+
+    pub(crate) fn cancel(&self) {
+        self.inner.requested.store(true, Ordering::Release);
+        unsafe {
+            SetEvent(self.inner.event.as_raw_handle());
+        }
+    }
+
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.inner.requested.load(Ordering::Acquire)
+    }
+
+    fn event(&self) -> *mut c_void {
+        self.inner.event.as_raw_handle()
+    }
+}
+
 /// Check GitHub for a newer stable Windows release. Every network operation
-/// shares one fifteen-second deadline, and the cancellation flag is checked
-/// around each blocking stage and each response chunk.
-pub(crate) fn check(cancel: &AtomicBool) -> Result<Option<(Update, String)>, UpdateCheckError> {
+/// shares one fifteen-second deadline. Asynchronous `WinHTTP` completions and
+/// cancellation are awaited together, so cancellation promptly wakes an
+/// in-flight request without periodic polling.
+pub(crate) fn check(cancel: &CancelSignal) -> Result<Option<(Update, String)>, UpdateCheckError> {
     check_with_timeout(cancel, CHECK_TIMEOUT)
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "The asynchronous request lifecycle stays together so every handle and context release is visible"
+)]
 fn check_with_timeout(
-    cancel: &AtomicBool,
+    cancel: &CancelSignal,
     timeout: Duration,
 ) -> Result<Option<(Update, String)>, UpdateCheckError> {
     let deadline = Instant::now() + timeout;
@@ -50,10 +126,21 @@ fn check_with_timeout(
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             ptr::null(),
             ptr::null(),
-            0,
+            WINHTTP_FLAG_ASYNC,
         )
     });
     if session.0.is_null() {
+        return Err(network_error(NetworkStage::Open, cancel, deadline));
+    }
+    if unsafe {
+        WinHttpSetStatusCallback(
+            session.0,
+            Some(http_status_callback),
+            WINHTTP_CALLBACK_FLAG_COMPLETIONS,
+            0,
+        )
+    } == usize::MAX
+    {
         return Err(network_error(NetworkStage::Open, cancel, deadline));
     }
     set_connect_timeouts(session.0, cancel, deadline)?;
@@ -66,6 +153,9 @@ fn check_with_timeout(
     ensure_active(cancel, deadline)?;
     let verb = wide("GET");
     let path = wide(&path);
+    // The request context keeps its own strong reference until WinHTTP
+    // delivers HANDLE_CLOSING, even if closing the handle returns first.
+    let completion = Arc::new(Completion::new(cancel, deadline)?);
     let request = Request(unsafe {
         WinHttpOpenRequest(
             connect.0,
@@ -79,6 +169,32 @@ fn check_with_timeout(
     });
     if request.0.is_null() {
         return Err(network_error(NetworkStage::OpenRequest, cancel, deadline));
+    }
+    let completion_context = Arc::as_ptr(&completion);
+    let context = completion_context.cast::<c_void>() as usize;
+    // WinHttpCloseHandle can return before its final status callback. The
+    // callback owns this strong reference until HANDLE_CLOSING arrives.
+    unsafe {
+        Arc::increment_strong_count(completion_context);
+    }
+    let context_size = u32::try_from(mem::size_of::<usize>()).unwrap_or(0);
+    if unsafe {
+        WinHttpSetOption(
+            request.0,
+            WINHTTP_OPTION_CONTEXT_VALUE,
+            (&raw const context).cast(),
+            context_size,
+        )
+    } == 0
+    {
+        unsafe {
+            Arc::decrement_strong_count(completion_context);
+        }
+        return Err(network_error(
+            NetworkStage::ConfigureRequest,
+            cancel,
+            deadline,
+        ));
     }
     let disabled = WINHTTP_DISABLE_REDIRECTS;
     if unsafe {
@@ -96,9 +212,11 @@ fn check_with_timeout(
             deadline,
         ));
     }
-    set_timeouts(request.0, cancel, deadline)?;
+    // Sending also performs name resolution and connection establishment.
+    set_connect_timeouts(request.0, cancel, deadline)?;
     let headers = wide("Accept: application/vnd.github+json\r\n");
     ensure_active(cancel, deadline)?;
+    completion.arm();
     if unsafe {
         WinHttpSendRequest(
             request.0,
@@ -107,14 +225,20 @@ fn check_with_timeout(
             ptr::null_mut(),
             0,
             0,
-            0,
+            context,
         )
     } == 0
     {
         return Err(network_error(NetworkStage::SendRequest, cancel, deadline));
     }
-    ensure_active(cancel, deadline)?;
+    completion.wait(
+        WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE,
+        cancel,
+        deadline,
+        NetworkStage::SendRequest,
+    )?;
     set_timeouts(request.0, cancel, deadline)?;
+    completion.arm();
     if unsafe { WinHttpReceiveResponse(request.0, ptr::null_mut()) } == 0 {
         return Err(network_error(
             NetworkStage::ReceiveResponse,
@@ -122,9 +246,14 @@ fn check_with_timeout(
             deadline,
         ));
     }
-    ensure_active(cancel, deadline)?;
+    completion.wait(
+        WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE,
+        cancel,
+        deadline,
+        NetworkStage::ReceiveResponse,
+    )?;
     require_http_ok(&request, cancel, deadline)?;
-    let response = read_release_json(&request, cancel, deadline)?;
+    let response = read_release_json(&request, &completion, cancel, deadline)?;
     ensure_active(cancel, deadline)?;
     let platform = if cfg!(target_arch = "aarch64") {
         Platform::WindowsArm64
@@ -142,7 +271,7 @@ fn check_with_timeout(
 
 fn set_timeouts(
     handle: HInternet,
-    cancel: &AtomicBool,
+    cancel: &CancelSignal,
     deadline: Instant,
 ) -> Result<(), UpdateCheckError> {
     let timeout = remaining_timeout_ms(cancel, deadline)?;
@@ -158,7 +287,7 @@ fn set_timeouts(
 
 fn set_connect_timeouts(
     handle: HInternet,
-    cancel: &AtomicBool,
+    cancel: &CancelSignal,
     deadline: Instant,
 ) -> Result<(), UpdateCheckError> {
     let remaining = remaining_timeout_ms(cancel, deadline)?;
@@ -183,7 +312,7 @@ fn split_connect_timeout(timeout_ms: i32) -> (i32, i32) {
     (resolve, timeout_ms - resolve)
 }
 
-fn remaining_timeout_ms(cancel: &AtomicBool, deadline: Instant) -> Result<i32, UpdateCheckError> {
+fn remaining_timeout_ms(cancel: &CancelSignal, deadline: Instant) -> Result<i32, UpdateCheckError> {
     ensure_active(cancel, deadline)?;
     let remaining = deadline.saturating_duration_since(Instant::now());
     if remaining.is_zero() {
@@ -196,8 +325,8 @@ fn remaining_timeout_ms(cancel: &AtomicBool, deadline: Instant) -> Result<i32, U
         .min(i32::try_from(CHECK_TIMEOUT.as_millis()).unwrap_or(i32::MAX)))
 }
 
-fn ensure_active(cancel: &AtomicBool, deadline: Instant) -> Result<(), UpdateCheckError> {
-    if cancel.load(Ordering::Acquire) {
+fn ensure_active(cancel: &CancelSignal, deadline: Instant) -> Result<(), UpdateCheckError> {
+    if cancel.is_cancelled() {
         return Err(UpdateCheckError::Cancelled);
     }
     if Instant::now() >= deadline {
@@ -206,26 +335,66 @@ fn ensure_active(cancel: &AtomicBool, deadline: Instant) -> Result<(), UpdateChe
     Ok(())
 }
 
-fn network_error(stage: NetworkStage, cancel: &AtomicBool, deadline: Instant) -> UpdateCheckError {
-    if cancel.load(Ordering::Acquire) {
+fn network_error(stage: NetworkStage, cancel: &CancelSignal, deadline: Instant) -> UpdateCheckError {
+    let code = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+    network_error_code(stage, cancel, deadline, code)
+}
+
+fn network_error_code(
+    stage: NetworkStage,
+    cancel: &CancelSignal,
+    deadline: Instant,
+    code: i32,
+) -> UpdateCheckError {
+    if cancel.is_cancelled() {
         return UpdateCheckError::Cancelled;
     }
-    let error = std::io::Error::last_os_error();
-    if Instant::now() >= deadline || error.raw_os_error() == Some(ERROR_WINHTTP_TIMEOUT) {
+    if Instant::now() >= deadline || code == ERROR_WINHTTP_TIMEOUT {
         return UpdateCheckError::Timeout;
     }
     UpdateCheckError::Network {
         stage,
-        code: error
-            .raw_os_error()
-            .and_then(|code| u32::try_from(code).ok()),
-        detail: error.to_string(),
+        code: u32::try_from(code).ok(),
+        detail: network_error_detail(code),
     }
+}
+
+fn network_error_detail(code: i32) -> String {
+    if (12_000..=12_199).contains(&code) {
+        if let Some(detail) = winhttp_error_message(code) {
+            return format!("{code}: {detail}");
+        }
+    }
+    std::io::Error::from_raw_os_error(code).to_string()
+}
+
+fn winhttp_error_message(code: i32) -> Option<String> {
+    let module_name = wide("winhttp.dll");
+    let module = unsafe { GetModuleHandleW(module_name.as_ptr()) };
+    if module.is_null() {
+        return None;
+    }
+    let mut buffer = [0_u16; 1024];
+    let length = unsafe {
+        FormatMessageW(
+            FORMAT_MESSAGE_FROM_HMODULE | FORMAT_MESSAGE_IGNORE_INSERTS,
+            module,
+            u32::try_from(code).ok()?,
+            0,
+            buffer.as_mut_ptr(),
+            u32::try_from(buffer.len()).unwrap_or(1024),
+            ptr::null(),
+        )
+    };
+    let length = usize::try_from(length).ok()?;
+    let text = String::from_utf16_lossy(&buffer[..length.min(buffer.len())]);
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_owned())
 }
 
 fn require_http_ok(
     request: &Request,
-    cancel: &AtomicBool,
+    cancel: &CancelSignal,
     deadline: Instant,
 ) -> Result<(), UpdateCheckError> {
     ensure_active(cancel, deadline)?;
@@ -254,34 +423,63 @@ fn require_http_ok(
 
 fn read_release_json(
     request: &Request,
-    cancel: &AtomicBool,
+    completion: &Completion,
+    cancel: &CancelSignal,
     deadline: Instant,
 ) -> Result<String, UpdateCheckError> {
     let mut body = Vec::new();
-    let mut chunk = [0u8; 16 * 1024];
     loop {
         set_timeouts(request.0, cancel, deadline)?;
-        let mut read = 0u32;
+        completion.arm();
+        if unsafe { WinHttpQueryDataAvailable(request.0, ptr::null_mut()) } == 0 {
+            return Err(network_error(NetworkStage::ReadResponse, cancel, deadline));
+        }
+        let available = completion.wait_value(
+            WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE,
+            cancel,
+            deadline,
+            NetworkStage::ReadResponse,
+        )?;
+        if available == 0 {
+            break;
+        }
+        if body
+            .len()
+            .saturating_add(usize::try_from(available).unwrap_or(usize::MAX))
+            > MAX_RESPONSE_BYTES
+        {
+            return Err(UpdateCheckError::ResponseTooLarge);
+        }
+        let to_read = usize::try_from(available)
+            .unwrap_or(READ_BUFFER_BYTES)
+            .min(READ_BUFFER_BYTES);
+        completion.arm();
         if unsafe {
             WinHttpReadData(
                 request.0,
-                chunk.as_mut_ptr().cast::<c_void>(),
-                u32::try_from(chunk.len()).unwrap_or(0),
-                &raw mut read,
+                completion.buffer_pointer(),
+                u32::try_from(to_read).unwrap_or(0),
+                ptr::null_mut(),
             )
         } == 0
         {
             return Err(network_error(NetworkStage::ReadResponse, cancel, deadline));
         }
-        ensure_active(cancel, deadline)?;
-        let read = usize::try_from(read).unwrap_or(0);
+        let read = usize::try_from(completion.wait_value(
+            WINHTTP_CALLBACK_STATUS_READ_COMPLETE,
+            cancel,
+            deadline,
+            NetworkStage::ReadResponse,
+        )?)
+        .unwrap_or(0)
+        .min(to_read);
         if read == 0 {
-            break;
+            return Err(UpdateCheckError::Transport);
         }
         if body.len().saturating_add(read) > MAX_RESPONSE_BYTES {
             return Err(UpdateCheckError::ResponseTooLarge);
         }
-        body.extend_from_slice(&chunk[..read]);
+        body.extend_from_slice(completion.read_bytes(read));
     }
     String::from_utf8(body).map_err(|_| UpdateCheckError::InvalidUtf8)
 }
@@ -391,7 +589,7 @@ impl UpdateCheckError {
                 "更新伺服器傳回了 HTTP {status}。",
                 "The release API returned HTTP {status}.",
                 "リリース API が HTTP {status} を返しました。",
-                "릴리스 API가 HTTP {status}를 반환했습니다.",
+                "릴리스 API가 HTTP {status} 응답을 반환했습니다.",
             )
             .replace("{status}", &status.to_string()),
             Self::ResponseTooLarge => phrase(
@@ -630,6 +828,195 @@ fn wide(value: &str) -> Vec<u16> {
     crate::native::wide(value)
 }
 
+struct Completion {
+    event: Event,
+    status: AtomicU32,
+    error: AtomicU32,
+    value: AtomicU32,
+    // WinHttpReadData may still write this buffer after cancellation returns.
+    // The callback context keeps the allocation alive through HANDLE_CLOSING.
+    buffer: UnsafeCell<[u8; READ_BUFFER_BYTES]>,
+}
+
+// The private control flow performs one WinHTTP operation at a time. The
+// callback publishes completion with release ordering before the waiter reads
+// the buffer, and any cancelled read keeps the allocation alive until closing.
+unsafe impl Sync for Completion {}
+
+impl Completion {
+    fn new(cancel: &CancelSignal, deadline: Instant) -> Result<Self, UpdateCheckError> {
+        ensure_active(cancel, deadline)?;
+        let event = Event(unsafe { CreateEventW(ptr::null(), 0, 0, ptr::null()) });
+        if event.0.is_null() {
+            return Err(network_error(
+                NetworkStage::ConfigureRequest,
+                cancel,
+                deadline,
+            ));
+        }
+        Ok(Self {
+            event,
+            status: AtomicU32::new(0),
+            error: AtomicU32::new(0),
+            value: AtomicU32::new(0),
+            buffer: UnsafeCell::new([0; READ_BUFFER_BYTES]),
+        })
+    }
+
+    fn buffer_pointer(&self) -> *mut c_void {
+        self.buffer.get().cast()
+    }
+
+    fn read_bytes(&self, length: usize) -> &[u8] {
+        debug_assert!(length <= READ_BUFFER_BYTES);
+        // SAFETY: wait_value acquired READ_COMPLETE before this call, and no
+        // WinHTTP read is started again until the returned slice is consumed.
+        let buffer = unsafe { &*self.buffer.get() };
+        &buffer[..length]
+    }
+
+    fn arm(&self) {
+        self.status.store(0, Ordering::Relaxed);
+        self.error.store(0, Ordering::Relaxed);
+        self.value.store(0, Ordering::Relaxed);
+        unsafe {
+            ResetEvent(self.event.0);
+        }
+    }
+
+    fn wait(
+        &self,
+        expected: u32,
+        cancel: &CancelSignal,
+        deadline: Instant,
+        stage: NetworkStage,
+    ) -> Result<(), UpdateCheckError> {
+        self.wait_value(expected, cancel, deadline, stage)
+            .map(|_| ())
+    }
+
+    fn wait_value(
+        &self,
+        expected: u32,
+        cancel: &CancelSignal,
+        deadline: Instant,
+        stage: NetworkStage,
+    ) -> Result<u32, UpdateCheckError> {
+        loop {
+            ensure_active(cancel, deadline)?;
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let timeout = u32::try_from(remaining.as_millis().max(1)).unwrap_or(u32::MAX);
+            let handles = [self.event.0, cancel.event()];
+            let result = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, timeout) };
+            if result == WAIT_CANCELLED {
+                return Err(UpdateCheckError::Cancelled);
+            }
+            if result == WAIT_OBJECT_0 {
+                ensure_active(cancel, deadline)?;
+                let status = self.status.load(Ordering::Acquire);
+                if status == expected {
+                    return Ok(self.value.load(Ordering::Acquire));
+                }
+                if status == WINHTTP_CALLBACK_STATUS_REQUEST_ERROR {
+                    let code = self.error.load(Ordering::Relaxed);
+                    let code = i32::try_from(code).unwrap_or(-1);
+                    return Err(network_error_code(stage, cancel, deadline, code));
+                }
+                return Err(UpdateCheckError::Transport);
+            }
+            if result != WAIT_TIMEOUT {
+                return Err(network_error(stage, cancel, deadline));
+            }
+        }
+    }
+}
+
+struct Event(*mut c_void);
+
+// Win32 handles can be released from the WinHTTP teardown thread.
+unsafe impl Send for Event {}
+
+impl Drop for Event {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+#[repr(C)]
+struct WinHttpAsyncResult {
+    api: usize,
+    error: u32,
+}
+
+type WinHttpStatusCallback =
+    unsafe extern "system" fn(HInternet, *mut c_void, u32, *mut c_void, u32);
+
+unsafe extern "system" fn http_status_callback(
+    _handle: HInternet,
+    context: *mut c_void,
+    status: u32,
+    info: *mut c_void,
+    info_length: u32,
+) {
+    if context.is_null() {
+        return;
+    }
+    if status == WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING {
+        // Release the strong reference reserved for the request context.
+        unsafe {
+            drop(Arc::from_raw(context.cast::<Completion>()));
+        }
+        return;
+    }
+    let completion = unsafe { &*context.cast::<Completion>() };
+    let mut published_status = status;
+    match status {
+        WINHTTP_CALLBACK_STATUS_REQUEST_ERROR => {
+            let mut code = 0_u32;
+            if !info.is_null()
+                && usize::try_from(info_length).unwrap_or(0) >= mem::size_of::<WinHttpAsyncResult>()
+            {
+                code = unsafe { info.cast::<WinHttpAsyncResult>().read_unaligned().error };
+            }
+            completion.error.store(code, Ordering::Relaxed);
+        }
+        WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE => {
+            let value = if info.is_null()
+                || usize::try_from(info_length).unwrap_or(0) < mem::size_of::<u32>()
+            {
+                0
+            } else {
+                unsafe { info.cast::<u32>().read_unaligned() }
+            };
+            completion.value.store(value, Ordering::Relaxed);
+        }
+        WINHTTP_CALLBACK_STATUS_READ_COMPLETE => {
+            let length = usize::try_from(info_length).unwrap_or(usize::MAX);
+            if length == 0 {
+                completion.value.store(0, Ordering::Relaxed);
+            } else if length <= READ_BUFFER_BYTES && info == completion.buffer_pointer() {
+                completion
+                    .value
+                    .store(u32::try_from(length).unwrap_or(0), Ordering::Relaxed);
+            } else {
+                completion
+                    .error
+                    .store(ERROR_INVALID_DATA, Ordering::Relaxed);
+                published_status = WINHTTP_CALLBACK_STATUS_REQUEST_ERROR;
+            }
+        }
+        _ => {}
+    }
+    completion.status.store(published_status, Ordering::Release);
+    unsafe {
+        SetEvent(completion.event.0);
+    }
+}
+
 struct Session(*mut c_void);
 impl Drop for Session {
     fn drop(&mut self) {
@@ -722,6 +1109,42 @@ unsafe extern "system" {
     ) -> i32;
     fn WinHttpSetOption(handle: HInternet, option: u32, buffer: *const c_void, length: u32) -> i32;
     fn WinHttpCloseHandle(handle: HInternet) -> i32;
+    fn WinHttpSetStatusCallback(
+        handle: HInternet,
+        callback: Option<WinHttpStatusCallback>,
+        notification_flags: u32,
+        reserved: usize,
+    ) -> usize;
+    fn WinHttpQueryDataAvailable(request: HInternet, bytes_available: *mut u32) -> i32;
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn CreateEventW(
+        attributes: *const c_void,
+        manual_reset: i32,
+        initial_state: i32,
+        name: *const u16,
+    ) -> *mut c_void;
+    fn ResetEvent(event: *mut c_void) -> i32;
+    fn SetEvent(event: *mut c_void) -> i32;
+    fn WaitForMultipleObjects(
+        handle_count: u32,
+        handles: *const *mut c_void,
+        wait_all: i32,
+        milliseconds: u32,
+    ) -> u32;
+    fn CloseHandle(handle: *mut c_void) -> i32;
+    fn GetModuleHandleW(module_name: *const u16) -> *mut c_void;
+    fn FormatMessageW(
+        flags: u32,
+        source: *const c_void,
+        message_id: u32,
+        language_id: u32,
+        buffer: *mut u16,
+        size: u32,
+        arguments: *const *mut c_void,
+    ) -> u32;
 }
 
 #[cfg(test)]
@@ -747,12 +1170,13 @@ mod tests {
 
     #[test]
     fn a_cancelled_or_expired_check_exits_before_network_setup() {
-        let cancelled = AtomicBool::new(true);
+        let cancelled = CancelSignal::new().unwrap();
+        cancelled.cancel();
         assert!(matches!(
             check_with_timeout(&cancelled, CHECK_TIMEOUT),
             Err(UpdateCheckError::Cancelled)
         ));
-        let active = AtomicBool::new(false);
+        let active = CancelSignal::new().unwrap();
         assert!(matches!(
             check_with_timeout(&active, Duration::ZERO),
             Err(UpdateCheckError::Timeout)
@@ -761,7 +1185,7 @@ mod tests {
 
     #[test]
     fn configured_response_timeout_never_exceeds_remaining_budget() {
-        let active = AtomicBool::new(false);
+        let active = CancelSignal::new().unwrap();
         let short = Instant::now() + Duration::from_millis(250);
         let timeout = remaining_timeout_ms(&active, short).unwrap();
         assert!((1..=250).contains(&timeout));
@@ -779,6 +1203,142 @@ mod tests {
             assert_eq!(resolve + connect, timeout);
             assert!(resolve > 0 && connect > 0);
         }
+    }
+
+    #[test]
+    fn cancellation_interrupts_an_async_wait_before_the_deadline() {
+        let cancel = CancelSignal::new().unwrap();
+        let completion = Completion::new(&cancel, Instant::now() + Duration::from_secs(5)).unwrap();
+        let flag = cancel.clone();
+        let signal = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(25));
+            flag.cancel();
+        });
+        completion.arm();
+        let started = Instant::now();
+        let result = completion.wait(
+            WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE,
+            &cancel,
+            Instant::now() + Duration::from_secs(5),
+            NetworkStage::ReceiveResponse,
+        );
+        signal.join().unwrap();
+        assert!(matches!(result, Err(UpdateCheckError::Cancelled)));
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn async_callback_publishes_request_errors_before_waking_the_waiter() {
+        let cancel = CancelSignal::new().unwrap();
+        let completion = Completion::new(&cancel, Instant::now() + Duration::from_secs(2)).unwrap();
+        completion.arm();
+        let mut failure = WinHttpAsyncResult {
+            api: 3,
+            error: u32::try_from(ERROR_WINHTTP_TIMEOUT).unwrap(),
+        };
+        let context = ptr::from_mut(&mut failure).cast::<c_void>();
+        unsafe {
+            http_status_callback(
+                ptr::null_mut(),
+                ptr::from_ref(&completion).cast_mut().cast(),
+                WINHTTP_CALLBACK_STATUS_REQUEST_ERROR,
+                context,
+                u32::try_from(size_of::<WinHttpAsyncResult>()).unwrap(),
+            );
+        }
+        let result = completion.wait(
+            WINHTTP_CALLBACK_STATUS_READ_COMPLETE,
+            &cancel,
+            Instant::now() + Duration::from_secs(2),
+            NetworkStage::ReadResponse,
+        );
+        assert!(matches!(result, Err(UpdateCheckError::Timeout)));
+    }
+
+    #[test]
+    fn handle_closing_releases_the_owned_callback_context() {
+        let completion = Arc::new(
+            Completion::new(
+                &CancelSignal::new().unwrap(),
+                Instant::now() + Duration::from_secs(2),
+            )
+            .unwrap(),
+        );
+        let raw = Arc::as_ptr(&completion);
+        unsafe {
+            Arc::increment_strong_count(raw);
+            http_status_callback(
+                ptr::null_mut(),
+                raw.cast_mut().cast(),
+                WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING,
+                ptr::null_mut(),
+                0,
+            );
+        }
+        assert_eq!(Arc::strong_count(&completion), 1);
+    }
+
+    #[test]
+    fn read_completion_reports_payload_length_and_rejects_foreign_buffers() {
+        let cancel = CancelSignal::new().unwrap();
+        let completion = Completion::new(&cancel, Instant::now() + Duration::from_secs(2)).unwrap();
+        let mut payload = [9_u8, 0, 0, 0, 7, 8];
+        completion.arm();
+        unsafe {
+            http_status_callback(
+                ptr::null_mut(),
+                ptr::from_ref(&completion).cast_mut().cast(),
+                WINHTTP_CALLBACK_STATUS_READ_COMPLETE,
+                payload.as_mut_ptr().cast(),
+                u32::try_from(payload.len()).unwrap(),
+            );
+        }
+        let result = completion.wait_value(
+            WINHTTP_CALLBACK_STATUS_READ_COMPLETE,
+            &cancel,
+            Instant::now() + Duration::from_secs(2),
+            NetworkStage::ReadResponse,
+        );
+        assert!(matches!(
+            result,
+            Err(UpdateCheckError::Network { code: Some(13), .. })
+        ));
+
+        completion.arm();
+        let buffer = completion.buffer_pointer().cast::<u8>();
+        unsafe {
+            ptr::copy_nonoverlapping(payload.as_ptr(), buffer, payload.len());
+            http_status_callback(
+                ptr::null_mut(),
+                ptr::from_ref(&completion).cast_mut().cast(),
+                WINHTTP_CALLBACK_STATUS_READ_COMPLETE,
+                buffer.cast(),
+                u32::try_from(payload.len()).unwrap(),
+            );
+        }
+        assert_eq!(
+            completion
+                .wait_value(
+                    WINHTTP_CALLBACK_STATUS_READ_COMPLETE,
+                    &cancel,
+                    Instant::now() + Duration::from_secs(2),
+                    NetworkStage::ReadResponse,
+                )
+                .unwrap(),
+            u32::try_from(payload.len()).unwrap()
+        );
+        assert_eq!(completion.read_bytes(payload.len()), payload);
+    }
+
+    #[test]
+    fn winhttp_errors_use_the_winhttp_message_table() {
+        let detail = network_error_detail(ERROR_WINHTTP_TIMEOUT);
+        assert!(detail.starts_with("12002: "));
+        assert!(detail.len() > "12002: ".len());
+        assert_ne!(
+            detail,
+            std::io::Error::from_raw_os_error(ERROR_WINHTTP_TIMEOUT).to_string()
+        );
     }
 
     #[test]
@@ -802,6 +1362,11 @@ mod tests {
         let rate = UpdateCheckError::Http(429).localized(Lang::En);
         assert!(rate.contains("429"));
         assert!(rate.contains("rate-limited"));
+        assert!(
+            UpdateCheckError::Http(403)
+                .localized(Lang::Ko)
+                .contains("HTTP 403 응답")
+        );
         assert!(
             UpdateCheckError::Cancelled
                 .localized(Lang::Ja)

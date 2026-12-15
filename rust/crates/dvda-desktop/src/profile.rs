@@ -77,7 +77,7 @@ pub(crate) struct ProfileForm {
     pub group_limit: String,
     pub keep_files: bool,
     pub audio_mode: i32,
-    pub rate_index: i32,
+    pub sample_rate_value: i64,
     pub bits_value: i32,
     pub dither: bool,
     pub import_folder: String,
@@ -99,7 +99,14 @@ impl ProfileForm {
             "external" => 2,
             _ => 0,
         };
-        let rate = options.integer("MlpSampleRate");
+        // The evaluator defaults malformed integers to 48 kHz. Preserve invalid
+        // input until the desktop has had a chance to report the problem.
+        let rate = raw_or_environment(&raw, "DVDA_MLP_SAMPLE_RATE");
+        let rate = match rate.trim() {
+            "" => options.integer("MlpSampleRate"),
+            value if value.eq_ignore_ascii_case("auto") => options.integer("MlpSampleRate"),
+            value => value.parse().unwrap_or_default(),
+        };
         let bits = options.integer("MlpBits");
         Self {
             theme_mode: parse_theme_mode(&raw_or_environment(&raw, "DVDA_UI_THEME")),
@@ -116,10 +123,7 @@ impl ProfileForm {
             group_limit: options.integer("GroupTrackLimit").to_string(),
             keep_files: options.boolean("KeepTemporary") || options.boolean("KeepIntermediate"),
             audio_mode: mode,
-            rate_index: SAMPLE_RATES
-                .iter()
-                .position(|value| *value == rate)
-                .map_or(0, |index| i32::try_from(index).unwrap_or(0)),
+            sample_rate_value: rate,
             bits_value: i32::try_from(bits).unwrap_or_default(),
             dither: options.boolean("Dither16"),
             import_folder: raw_or_environment(&raw, "DVDA_MLP_EXTERNAL_DIR"),
@@ -150,7 +154,10 @@ impl ProfileForm {
             group_limit: window.get_group_limit().into(),
             keep_files: window.get_keep_files(),
             audio_mode: window.get_audio_mode(),
-            rate_index: window.get_rate_index(),
+            sample_rate_value: usize::try_from(window.get_rate_index())
+                .ok()
+                .and_then(|index| SAMPLE_RATES.get(index).copied())
+                .unwrap_or_default(),
             bits_value: window.get_bits_value(),
             dither: window.get_dither(),
             import_folder: window.get_import_folder().into(),
@@ -177,7 +184,12 @@ impl ProfileForm {
         window.set_group_limit(self.group_limit.as_str().into());
         window.set_keep_files(self.keep_files);
         window.set_audio_mode(self.audio_mode);
-        window.set_rate_index(self.rate_index);
+        let rate_index = SAMPLE_RATES
+            .iter()
+            .position(|rate| *rate == self.sample_rate_value)
+            .and_then(|index| i32::try_from(index).ok())
+            .unwrap_or(-1);
+        window.set_rate_index(rate_index);
         window.set_bits_value(self.bits_value);
         window.set_dither(self.dither);
         window.set_import_folder(self.import_folder.as_str().into());
@@ -194,37 +206,22 @@ impl ProfileForm {
         window.set_font_kr(self.font_kr.as_str().into());
     }
 
-    pub(crate) fn sample_rate(&self) -> i64 {
-        SAMPLE_RATES
-            .get(usize::try_from(self.rate_index.max(0)).unwrap_or(0))
-            .copied()
-            .unwrap_or(SAMPLE_RATES[0])
-    }
-
     pub(crate) fn bits(&self) -> i64 {
         i64::from(self.bits_value)
     }
 
-    pub(crate) fn validate_depth(&self) -> Result<(), &'static str> {
-        let allowed = if self.audio_mode == 1 {
-            dvda_core::profile::LPCM_BITS
-        } else {
-            dvda_core::profile::MLP_BITS
-        };
-        if allowed.contains(&self.bits()) {
-            Ok(())
-        } else {
-            Err("invalid_bits")
-        }
+    pub(crate) fn audio_issue(&self) -> Option<&'static str> {
+        dvda_core::profile::validate_audio(
+            self.sample_rate_value,
+            self.bits(),
+            self.audio_mode == 1,
+        )
+        .map(|issue| issue.code)
     }
 
     pub(crate) fn validate(&self, lang: Lang, for_task: bool) -> Result<(), String> {
-        if let Some(issue) = dvda_core::profile::validate_audio(
-            self.sample_rate(),
-            self.bits(),
-            self.audio_mode == 1,
-        ) {
-            return Err(tr(lang, issue.code).into());
+        if let Some(issue) = self.audio_issue() {
+            return Err(tr(lang, issue).into());
         }
         if for_task {
             for (value, key, input) in [
@@ -384,7 +381,7 @@ impl ProfileForm {
             }),
         );
         put("MlpExternalDirectory", json!(self.import_folder.trim()));
-        put("MlpSampleRate", json!(self.sample_rate()));
+        put("MlpSampleRate", json!(self.sample_rate_value));
         put("MlpBits", json!(self.bits()));
         put("Dither16", json!(self.dither));
         put("MenuEnabled", json!(self.menu_enabled));
@@ -500,9 +497,51 @@ pub(crate) fn normalized_profile_path(value: &str) -> PathBuf {
     path
 }
 
+/// Retry only writes to the implicit settings file. A user-selected path must
+/// either receive the requested file or report the original error.
+pub(crate) fn save_default_profile(
+    save: impl Fn(&Path) -> Result<(), String>,
+) -> Result<PathBuf, String> {
+    let primary = dvda_core::app::default_profile_path();
+    save_with_fallback(primary, dvda_core::app::local_profile_path(), save)
+}
+
+fn save_with_fallback(
+    primary: PathBuf,
+    local: Option<PathBuf>,
+    save: impl Fn(&Path) -> Result<(), String>,
+) -> Result<PathBuf, String> {
+    let Err(first) = save(&primary) else {
+        return Ok(primary);
+    };
+    let Some(fallback) = local.filter(|path| *path != primary) else {
+        return Err(first);
+    };
+    save(&fallback).map_err(|second| format!("{first}\n{second}"))?;
+    Ok(fallback)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_profile_retries_the_user_path_only_on_failure() {
+        let adjacent = PathBuf::from("program/settings.json");
+        let local = PathBuf::from("user/settings.json");
+        let saved = save_with_fallback(adjacent.clone(), Some(local.clone()), |path| {
+            if path == adjacent {
+                Err("read-only".into())
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(saved.unwrap(), local);
+        assert_eq!(
+            save_with_fallback(adjacent.clone(), Some(local), |_| Ok(())).unwrap(),
+            adjacent
+        );
+    }
 
     #[test]
     fn profile_path_defaults_and_adds_json_extension() {
@@ -566,6 +605,16 @@ mod tests {
         let path = root.join("profile.json");
         fs::write(&path, r#"{"Version":1,"Language":"en","Values":{}}"#).unwrap();
         let base = AppOptions::load(Some(&path)).unwrap();
+        let broken = base
+            .with_profile_values(Map::from_iter([(
+                "DVDA_MLP_SAMPLE_RATE".into(),
+                json!("32000"),
+            )]))
+            .unwrap();
+        let unsupported = ProfileForm::from_options(&broken);
+        assert_eq!(unsupported.sample_rate_value, 32_000);
+        assert_eq!(unsupported.audio_issue(), Some("invalid_sample_rate"));
+        assert!(unsupported.save(&path, Some(&broken), Lang::En).is_err());
         let mut form = ProfileForm::from_options(&base);
         assert_eq!(form.theme_mode, 0);
         form.theme_mode = 2;
@@ -575,7 +624,7 @@ mod tests {
         form.capacity_index = 1;
         form.group_limit = "42".into();
         form.audio_mode = 1;
-        form.rate_index = 1;
+        form.sample_rate_value = 48_000;
         form.bits_value = 24;
         form.dither = false;
         form.menu_enabled = false;
@@ -593,7 +642,7 @@ mod tests {
         assert_eq!(loaded.capacity_index, 1);
         assert_eq!(loaded.group_limit, "42");
         assert_eq!(loaded.audio_mode, 1);
-        assert_eq!(loaded.sample_rate(), 48_000);
+        assert_eq!(loaded.sample_rate_value, 48_000);
         assert_eq!(loaded.bits(), 24);
         assert!(!loaded.dither);
         assert!(!loaded.menu_enabled);
