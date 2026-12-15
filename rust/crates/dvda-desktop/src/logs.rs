@@ -22,12 +22,21 @@ use slint::{Model, SharedString, VecModel};
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum LogMessage {
     Text(String),
+    Export { path: PathBuf, incomplete: bool },
 }
 
 impl LogMessage {
-    fn plain(&self, _lang: Lang) -> std::borrow::Cow<'_, str> {
+    fn plain(&self, lang: Lang) -> std::borrow::Cow<'_, str> {
         match self {
             Self::Text(text) => text.as_str().into(),
+            Self::Export { path, incomplete } => {
+                let key = if *incomplete {
+                    "log_exported_partial"
+                } else {
+                    "log_exported"
+                };
+                format!("{}: {}", tr(lang, key), path.display()).into()
+            }
         }
     }
 }
@@ -236,6 +245,7 @@ impl RenderedCache {
             let text = match &line.message {
                 LogMessage::Text(raw) if self.detail => localized_detail(self.lang, raw),
                 LogMessage::Text(raw) => summary(self.lang, raw, line.force_summary),
+                LogMessage::Export { .. } => line.message.plain(self.lang).into_owned(),
             };
             if text.is_empty() {
                 continue;
@@ -331,6 +341,23 @@ impl LogStore {
         self.extend(batch);
     }
 
+    pub(crate) fn push_export(&mut self, path: PathBuf, incomplete: bool, lang: Lang) -> String {
+        let message = LogMessage::Export { path, incomplete };
+        let text = message.plain(lang).into_owned();
+        let (hour, minute, second) = native::local_time();
+        let timestamp = format!("{hour:02}:{minute:02}:{second:02}");
+        self.writer.lock().write(&timestamp, &text, incomplete);
+        self.problem_count += usize::from(incomplete);
+        self.activity = Some(message.clone());
+        self.lines.push(LogLine {
+            message,
+            problem: incomplete,
+            timestamp,
+            force_summary: true,
+        });
+        text
+    }
+
     pub(crate) fn update_view(
         &mut self,
         lang: Lang,
@@ -418,6 +445,7 @@ impl LogStore {
         match &self.activity {
             None => String::new(),
             Some(LogMessage::Text(raw)) => summary(lang, raw, true),
+            Some(message @ LogMessage::Export { .. }) => message.plain(lang).into_owned(),
         }
     }
 
@@ -864,6 +892,27 @@ mod tests {
         logs.clear_view();
         logs.push_status(tr(Lang::Zh, "advice_timeout"), false);
         assert_eq!(logs.activity_text(Lang::En), tr(Lang::En, "advice_timeout"));
+    }
+
+    #[test]
+    fn export_notices_keep_their_path_and_severity_across_languages() {
+        let path = PathBuf::from(r"C:\error\日志 [copy].txt");
+        for (incomplete, key) in [(false, "log_exported"), (true, "log_exported_partial")] {
+            let mut logs = LogStore::new();
+            let notice = logs.push_export(path.clone(), incomplete, Lang::Zh);
+            assert_eq!(notice, format!("{}: {}", tr(Lang::Zh, key), path.display()));
+            assert_eq!(logs.problem_count, usize::from(incomplete));
+            for lang in [Lang::En, Lang::ZhHant, Lang::Ja, Lang::Ko, Lang::Zh] {
+                let expected = format!("{}: {}", tr(lang, key), path.display());
+                assert_eq!(logs.activity_text(lang), expected);
+                assert!(logs.render(lang, true, false).contains(&expected));
+                assert!(logs.render(lang, false, false).contains(&expected));
+                assert_eq!(
+                    logs.render(lang, false, true).contains(&expected),
+                    incomplete
+                );
+            }
+        }
     }
 
     #[test]

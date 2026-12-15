@@ -44,6 +44,20 @@ impl AppOptions {
     /// # Errors
     /// Returns an error for unreadable or invalid profiles, invalid path overrides, or unavailable runtime components.
     pub fn load(config_path: Option<&Path>) -> Result<Self, String> {
+        let default = config_path.is_none().then(default_profile_path);
+        Self::load_with_default(config_path, default.as_deref())
+    }
+
+    /// Load a named profile or a previously selected session default.
+    /// A missing default is normal on first launch.
+    ///
+    /// # Errors
+    /// Returns an error for an unavailable explicit profile or an unreadable
+    /// or invalid configuration.
+    pub fn load_with_default(
+        config_path: Option<&Path>,
+        default: Option<&Path>,
+    ) -> Result<Self, String> {
         let executable_directory = crate::runtime::directory()
             .map(Path::to_owned)
             .or_else(|| {
@@ -52,13 +66,19 @@ impl AppOptions {
                     .and_then(|path| path.parent().map(Path::to_owned))
             })
             .unwrap_or_else(|| PathBuf::from("."));
-        let selected = config_path
-            .map(Path::to_owned)
-            .or_else(|| Some(default_profile_path()))
-            .filter(|path| path.is_file());
-        if let Some(path) = config_path.filter(|path| !path.is_file()) {
-            return Err(format!("Profile does not exist: {}", path.display()));
-        }
+        let selected = match config_path.or(default) {
+            Some(path)
+                if path
+                    .try_exists()
+                    .map_err(|error| format!("{}: {error}", path.display()))? =>
+            {
+                Some(path.to_owned())
+            }
+            Some(path) if config_path.is_some() => {
+                return Err(format!("Profile does not exist: {}", path.display()));
+            }
+            _ => None,
+        };
         let local_app_data = env::var("LOCALAPPDATA")
             .or_else(|_| env::var("HOME"))
             .unwrap_or_else(|_| executable_directory.to_string_lossy().into_owned());
@@ -879,13 +899,18 @@ pub fn default_profile_path() -> PathBuf {
         .and_then(|path| path.parent().map(Path::to_owned))
         .unwrap_or_else(|| PathBuf::from("."));
     let portable = base.join("settings.json");
-    if let Some(local) = local_profile_path()
-        && local.is_file()
-        && (!portable.is_file() || !can_replace_profile(&portable))
-    {
-        return local;
+    preferred_profile_path(portable, local_profile_path())
+}
+
+fn preferred_profile_path(portable: PathBuf, local: Option<PathBuf>) -> PathBuf {
+    let Some(local) = local.filter(|path| path.is_file()) else {
+        return portable;
+    };
+    if matches!(portable.try_exists(), Ok(false)) || portable_profile_is_read_only(&portable) {
+        local
+    } else {
+        portable
     }
-    portable
 }
 
 /// Per-user settings for Windows installations whose program directory is read-only.
@@ -900,22 +925,29 @@ pub fn local_profile_path() -> Option<PathBuf> {
         })
 }
 
-fn can_replace_profile(path: &Path) -> bool {
+fn is_read_only_error(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
+    ) || (cfg!(windows) && error.raw_os_error() == Some(19))
+}
+
+fn portable_profile_is_read_only(path: &Path) -> bool {
+    let metadata = match std::fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) => return is_read_only_error(&error),
+    };
+    if metadata.permissions().readonly() {
+        return true;
+    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
         const DELETE: u32 = 0x0001_0000;
         const FILE_ADD_FILE: u32 = 2;
         const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-        if std::fs::metadata(path).map_or(true, |metadata| metadata.permissions().readonly()) {
-            return false;
-        }
-        if std::fs::OpenOptions::new()
-            .access_mode(DELETE)
-            .open(path)
-            .is_err()
-        {
-            return false;
+        if let Err(error) = std::fs::OpenOptions::new().access_mode(DELETE).open(path) {
+            return is_read_only_error(&error);
         }
         // Saving replaces the file atomically, which also requires permission to
         // create a temporary sibling. Query the directory without creating files.
@@ -923,17 +955,24 @@ fn can_replace_profile(path: &Path) -> bool {
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
         {
-            return std::fs::OpenOptions::new()
+            return match std::fs::OpenOptions::new()
                 .access_mode(FILE_ADD_FILE)
                 .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
                 .open(parent)
-                .is_ok();
+            {
+                Ok(_) => false,
+                Err(error) => is_read_only_error(&error),
+            };
         }
-        true
+        false
     }
     #[cfg(not(windows))]
     {
-        std::fs::OpenOptions::new().write(true).open(path).is_ok()
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .err()
+            .is_some_and(|error| is_read_only_error(&error))
     }
 }
 
@@ -1104,23 +1143,13 @@ impl ProfileSaveError {
     }
 }
 
-fn is_permission_os_error(code: i32) -> bool {
-    let error = std::io::Error::from_raw_os_error(code);
-    if matches!(
-        error.kind(),
-        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
-    ) {
-        return true;
+fn permission_failure(path: &Path, code: i32) -> bool {
+    if cfg!(windows) && code == 5 {
+        // MoveFileExW may also report ACCESS_DENIED when a reader denies
+        // delete sharing. A failed replace alone cannot establish read-only access.
+        return matches!(path.try_exists(), Ok(false)) || portable_profile_is_read_only(path);
     }
-    #[cfg(windows)]
-    {
-        // ERROR_ACCESS_DENIED (5), ERROR_WRITE_PROTECT (19)
-        matches!(code, 5 | 19)
-    }
-    #[cfg(not(windows))]
-    {
-        false
-    }
+    is_read_only_error(&std::io::Error::from_raw_os_error(code))
 }
 
 /// # Errors
@@ -1179,7 +1208,7 @@ fn write_profile(
             .or_else(|| os_code.map(|code| std::io::Error::from_raw_os_error(code).to_string()))
             .unwrap_or_else(|| "Cannot write profile".into());
         let message = format!("Cannot save profile {}: {detail}", path.display());
-        if os_code.is_some_and(is_permission_os_error) {
+        if os_code.is_some_and(|code| permission_failure(path, code)) {
             return Err(ProfileSaveError::Permission(message));
         }
         return Err(ProfileSaveError::Other(message));
@@ -1625,5 +1654,81 @@ mod tests {
             scope.progress(50, 100);
         }
         assert_eq!(capture.0, [(100, 10_000), (5050, 10_000)]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sharing_errors_are_not_misclassified_as_read_only_media() {
+        assert!(is_read_only_error(&std::io::Error::from_raw_os_error(5)));
+        assert!(is_read_only_error(&std::io::Error::from_raw_os_error(19)));
+        assert!(!is_read_only_error(&std::io::Error::from_raw_os_error(32)));
+        assert!(!is_read_only_error(&std::io::Error::from_raw_os_error(33)));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn shared_or_read_only_portable_settings_do_not_flip_session_path() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+        const FILE_SHARE_WRITE: u32 = 2;
+
+        let root = env::temp_dir().join(format!(
+            "dvda-profile-path-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let portable = root.join("settings.json");
+        let local = root.join("local-settings.json");
+        std::fs::write(&portable, "{}").unwrap();
+        std::fs::write(&local, "{}").unwrap();
+
+        // A reader that permits read/write but denies delete is a temporary
+        // sharing conflict, not evidence that the installation is read-only.
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(&portable)
+            .unwrap();
+        assert!(!portable_profile_is_read_only(&portable));
+        assert_eq!(
+            preferred_profile_path(portable.clone(), Some(local.clone())),
+            portable
+        );
+        let blocked = save_profile_checked(&portable, &Map::new(), "en").unwrap_err();
+        assert!(!blocked.is_permission(), "{blocked:?}");
+        assert_eq!(std::fs::read_to_string(&portable).unwrap(), "{}");
+        drop(held);
+        save_profile_checked(&portable, &Map::new(), "en").unwrap();
+        assert_eq!(std::fs::read_to_string(&local).unwrap(), "{}");
+
+        // Deny replacement. An unchanged autosave needs only read access.
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(&portable)
+            .unwrap();
+        autosave_profile(&portable, &Map::new(), "en").unwrap();
+        let blocked = autosave_profile(&portable, &Map::new(), "ja").unwrap_err();
+        assert!(!blocked.is_permission(), "{blocked:?}");
+        drop(held);
+
+        let original = std::fs::metadata(&portable).unwrap().permissions();
+        let mut read_only = original.clone();
+        read_only.set_readonly(true);
+        std::fs::set_permissions(&portable, read_only).unwrap();
+        assert!(portable_profile_is_read_only(&portable));
+        let denied = save_profile_checked(&portable, &Map::new(), "en").unwrap_err();
+        assert!(denied.is_permission(), "{denied:?}");
+        assert_eq!(
+            preferred_profile_path(portable.clone(), Some(local.clone())),
+            local
+        );
+
+        std::fs::set_permissions(&portable, original).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

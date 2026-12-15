@@ -132,6 +132,7 @@ export component Button inherits Rectangle {
 // WinUI 3 Fluent 2 ToggleSwitch bound to live Windows accent tokens.
 export component Switch inherits Rectangle {
     in-out property <bool> checked: false;
+    out property <bool> has-focus: focus.has-focus;
     in property <string> text;
     in property <bool> enabled: true;
     callback toggled();
@@ -1239,6 +1240,18 @@ export component Expander inherits Rectangle {
     in property <bool> enabled: true;
     in-out property <bool> expanded: false;
     in property <bool> animated: true;
+    callback collapsing();
+
+    function toggle(keyboard: bool) {
+        if !root.enabled { return; }
+        if root.expanded {
+            // Commit editors before their enabled bindings observe the collapse.
+            root.collapsing();
+            header-focus.focus();
+        }
+        root.keyboard-focus = keyboard;
+        root.expanded = !root.expanded;
+    }
 
     private property <length> expanded-height: content.preferred-height;
     private property <float> expanded-progress: root.expanded ? 1.0 : 0.0;
@@ -1278,8 +1291,8 @@ export component Expander inherits Rectangle {
             accessible-enabled: root.enabled;
             accessible-expandable: true;
             accessible-expanded: root.expanded;
-            accessible-action-default => { if root.enabled { root.expanded = !root.expanded; } }
-            accessible-action-expand => { if root.enabled { root.expanded = !root.expanded; } }
+            accessible-action-default => { root.toggle(true); }
+            accessible-action-expand => { root.toggle(true); }
             background: !root.enabled
                 ? transparent
                 : (Theme.high-contrast && (header-touch.pressed || header-touch.has-hover)
@@ -1293,14 +1306,7 @@ export component Expander inherits Rectangle {
             header-touch := TouchArea {
                 enabled: root.enabled;
                 mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
-                clicked => {
-                    let next = !root.expanded;
-                    if !next {
-                        header-focus.focus();
-                        root.keyboard-focus = false;
-                    }
-                    root.expanded = next;
-                }
+                clicked => { root.toggle(false); }
             }
             header-focus := FocusScope {
                 enabled: root.enabled;
@@ -1310,14 +1316,14 @@ export component Expander inherits Rectangle {
                 focus-lost(_) => { root.keyboard-focus = false; }
                 key-pressed(event) => {
                     if !event.repeat && (event.text == Key.Return || event.text == " ") {
-                        root.keyboard-focus = true;
-                        root.expanded = !root.expanded;
+                        root.toggle(true);
                         return accept;
                     }
                     reject
                 }
             }
             if header-focus.has-focus && root.keyboard-focus : FocusRing {
+                border-color: Theme.high-contrast ? root.ink : Theme.focus-ring;
                 x: 1px;
                 y: 1px;
                 width: max(0px, parent.width - 2px);
@@ -1759,13 +1765,11 @@ export component NumberBox inherits HorizontalLayout {
     callback step(int);
     // Fired on Enter and focus loss so the host can clamp and canonicalize.
     callback committed();
-    out property <bool> has-focus: input.has-focus;
+    out property <bool> has-focus: input.has-focus || root.up-focused || root.down-focused;
     private property <bool> up-focused: false;
     private property <bool> down-focused: false;
     private property <bool> stepper-pressed: false;
-    private property <bool> engaged: input.has-focus
-        || root.stepper-pressed
-        || (root.show-spinners && (root.up-focused || root.down-focused));
+    private property <bool> engaged: root.has-focus || root.stepper-pressed;
 
     changed engaged => {
         if !root.engaged && root.enabled {
@@ -1878,6 +1882,8 @@ export component NumberBox inherits HorizontalLayout {
                     }
                 }
                 if up-focus.has-focus : FocusRing {
+                    border-color: Theme.high-contrast && (up-touch.pressed || up-touch.has-hover)
+                        ? (up-touch.pressed ? Theme.hc-highlight : Theme.hc-highlight-text) : Theme.focus-ring;
                     x: 0px;
                     y: 0px;
                     width: parent.width;
@@ -1941,6 +1947,8 @@ export component NumberBox inherits HorizontalLayout {
                     }
                 }
                 if down-focus.has-focus : FocusRing {
+                    border-color: Theme.high-contrast && (down-touch.pressed || down-touch.has-hover)
+                        ? (down-touch.pressed ? Theme.hc-highlight : Theme.hc-highlight-text) : Theme.focus-ring;
                     x: 0px;
                     y: 0px;
                     width: parent.width;
@@ -2137,6 +2145,15 @@ export component IconButton inherits Rectangle {
 
     private property <bool> keyboard-focus: false;
 
+    // Overlay navigation moves focus in code after Tab or Shift+Tab. Keep that
+    // keyboard path visible without showing the ring for pointer activation.
+    public function focus-keyboard() {
+        if root.enabled {
+            focus.focus();
+            root.keyboard-focus = true;
+        }
+    }
+
     accessible-role: button;
     accessible-label: root.label;
     accessible-enabled: root.enabled;
@@ -2156,7 +2173,10 @@ export component IconButton inherits Rectangle {
     touch := TouchArea {
         enabled: root.enabled;
         mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
-        clicked => { root.clicked(); }
+        clicked => {
+            root.keyboard-focus = false;
+            root.clicked();
+        }
     }
     focus := FocusScope {
         enabled: root.enabled;
@@ -2362,6 +2382,7 @@ export component NavItem inherits Rectangle {
     }
     forward-focus: focus;
     if focus.has-focus : FocusRing {
+        border-color: Theme.high-contrast ? root.ink : Theme.focus-ring;
         x: 1px;
         y: 1px;
         width: max(0px, parent.width - 2px);

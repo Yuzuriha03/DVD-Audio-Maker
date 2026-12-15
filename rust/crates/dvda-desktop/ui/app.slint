@@ -35,7 +35,7 @@ import {
     Switch,
 } from "components.slint";
 
-export { LogSelection, Theme }
+export { LogSelection, Theme, Severity }
 
 // A titled group of cards on a settings page.
 component Group inherits VerticalLayout {
@@ -254,6 +254,7 @@ export component AppWindow inherits Window {
     in-out property <bool> dialog-show-secondary: false;
     in-out property <bool> dialog-destructive: false;
     in-out property <string> toast-text: "";
+    in property <Severity> toast-severity: Severity.success;
     in-out property <bool> toast-visible: false;
 
     // Responsive NavigationView state with manual PaneToggleButton override
@@ -346,7 +347,7 @@ export component AppWindow inherits Window {
         if root.dialog-open {
             root.focus-dialog();
         } else if root.overlay-open {
-            nav-toggle.focus();
+            nav-toggle.focus-keyboard();
         } else {
             shortcut-focus.focus();
         }
@@ -392,7 +393,9 @@ export component AppWindow inherits Window {
             if !root.busy {
                 root.tracks-per-page = root.step-number(root.tracks-per-page, 1, 0);
             }
-            if tracks-per-page-box.has-focus && !root.dialog-open {
+            // All menu editors disappear together, including the number steppers
+            // and the font fields. Keep keyboard navigation on an enabled item.
+            if root.active-page == 2 && root.content-enabled && !root.nav-focused && !menu-switch.has-focus {
                 shortcut-focus.focus();
             }
         }
@@ -449,7 +452,7 @@ export component AppWindow inherits Window {
                     else if nav-task.has-focus { nav-menu.focus(); }
                     else if nav-menu.has-focus { nav-audio.focus(); }
                     else if nav-audio.has-focus { nav-start.focus(); }
-                    else if nav-start.has-focus { nav-toggle.focus(); }
+                    else if nav-start.has-focus { nav-toggle.focus-keyboard(); }
                     else { nav-about.focus(); }
                 } else {
                     if nav-toggle.has-focus { nav-start.focus(); }
@@ -458,7 +461,7 @@ export component AppWindow inherits Window {
                     else if nav-menu.has-focus { nav-task.focus(); }
                     else if nav-task.has-focus { nav-prefs.focus(); }
                     else if nav-prefs.has-focus { nav-about.focus(); }
-                    else { nav-toggle.focus(); }
+                    else { nav-toggle.focus-keyboard(); }
                 }
                 accept
             } else if event.modifiers.control && !event.repeat {
@@ -773,6 +776,7 @@ export component AppWindow inherits Window {
                         }
                         Group {
                             start-advanced := Expander {
+                                collapsing => { group-limit-box.commit(); }
                                 icon: @image-url("icons/settings.svg");
                                 title: root.lookup("advanced", root.language);
                                 description: root.lookup("advanced_desc_start", root.language);
@@ -988,7 +992,7 @@ export component AppWindow inherits Window {
                                     title: root.lookup("menu_enable", root.language);
                                     description: root.field-help("DVDA_MENU", root.language);
                                     enabled: root.form-enabled && root.active-page == 2;
-                                    Switch {
+                                    menu-switch := Switch {
                                         checked <=> root.menu-enabled;
                                         enabled: root.form-enabled && root.active-page == 2;
                                         accessible-label: root.lookup("menu_enable", root.language);
@@ -1821,13 +1825,10 @@ export component AppWindow inherits Window {
                         : nav-prefs.has-hover
                             ? nav-prefs.y + 4px
                             : nav-about.y + 4px;
-    private property <bool> nav-tooltip-on-toggle: nav-toggle.has-hover;
-    private property <bool> nav-tooltip-last-on-toggle: false;
     private property <length> nav-tooltip-last-y: 14px;
     changed nav-tooltip-text => {
         if root.nav-tooltip-text != "" {
             root.nav-tooltip-last-y = root.nav-tooltip-active-y;
-            root.nav-tooltip-last-on-toggle = root.nav-tooltip-on-toggle;
         }
     }
     changed nav-tooltip-active-y => {
@@ -1837,8 +1838,9 @@ export component AppWindow inherits Window {
     }
 
     FluentTooltip {
-        x: (root.nav-tooltip-text != "" ? root.nav-tooltip-on-toggle : root.nav-tooltip-last-on-toggle)
-            ? 54px : nav-pane.width + 6px;
+        // Follow the animated pane edge so the tip never covers the version or
+        // the toggle, including while the overlay is opening or collapsing.
+        x: nav-pane.width + 6px;
         y: root.nav-tooltip-text != "" ? root.nav-tooltip-active-y : root.nav-tooltip-last-y;
         z: 40;
         text: root.nav-tooltip-text;
@@ -1871,7 +1873,12 @@ export component AppWindow inherits Window {
             spacing: 10px;
             VerticalLayout {
                 alignment: center;
-                Icon { source: @image-url("icons/success.svg"); size: 18px; colorize: Theme.success; }
+                Icon {
+                    source: root.toast-severity == Severity.warning
+                        ? @image-url("icons/warning.svg") : @image-url("icons/success.svg");
+                    size: 18px;
+                    colorize: root.toast-severity == Severity.warning ? Theme.caution : Theme.success;
+                }
             }
             Text {
                 text: root.toast-text;

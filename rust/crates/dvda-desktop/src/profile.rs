@@ -383,12 +383,13 @@ impl ProfileForm {
     pub(crate) fn options(
         &self,
         profile_path: &Path,
+        default_path: &Path,
         lang: Lang,
     ) -> Result<(AppOptions, AppOptions), String> {
         let base = if profile_path.is_file() {
             AppOptions::load(Some(profile_path))?
         } else {
-            AppOptions::load(None)?
+            AppOptions::load_with_default(None, Some(default_path))?
         };
         let values = self.edited_values(Some(&base));
         let mut options = base.with_profile_values(values)?;
@@ -456,10 +457,10 @@ pub(crate) fn profile_language(path: &Path) -> Option<String> {
         .map(str::to_owned)
 }
 
-pub(crate) fn normalized_profile_path(value: &str) -> PathBuf {
+pub(crate) fn normalized_profile_path_with_default(value: &str, default: &Path) -> PathBuf {
     let mut path = PathBuf::from(value.trim());
     if path.as_os_str().is_empty() {
-        path = dvda_core::app::default_profile_path();
+        path = default.to_owned();
     }
     if path.extension().is_none() {
         path.set_extension("json");
@@ -467,32 +468,44 @@ pub(crate) fn normalized_profile_path(value: &str) -> PathBuf {
     path
 }
 
-/// Retry only permission/read-only writes to the implicit settings file. A
-/// user-selected path or transient I/O error must not fork a second profile.
-pub(crate) fn save_default_profile(
-    save: impl Fn(&Path) -> Result<(), dvda_core::app::ProfileSaveError>,
-) -> Result<PathBuf, String> {
-    let primary = dvda_core::app::default_profile_path();
-    save_with_fallback(primary, dvda_core::app::local_profile_path(), save)
+/// The implicit settings destination is chosen once per session. A transient
+/// sharing conflict during a later save must neither redirect reads nor move
+/// subsequent autosaves to another file.
+pub(crate) struct DefaultProfileStore {
+    path: PathBuf,
+    fallback: Option<PathBuf>,
 }
 
-fn save_with_fallback(
-    primary: PathBuf,
-    local: Option<PathBuf>,
-    save: impl Fn(&Path) -> Result<(), dvda_core::app::ProfileSaveError>,
-) -> Result<PathBuf, String> {
-    let Err(first) = save(&primary) else {
-        return Ok(primary);
-    };
-    if !first.is_permission() {
-        return Err(first.into_message());
+impl DefaultProfileStore {
+    pub(crate) fn discover() -> Self {
+        Self {
+            path: dvda_core::app::default_profile_path(),
+            fallback: dvda_core::app::local_profile_path(),
+        }
     }
-    let Some(fallback) = local.filter(|path| *path != primary) else {
-        return Err(first.into_message());
-    };
-    save(&fallback)
-        .map_err(|second| format!("{}\n{}", first.into_message(), second.into_message()))?;
-    Ok(fallback)
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub(crate) fn save(
+        &mut self,
+        mut save: impl FnMut(&Path) -> Result<(), dvda_core::app::ProfileSaveError>,
+    ) -> Result<PathBuf, String> {
+        if let Err(first) = save(&self.path) {
+            let Some(fallback) = self
+                .fallback
+                .as_ref()
+                .filter(|path| first.is_permission() && **path != self.path)
+            else {
+                return Err(first.into_message());
+            };
+            save(fallback)
+                .map_err(|second| format!("{}\n{}", first.into_message(), second.into_message()))?;
+            self.path.clone_from(fallback);
+        }
+        Ok(self.path.clone())
+    }
 }
 
 #[cfg(test)]
@@ -500,21 +513,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_profile_retries_the_user_path_only_on_permission_failure() {
-        let adjacent = PathBuf::from("program/settings.json");
+    fn only_a_successful_permission_fallback_changes_the_session_path() {
+        let portable = PathBuf::from("program/settings.json");
         let local = PathBuf::from("user/settings.json");
-        let saved = save_with_fallback(adjacent.clone(), Some(local.clone()), |path| {
-            if path == adjacent {
-                Err(dvda_core::app::ProfileSaveError::Permission(
-                    "read-only".into(),
-                ))
-            } else {
-                Ok(())
-            }
-        });
-        assert_eq!(saved.unwrap(), local);
-        let transient = save_with_fallback(adjacent.clone(), Some(local.clone()), |path| {
-            if path == adjacent {
+        let mut attempts = Vec::new();
+        let mut transient = DefaultProfileStore {
+            path: portable.clone(),
+            fallback: Some(local.clone()),
+        };
+        let result = transient.save(|path| {
+            attempts.push(path.to_owned());
+            if path == portable.as_path() {
                 Err(dvda_core::app::ProfileSaveError::Other(
                     "sharing violation".into(),
                 ))
@@ -522,20 +531,62 @@ mod tests {
                 Ok(())
             }
         });
-        assert_eq!(transient.unwrap_err(), "sharing violation");
-        assert_eq!(
-            save_with_fallback(adjacent.clone(), Some(local), |_| Ok(())).unwrap(),
-            adjacent
+        assert_eq!(result.unwrap_err(), "sharing violation");
+        assert_eq!(transient.path(), portable.as_path());
+        assert_eq!(attempts.as_slice(), std::slice::from_ref(&portable));
+        transient.save(|_| Ok(())).unwrap();
+        assert_eq!(transient.path(), portable.as_path());
+
+        attempts.clear();
+        let mut read_only = transient;
+        assert!(
+            read_only
+                .save(|_| Err(dvda_core::app::ProfileSaveError::Permission(
+                    "denied".into()
+                )))
+                .is_err()
         );
+        assert_eq!(read_only.path(), portable.as_path());
+        read_only
+            .save(|path| {
+                attempts.push(path.to_owned());
+                if path == portable.as_path() {
+                    Err(dvda_core::app::ProfileSaveError::Permission(
+                        "read-only".into(),
+                    ))
+                } else {
+                    assert_eq!(path, local.as_path());
+                    Ok(())
+                }
+            })
+            .unwrap();
+        assert_eq!(read_only.path(), local.as_path());
+        assert_eq!(attempts, [portable, local.clone()]);
+        attempts.clear();
+        read_only
+            .save(|path| {
+                attempts.push(path.to_owned());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(attempts, [local]);
     }
 
     #[test]
     fn profile_path_defaults_and_adds_json_extension() {
-        assert!(normalized_profile_path("").ends_with("settings.json"));
-        assert_eq!(normalized_profile_path("demo"), PathBuf::from("demo.json"));
+        let default = Path::new("settings.json");
+        assert_eq!(normalized_profile_path_with_default("", default), default);
         assert_eq!(
-            normalized_profile_path("demo.json"),
+            normalized_profile_path_with_default("demo", default),
             PathBuf::from("demo.json")
+        );
+        assert_eq!(
+            normalized_profile_path_with_default("demo.json", default),
+            PathBuf::from("demo.json")
+        );
+        assert_eq!(
+            normalized_profile_path_with_default("", Path::new("user/settings.json")),
+            PathBuf::from("user/settings.json")
         );
     }
 

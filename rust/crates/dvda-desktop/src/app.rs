@@ -21,13 +21,13 @@ use slint::{
 };
 
 use crate::{
-    AppWindow, LicenseParagraph, LicenseParagraphKind, LicenseWindow, Theme,
+    AppWindow, LicenseParagraph, LicenseParagraphKind, LicenseWindow, Severity, Theme,
     i18n::{Lang, tr},
     icon,
-    logs::LogStore,
+    logs::{LogExport, LogStore},
     native::{self, AccentPalette, HighContrastPalette},
     profile::{
-        ProfileForm, normalized_profile_path, profile_language, save_default_profile,
+        DefaultProfileStore, ProfileForm, normalized_profile_path_with_default, profile_language,
         step_field_number, valid_field_number,
     },
     task::{self, TaskFinished, TaskStatus, WorkerEvent, WorkerEventSender},
@@ -210,6 +210,11 @@ struct PendingDialog {
     action: DialogAction,
 }
 
+enum ExportJob {
+    Waiting { path: PathBuf, snapshot: LogExport },
+    Writing(Receiver<Result<(PathBuf, bool), String>>),
+}
+
 struct NativeDialogGuard<'a> {
     state: &'a SharedState,
     window: &'a AppWindow,
@@ -245,6 +250,7 @@ impl Drop for NativeDialogGuard<'_> {
 struct AppState {
     lang: Lang,
     base: Option<AppOptions>,
+    default_profile: DefaultProfileStore,
     logs: LogStore,
     log_scroll: LogScrollTracker,
     last_log_revision: Option<u64>,
@@ -265,7 +271,7 @@ struct AppState {
     update_check: Option<UpdateCheck>,
     update: Option<(dvda_core::updates::Update, String)>,
     cleanup: Option<Receiver<Result<(), String>>>,
-    export: Option<Receiver<Result<(PathBuf, bool), String>>>,
+    export: Option<ExportJob>,
     stage_key: &'static str,
     log_deferred: bool,
     toast_timer: Option<Timer>,
@@ -279,11 +285,12 @@ struct AppState {
 }
 
 impl AppState {
-    fn new(lang: Lang, base: Option<AppOptions>) -> Self {
+    fn new(lang: Lang, base: Option<AppOptions>, default_profile: DefaultProfileStore) -> Self {
         let (sender, receiver) = std::sync::mpsc::channel();
         Self {
             lang,
             base,
+            default_profile,
             logs: LogStore::new(),
             log_scroll: LogScrollTracker::new(),
             last_log_revision: None,
@@ -320,11 +327,9 @@ impl AppState {
 }
 
 pub(crate) fn run(profile: Option<PathBuf>, language: Option<&str>) -> Result<(), String> {
-    let selected = profile.or_else(|| {
-        let path = dvda_core::app::default_profile_path();
-        path.is_file().then_some(path)
-    });
-    let options = AppOptions::load(selected.as_deref())?;
+    let default_profile = DefaultProfileStore::discover();
+    let options = AppOptions::load_with_default(profile.as_deref(), Some(default_profile.path()))?;
+    let selected = profile.or_else(|| options.config_path.clone());
     let lang = language
         .map(Lang::from_code)
         .or_else(|| {
@@ -365,7 +370,11 @@ pub(crate) fn run(profile: Option<PathBuf>, language: Option<&str>) -> Result<()
     window.set_language(language_index(lang));
     window.set_status_text(tr(lang, "ready").into());
     window.set_activity_text(tr(lang, "ready_hint").into());
-    let state = Rc::new(RefCell::new(AppState::new(lang, Some(options))));
+    let state = Rc::new(RefCell::new(AppState::new(
+        lang,
+        Some(options),
+        default_profile,
+    )));
     window.set_log_blocks(ModelRc::from(Rc::clone(&state.borrow().logs.blocks)));
     bind_callbacks(&window, &state);
     form.apply(&window);
@@ -628,7 +637,7 @@ fn bind_callbacks(window: &AppWindow, state: &SharedState) {
         let window = window.as_weak();
         move |message| {
             if let Some(window) = window.upgrade() {
-                notify_text(&state, &window, message.to_string());
+                notify_text(&state, &window, message.to_string(), Severity::Success);
             }
         }
     });
@@ -828,12 +837,15 @@ fn open_profile(state: &SharedState, window: &AppWindow) {
     }
 }
 
+fn current_profile_path(state: &SharedState, window: &AppWindow) -> PathBuf {
+    let value = window.get_profile_path();
+    normalized_profile_path_with_default(&value, state.borrow().default_profile.path())
+}
+
 fn save_profile(state: &SharedState, window: &AppWindow) {
-    save_profile_to(
-        state,
-        window,
-        &normalized_profile_path(&window.get_profile_path()),
-    );
+    let path = current_profile_path(state, window);
+    let is_default = path == state.borrow().default_profile.path();
+    save_profile_to(state, window, &path, is_default);
 }
 
 fn save_profile_as(state: &SharedState, window: &AppWindow) {
@@ -844,7 +856,7 @@ fn save_profile_as(state: &SharedState, window: &AppWindow) {
         let Some(_guard) = NativeDialogGuard::enter(state, window) else {
             return;
         };
-        let current = normalized_profile_path(&window.get_profile_path());
+        let current = current_profile_path(state, window);
         let lang = state.borrow().lang;
         file_dialog_at(window, &current.to_string_lossy())
             .set_file_name(
@@ -866,10 +878,10 @@ fn save_profile_as(state: &SharedState, window: &AppWindow) {
     if path.extension().is_none() {
         path.set_extension("json");
     }
-    save_profile_to(state, window, &path);
+    save_profile_to(state, window, &path, false);
 }
 
-fn save_profile_to(state: &SharedState, window: &AppWindow, path: &Path) {
+fn save_profile_to(state: &SharedState, window: &AppWindow, path: &Path, allow_fallback: bool) {
     if window.get_busy() || window.get_dialog_open() || state.borrow().native_dialog_open {
         return;
     }
@@ -881,9 +893,8 @@ fn save_profile_to(state: &SharedState, window: &AppWindow, path: &Path) {
     }
     let base = state.borrow().base.clone();
     let save = |dest: &Path| form.save_checked(dest, base.as_ref(), lang);
-    let is_default = path == dvda_core::app::default_profile_path();
-    let saved = if is_default {
-        save_default_profile(save)
+    let saved = if allow_fallback {
+        state.borrow_mut().default_profile.save(save)
     } else {
         save(path)
             .map(|()| path.to_owned())
@@ -898,7 +909,7 @@ fn save_profile_to(state: &SharedState, window: &AppWindow, path: &Path) {
                 .logs
                 .push_status(&format!("{}{}", tr(lang, "saved"), path.display()), false);
             refresh_logs(state, window);
-            if !is_default {
+            if path != state.borrow().default_profile.path() {
                 autosave(state, window);
             }
         }
@@ -910,10 +921,14 @@ fn autosave(state: &SharedState, window: &AppWindow) {
     let lang = state.borrow().lang;
     let base = state.borrow().base.clone();
     let form = ProfileForm::from_window(window);
-    let current = normalized_profile_path(&window.get_profile_path());
-    let default = dvda_core::app::default_profile_path();
-    match save_default_profile(|path| form.autosave_checked(path, base.as_ref(), lang)) {
-        Ok(path) if current == default && path != default => {
+    let current = current_profile_path(state, window);
+    let using_default = current == state.borrow().default_profile.path();
+    let saved = state
+        .borrow_mut()
+        .default_profile
+        .save(|path| form.autosave_checked(path, base.as_ref(), lang));
+    match saved {
+        Ok(path) if using_default && path != current => {
             window.set_profile_path(path.to_string_lossy().as_ref().into());
         }
         Ok(_) => {}
@@ -1226,8 +1241,9 @@ fn start_task(state: &SharedState, window: &AppWindow) {
         show_error(state, window, error);
         return;
     }
-    let path = normalized_profile_path(&window.get_profile_path());
-    let (base, options) = match form.options(&path, lang) {
+    let path = current_profile_path(state, window);
+    let result = form.options(&path, state.borrow().default_profile.path(), lang);
+    let (base, options) = match result {
         Ok(options) => options,
         Err(error) => {
             show_error(
@@ -1779,68 +1795,42 @@ fn copy_log_text(state: &SharedState, window: &AppWindow, text: &str) {
     match native::set_clipboard_text(window.window(), text) {
         Ok(()) => {
             let lang = state.borrow().lang;
-            notify_text(state, window, tr(lang, "copy_ok").into());
+            notify_text(state, window, tr(lang, "copy_ok").into(), Severity::Success);
         }
         Err(error) => report_error(state, window, "clipboard_failed", &error),
     }
 }
 
 fn export_log(state: &SharedState, window: &AppWindow) {
-    let blocked = {
+    let blocked = || {
         let data = state.borrow();
         data.native_dialog_open || data.close_when_done || data.export.is_some()
     };
-    if window.get_dialog_open() || blocked {
+    if window.get_dialog_open() || blocked() {
         return;
     }
     poll(state, window);
-    let blocked_after_poll = {
-        let data = state.borrow();
-        data.native_dialog_open || data.close_when_done || data.export.is_some()
-    };
-    if window.get_dialog_open() || blocked_after_poll {
+    if window.get_dialog_open() || blocked() {
         return;
     }
     let lang = state.borrow().lang;
-    let path = {
-        let Some(_guard) = NativeDialogGuard::enter(state, window) else {
-            return;
-        };
-        owned_file_dialog(window)
-            .set_title(tr(lang, "select_log"))
-            .set_file_name("DVD-Audio-Maker.log.txt")
-            .add_filter(tr(lang, "text_filter"), &["txt", "log"])
-            .save_file()
-    };
-    let Some(path) = path else {
+    let Some(_guard) = NativeDialogGuard::enter(state, window) else {
         return;
     };
-    let aborted = {
-        let data = state.borrow();
-        data.close_when_done || data.export.is_some()
-    };
-    if window.get_dialog_open() || aborted {
+    let Some(path) = owned_file_dialog(window)
+        .set_title(tr(lang, "select_log"))
+        .set_file_name("DVD-Audio-Maker.log.txt")
+        .add_filter(tr(lang, "text_filter"), &["txt", "log"])
+        .save_file()
+    else {
         return;
-    }
+    };
+    // Capture the confirmed log before the guard presents any queued dialog.
+    // A retention prompt can keep the UI busy past the end of this task.
     let snapshot = state.borrow_mut().logs.snapshot(&path, lang);
-    let result = snapshot.and_then(|snapshot| {
-        let incomplete = snapshot.is_incomplete();
-        let (tx, rx) = sync_channel(1);
-        thread::Builder::new()
-            .name("export-log".into())
-            .spawn(move || {
-                let result = snapshot
-                    .write(&path)
-                    .map(|()| (path, incomplete))
-                    .map_err(|error| error.to_string());
-                let _ = tx.send(result);
-            })
-            .map_err(|error| error.to_string())?;
-        Ok(rx)
-    });
-    match result {
-        Ok(receiver) => {
-            state.borrow_mut().export = Some(receiver);
+    match snapshot {
+        Ok(snapshot) => {
+            state.borrow_mut().export = Some(ExportJob::Waiting { path, snapshot });
             window.set_exporting_log(true);
             configure_poll_timer(state, window, false);
         }
@@ -1849,6 +1839,44 @@ fn export_log(state: &SharedState, window: &AppWindow) {
             window,
             format!("{}{error}", tr(lang, "export_failed")),
         ),
+    }
+}
+
+fn advance_export(
+    job: &mut Option<ExportJob>,
+    blocked: bool,
+    lang: Lang,
+) -> Option<Result<(PathBuf, bool), String>> {
+    if blocked {
+        return None;
+    }
+    match job.take()? {
+        ExportJob::Waiting { path, snapshot } => {
+            let (tx, rx) = sync_channel(1);
+            let started = thread::Builder::new()
+                .name("export-log".into())
+                .spawn(move || {
+                    let incomplete = snapshot.is_incomplete();
+                    let result = snapshot
+                        .write(&path)
+                        .map(|()| (path, incomplete))
+                        .map_err(|error| error.to_string());
+                    let _ = tx.send(result);
+                });
+            if let Err(error) = started {
+                return Some(Err(error.to_string()));
+            }
+            *job = Some(ExportJob::Writing(rx));
+            None
+        }
+        ExportJob::Writing(receiver) => match receiver.try_recv() {
+            Ok(result) => Some(result),
+            Err(TryRecvError::Disconnected) => Some(Err(tr(lang, "worker_failed").into())),
+            Err(TryRecvError::Empty) => {
+                *job = Some(ExportJob::Writing(receiver));
+                None
+            }
+        },
     }
 }
 
@@ -1905,26 +1933,31 @@ fn poll_background(state: &SharedState, window: &AppWindow) {
                 state.borrow_mut().logs.push_status(message, false);
                 window.set_activity_text(message.into());
                 refresh_logs(state, window);
-                notify_text(state, window, message.into());
+                notify_text(state, window, message.into(), Severity::Success);
             }
             Err(error) => report_error(state, window, "cleanup_failed", &error),
         }
         configure_poll_timer(state, window, false);
     }
-    let exported = take_result(&mut state.borrow_mut().export, lang);
+    let dialog_open = window.get_dialog_open();
+    let exported = {
+        let mut data = state.borrow_mut();
+        let blocked = dialog_open || data.native_dialog_open || !data.pending_dialogs.is_empty();
+        advance_export(&mut data.export, blocked, lang)
+    };
     if let Some(result) = exported {
         window.set_exporting_log(false);
         match result {
             Ok((path, incomplete)) => {
-                let key = if incomplete {
-                    "log_exported_partial"
-                } else {
-                    "log_exported"
-                };
-                let message = format!("{}: {}", tr(lang, key), path.display());
-                state.borrow_mut().logs.push_status(&message, incomplete);
+                let message = state.borrow_mut().logs.push_export(path, incomplete, lang);
+                window.set_activity_text(message.as_str().into());
                 refresh_logs(state, window);
-                notify_text(state, window, message);
+                let severity = if incomplete {
+                    Severity::Warning
+                } else {
+                    Severity::Success
+                };
+                notify_text(state, window, message, severity);
             }
             Err(error) => show_error(
                 state,
@@ -2145,7 +2178,8 @@ fn present_dialog(state: &SharedState, window: &AppWindow, dialog: PendingDialog
     window.invoke_focus_dialog();
 }
 
-fn notify_text(state: &SharedState, window: &AppWindow, text: String) {
+fn notify_text(state: &SharedState, window: &AppWindow, text: String, severity: Severity) {
+    window.set_toast_severity(severity);
     window.set_toast_text(text.into());
     window.set_toast_visible(true);
     let timer = Timer::default();
@@ -2380,6 +2414,41 @@ mod tests {
         assert_eq!(format_elapsed(0), "00:00:00");
         assert_eq!(format_elapsed(3661), "01:01:01");
         assert_eq!(format_elapsed(360_000), "100:00:00");
+    }
+
+    #[test]
+    fn confirmed_export_waits_for_dialogs_and_writes_the_original_snapshot_once() {
+        let path =
+            std::env::temp_dir().join(format!("dvda-deferred-export-{}.log", std::process::id()));
+        let mut logs = LogStore::new();
+        logs.push("first task");
+        let mut export = Some(ExportJob::Waiting {
+            path: path.clone(),
+            snapshot: logs.snapshot(&path, Lang::En).unwrap(),
+        });
+        logs.clear();
+        logs.push("next task");
+        for _ in 0..2 {
+            assert!(advance_export(&mut export, true, Lang::En).is_none());
+            assert!(matches!(export, Some(ExportJob::Waiting { .. })));
+        }
+        assert!(advance_export(&mut export, false, Lang::En).is_none());
+        assert!(matches!(export, Some(ExportJob::Writing(_))));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let result = loop {
+            if let Some(done) = advance_export(&mut export, false, Lang::En) {
+                break done.unwrap();
+            }
+            assert!(Instant::now() < deadline, "deferred export timed out");
+            thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(result, (path.clone(), true));
+        let contents = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(contents.contains("first task"));
+        assert!(!contents.contains("next task"));
+        assert!(advance_export(&mut export, false, Lang::En).is_none());
+        assert!(export.is_none());
     }
 
     #[test]
