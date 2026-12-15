@@ -311,6 +311,12 @@ export component LineEdit inherits Rectangle {
     accessible-enabled: root.enabled;
     accessible-value: root.text;
     accessible-placeholder-text: root.placeholder-text;
+    accessible-action-set-value(value) => {
+        if root.enabled && root.text != value {
+            root.text = value;
+            root.edited(value);
+        }
+    }
 
     touch := TouchArea {
         enabled: root.enabled;
@@ -506,8 +512,9 @@ export component ComboBox inherits Rectangle {
     accessible-value: root.current-value;
     accessible-expandable: true;
     accessible-expanded: root.popup-open;
-    accessible-action-expand => {
-        if (popup.is-open) { popup.close(); } else { root.open-menu(); }
+    accessible-action-expand => { if !popup.is-open { root.open-menu(); } }
+    accessible-action-default => {
+        if popup.is-open { popup.close(); } else { root.open-menu(); }
     }
 
     min-height: 32px;
@@ -715,6 +722,11 @@ export component ComboBox inherits Rectangle {
                             accessible-role: list-item;
                             accessible-label: item;
                             accessible-item-selected: index == root.current-index;
+                            accessible-action-default => {
+                                root.select-item(index);
+                                popup.close();
+                                focus.focus();
+                            }
 
                             item-touch := TouchArea {
                                 mouse-cursor: MouseCursor.pointer;
