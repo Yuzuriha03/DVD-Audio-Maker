@@ -1300,6 +1300,7 @@ fn launch_task(
     window.set_log_autoscroll_paused(false);
     window.invoke_clear_log_selection();
     window.set_log_query("".into());
+    window.set_log_notice("".into());
     window.set_progress(0);
     window.set_status_text(tr(state.borrow().lang, "started_build").into());
     window.set_activity_text(tr(state.borrow().lang, "started_build").into());
@@ -1665,6 +1666,13 @@ fn refresh_logs_inner(state: &SharedState, window: &AppWindow, force_scroll: boo
             data.log_scroll.action_for_update(live, now),
         )
     };
+    let notice = {
+        let data = state.borrow();
+        data.logs.view_notice(data.lang)
+    };
+    if window.get_log_notice().as_str() != notice {
+        window.set_log_notice(notice.into());
+    }
     if changed || force_scroll {
         apply_log_scroll_action(state, window, action);
         if changed {

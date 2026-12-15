@@ -1344,9 +1344,9 @@ mod tests {
         assert!(rate.contains("429"));
         assert!(rate.contains("rate-limited"));
         assert!(
-            UpdateCheckError::Http(403)
+            UpdateCheckError::Http(503)
                 .localized(Lang::Ko)
-                .contains("HTTP 403 응답")
+                .contains("HTTP 503 응답")
         );
         assert!(
             UpdateCheckError::Cancelled

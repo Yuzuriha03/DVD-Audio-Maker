@@ -418,7 +418,6 @@ impl LogStore {
         (self.full_text(), revision)
     }
 
-    #[cfg(test)]
     pub(crate) fn view_notice(&self, lang: Lang) -> String {
         if self.writer.lock().failed {
             return localization::translate(
@@ -560,19 +559,17 @@ pub(crate) fn localized_detail(lang: Lang, text: &str) -> String {
 }
 
 pub(crate) fn open_session_log() -> std::io::Result<(fs::File, PathBuf)> {
-    let primary = dvda_core::app::default_profile_path()
+    let primary = env::current_exe()?
         .parent()
         .ok_or_else(|| std::io::Error::other("Missing application directory"))?
         .to_owned();
     match open_session_log_in(&primary) {
         Ok(opened) => Ok(opened),
         Err(primary_error) => {
-            let Some(local_app_data) = env::var_os("LOCALAPPDATA") else {
+            let Some(local_profile) = dvda_core::app::local_profile_path() else {
                 return Err(primary_error);
             };
-            let fallback = PathBuf::from(local_app_data)
-                .join("DVD-Audio-Maker")
-                .join("logs");
+            let fallback = local_profile.with_file_name("logs");
             fs::create_dir_all(&fallback)?;
             open_session_log_in(&fallback)
         }

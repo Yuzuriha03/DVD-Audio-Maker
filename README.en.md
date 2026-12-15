@@ -8,7 +8,7 @@ Create DVD-Audio ISO images from FLAC and ALAC/M4A music. Windows and Android sh
 
 Get the file for your device from [GitHub Releases](https://github.com/Yuzuriha03/DVD-Audio-Maker/releases/latest). The filenames below are for v1.3.3.
 
-- **Windows 10 / 11:** use `DVD-Audio-Maker-v1.3.3-win-x64.exe` on Intel / AMD PCs or `DVD-Audio-Maker-v1.3.3-win-arm64.exe` on Windows on ARM. Run the single EXE from a writable folder; no extraction, installation or extra runtime is needed. The first launch prepares the embedded components.
+- **Windows 10 / 11:** use `DVD-Audio-Maker-v1.3.3-win-x64.exe` on Intel / AMD PCs or `DVD-Audio-Maker-v1.3.3-win-arm64.exe` on Windows on ARM. Run the single EXE directly. It includes the runtime and prepares its components on first launch.
 - **Android 7.0 or later (ARM64):** download and open `DVD-Audio-Maker-v1.3.3-android-arm64.apk`. If prompted, allow your browser or file manager to install apps from that source. The APK is distributed here for sideloading, not through Google Play.
 
 Allow enough space for intermediate files and the finished ISOs. On Android, check both app-internal storage and the selected output location.
@@ -104,7 +104,7 @@ On Android, paths in a profile do not grant access. Select the required folders 
 
 - After a failure or stop, you can keep or discard progress when prompted. If you keep it, the next time you select “Build discs,” you can resume or start over. A successful task normally cleans up its intermediate files.
 - Copying the current view and exporting the full log are separate actions. Export the full log for troubleshooting; it is not limited by the panel view or the “Problems only” filter.
-- **Windows:** session logs are stored beside the EXE as `gui-timestamp-pid-sequence.log`, with the latest three retained. Everyday settings are stored there in `settings.json`.
+- **Windows** saves `settings.json` and the three most recent `gui-timestamp-pid-sequence.log` files beside the EXE by default. For a read-only installation, settings go to `%LOCALAPPDATA%\DVD-Audio-Maker\settings.json` and logs go to the `logs` subfolder there.
 - **Android:** use the system picker to open or save JSON profiles and export the full task log. Verified ISOs are exported to the granted folder; a failed export preserves the previous output and the recoverable task. Discarding progress and clearing caches does not delete granted folders or exported ISOs.
 - **Android notifications:** build progress can appear in a system notification. On Android 16 or later, Live Updates are available when the device, system settings and notification permissions allow them. In-app progress still works without notification permission.
 
@@ -127,7 +127,7 @@ Save the detailed log and keep the working folder. Check free disk space, write 
 
 **Where are settings stored?**
 
-Windows stores everyday settings in `settings.json` beside the EXE; Android stores them in app-private storage. Both builds can save and open JSON profiles. On Android, grant access to folders through the system picker even after importing a profile.
+Windows saves everyday settings in `settings.json`. Android uses app-private storage. Both builds can save and open JSON profiles. On Android, grant access to folders through the system picker even after importing a profile.
 
 **How do I uninstall it?**
 

@@ -8,7 +8,7 @@
 
 从 [GitHub Releases](https://github.com/Yuzuriha03/DVD-Audio-Maker/releases/latest) 下载适合设备的文件；以下以 v1.3.3 为例。
 
-- **Windows 10 / 11**：Intel / AMD 电脑用 `DVD-Audio-Maker-v1.3.3-win-x64.exe`，Windows on ARM 用 `DVD-Audio-Maker-v1.3.3-win-arm64.exe`。将单文件 EXE 放在可写目录后直接运行，无需解压、安装或另装运行库。首次启动会准备内置组件。
+- **Windows 10 / 11**：Intel / AMD 电脑用 `DVD-Audio-Maker-v1.3.3-win-x64.exe`，Windows on ARM 用 `DVD-Audio-Maker-v1.3.3-win-arm64.exe`。直接运行单文件 EXE，无需解压、安装或另装运行库。首次启动会准备内置组件。
 - **Android 7.0 及以上（ARM64）**：下载 `DVD-Audio-Maker-v1.3.3-android-arm64.apk`，在设备上打开安装。若系统提示，需允许所用浏览器或文件管理器安装此来源的应用。当前 APK 供直接安装，未通过 Google Play 分发。
 
 制作时应为编码中间文件和成品 ISO 留出足够空间。Android 需同时检查应用内部存储和所选成品目录的可用空间。
@@ -104,7 +104,7 @@ Android 不会用方案里的路径代替系统授权，请在设备上重新选
 
 - 制作失败或主动停止后，可按提示保留或删除进度；保留后，下次点击「开始制作」可选择继续或重新制作。成功后默认清理本次任务的中间文件。
 - 复制当前内容与导出完整日志是两个操作。排查问题时，请导出详细日志，它不受日志面板或「只看提醒」筛选限制。
-- **Windows**：会话日志保存在 EXE 所在目录，文件名为 `gui-时间戳-进程号-序号.log`，保留最近三份。日常设置保存在同目录的 `settings.json`。
+- **Windows** 默认在 EXE 旁保存 `settings.json` 和最近三份 `gui-时间戳-进程号-序号.log`。目录只读时，设置保存在 `%LOCALAPPDATA%\DVD-Audio-Maker\settings.json`，日志保存在该目录的 `logs` 子目录。
 - **Android**：应用通过系统选择器保存或打开 JSON 方案、导出详细日志。成品验证通过后才导出到授权目录；导出失败时保留旧成品和可恢复的任务。「删除进度并清理」不会删除已授权目录或已导出的 ISO。
 - **Android 通知**：制作时可显示系统进度通知。Android 16 及以上若设备支持且系统与通知权限允许，可显示 Live Updates；拒绝通知权限不影响应用内进度。
 
@@ -127,7 +127,7 @@ Android 不会用方案里的路径代替系统授权，请在设备上重新选
 
 **设置保存在哪里？**
 
-Windows 日常设置保存在 EXE 旁的 `settings.json`；Android 保存在应用私有存储。两端都可保存和打开 JSON 方案。Android 导入方案后，目录仍须通过系统选择器授权。
+Windows 自动保存日常设置到 `settings.json`，Android 使用应用私有存储。两端都可保存和打开 JSON 方案。Android 导入方案后，目录仍须通过系统选择器授权。
 
 **如何卸载？**
 

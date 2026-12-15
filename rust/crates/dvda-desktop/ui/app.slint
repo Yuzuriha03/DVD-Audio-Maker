@@ -236,6 +236,7 @@ export component AppWindow inherits Window {
     in-out property <string> activity-text: "";
     in-out property <string> elapsed-text: "00:00:00";
     in-out property <int> problem-count: 0;
+    in property <string> log-notice;
     in property <[string]> log-blocks;
     in-out property <int> log-mode: 0;
     in-out property <bool> issues-only: false;
@@ -1299,6 +1300,18 @@ export component AppWindow inherits Window {
                                             }
                                         }
                                     }
+                                    if root.log-notice != "" : VerticalLayout {
+                                        padding-left: 12px;
+                                        padding-right: 12px;
+                                        padding-bottom: 8px;
+                                        Text {
+                                            text: root.log-notice;
+                                            font-size: Theme.caption;
+                                            color: Theme.text-secondary;
+                                            horizontal-alignment: center;
+                                            wrap: word-wrap;
+                                        }
+                                    }
                                     RowDivider { }
                                     Rectangle {
                                         vertical-stretch: 1;
@@ -1926,6 +1939,9 @@ export component AppWindow inherits Window {
                             wrap: word-wrap;
                         }
                         message-scroll := ScrollView {
+                            enabled: root.dialog-open;
+                            content-width: self.visible-width;
+                            content-height: max(self.visible-height, message-input.preferred-height);
                             vertical-stretch: 1;
                             min-height: min(message-input.preferred-height, 40px);
                             preferred-height: min(message-input.preferred-height, 360px);
@@ -1948,6 +1964,7 @@ export component AppWindow inherits Window {
                                     }
                                     message-input := TextInput {
                                         width: max(1px, message-scroll.visible-width);
+                                        height: self.preferred-height;
                                         enabled: root.dialog-open;
                                         text: root.dialog-message;
                                         color: Theme.text-secondary;
