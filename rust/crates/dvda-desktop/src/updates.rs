@@ -173,7 +173,7 @@ fn set_connect_timeouts(
     Ok(())
 }
 
-/// Name resolution and connection each have their own WinHTTP timeout. Split
+/// Name resolution and connection each have their own `WinHTTP` timeout. Split
 /// the remaining budget so their sum cannot exceed the overall deadline.
 fn split_connect_timeout(timeout_ms: i32) -> (i32, i32) {
     if timeout_ms <= 1 {
@@ -796,7 +796,7 @@ mod tests {
         for error in errors {
             for lang in [Lang::Zh, Lang::ZhHant, Lang::En, Lang::Ja, Lang::Ko] {
                 let message = error.localized(lang);
-                assert!(!message.trim().is_empty());
+                assert_ne!(message.trim(), "");
             }
         }
         let rate = UpdateCheckError::Http(429).localized(Lang::En);

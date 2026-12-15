@@ -603,6 +603,15 @@ unsafe extern "system" fn resize_subclass_proc(
             state.last_tick_animating.set(false);
             unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
         }
+        WM_DPICHANGED => {
+            // The resize produced by applying the suggested DPI rectangle
+            // must reach winit before it returns from the DPI change.
+            flush_pending_size(hwnd, &state);
+            let previous = state.flushing_size.replace(true);
+            let result = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+            state.flushing_size.set(previous);
+            result
+        }
         WM_SIZE => {
             let size = unpack_size(lparam);
             if state.in_size_loop.get()
@@ -824,7 +833,12 @@ fn bitmap_info(width: i32, height: i32, bit_count: u16) -> BitmapInfo {
 }
 
 fn write_premultiplied_bgra(rgba: &[u8], target: &mut [u8]) {
-    for (source, destination) in rgba.chunks_exact(4).zip(target.chunks_exact_mut(4)) {
+    for (source, destination) in rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(target.as_chunks_mut::<4>().0.iter_mut())
+    {
         let alpha = u32::from(source[3]);
         let premultiply =
             |channel: u8| u8::try_from((u32::from(channel) * alpha + 127) / 255).unwrap_or(0);
@@ -966,7 +980,9 @@ impl RuntimeIconState {
         let previous_big = self.big.replace(big);
         unsafe {
             SendMessageW(hwnd, WM_SETICON, ICON_SMALL, small as isize);
-            SendMessageW(hwnd, WM_SETICON, ICON_BIG, big as isize);
+            if !self.destroyed.get() && self.big.get() == big {
+                SendMessageW(hwnd, WM_SETICON, ICON_BIG, big as isize);
+            }
         }
         destroy_icon(previous_small);
         destroy_icon(previous_big);
@@ -1010,34 +1026,41 @@ pub(crate) fn apply_runtime_icon(
         if ref_data == 0 {
             return false;
         }
-        let state = unsafe { &*(ref_data as *const RuntimeIconState) };
+        // WM_SETICON can dispatch nested window messages. Pin our state
+        // while sending, even if one of them destroys the HWND.
+        let ptr = ref_data as *const RuntimeIconState;
+        let state = unsafe {
+            Rc::increment_strong_count(ptr);
+            Rc::from_raw(ptr)
+        };
         state.accent.set(accent);
         state.high_contrast.set(high_contrast);
         state.dark.set(dark);
         return state.rebuild(hwnd, None);
     }
 
-    let state = Rc::into_raw(Rc::new(RuntimeIconState {
+    let state = Rc::new(RuntimeIconState {
         destroyed: Cell::new(false),
         accent: Cell::new(accent),
         high_contrast: Cell::new(high_contrast),
         dark: Cell::new(dark),
         small: Cell::new(ptr::null_mut()),
         big: Cell::new(ptr::null_mut()),
-    }));
+    });
+    let registered = Rc::into_raw(Rc::clone(&state));
     if unsafe {
         SetWindowSubclass(
             hwnd,
             Some(icon_subclass_proc),
             ICON_SUBCLASS_ID,
-            state as usize,
+            registered as usize,
         )
     } == 0
     {
-        drop(unsafe { Rc::from_raw(state) });
+        drop(unsafe { Rc::from_raw(registered) });
         return false;
     }
-    unsafe { (*state).rebuild(hwnd, None) }
+    state.rebuild(hwnd, None)
 }
 
 unsafe extern "system" fn icon_subclass_proc(
@@ -1476,7 +1499,7 @@ mod tests {
     fn shell_execute_failures_report_the_returned_code() {
         let missing_file = shell_execute_error(2);
         assert!(missing_file.contains('2'));
-        assert!(!missing_file.is_empty());
+        assert_ne!(missing_file, "");
         assert_eq!(shell_execute_error(0), "0");
     }
 

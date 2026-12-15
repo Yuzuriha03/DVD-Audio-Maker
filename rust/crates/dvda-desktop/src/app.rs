@@ -252,7 +252,6 @@ struct AppState {
     started: Option<Instant>,
     elapsed_seconds: u64,
     status_key: &'static str,
-    pending_finish: Option<TaskFinished>,
     close_when_done: bool,
     dialog_action: DialogAction,
     pending_dialogs: VecDeque<PendingDialog>,
@@ -293,7 +292,6 @@ impl AppState {
             started: None,
             elapsed_seconds: 0,
             status_key: "ready",
-            pending_finish: None,
             close_when_done: false,
             dialog_action: DialogAction::None,
             pending_dialogs: VecDeque::new(),
@@ -402,7 +400,6 @@ fn configure_poll_timer(state: &SharedState, window: &AppWindow, force: bool) {
             || state_ref.update_check.is_some()
             || state_ref.cleanup.is_some()
             || state_ref.export.is_some()
-            || state_ref.log_deferred
     };
     {
         let mut state_ref = state.borrow_mut();
@@ -956,6 +953,34 @@ fn open_license_window(state: &SharedState, main: &AppWindow) {
     }
     window.set_dark(main.get_dark());
     window.invoke_sync_color_scheme();
+    bind_license_documents(&window, main, state);
+    if let Err(error) = window.show() {
+        show_error(state, main, error.to_string());
+        return;
+    }
+    state.borrow_mut().license_window = Some(window.as_weak());
+    schedule_native_window_setup(window.as_weak(), 0, visual_callback(state, main), {
+        let state = Rc::clone(state);
+        move |license| {
+            let env = state.borrow().os_env;
+            native::apply_runtime_icon(
+                license.window(),
+                env.accent,
+                env.high_contrast,
+                license.get_dark(),
+            );
+            let enabled = native::apply_system_backdrop(
+                license.window(),
+                license.get_dark(),
+                env.high_contrast.is_some(),
+                native::SystemBackdrop::MicaAlt,
+            );
+            license.set_mica_enabled(enabled);
+        }
+    });
+}
+
+fn bind_license_documents(window: &LicenseWindow, main: &AppWindow, state: &SharedState) {
     let names = Rc::new(VecModel::from(
         DOCUMENTS
             .iter()
@@ -996,33 +1021,6 @@ fn open_license_window(state: &SharedState, main: &AppWindow) {
                 window.set_license_index(i32::try_from(index).unwrap_or(0));
                 window.set_license_paragraphs(license_model(document));
             }
-        }
-    });
-    if let Err(error) = window.show() {
-        show_error(state, main, error.to_string());
-        return;
-    }
-    window.invoke_sync_color_scheme();
-    state.borrow_mut().license_window = Some(window.as_weak());
-    schedule_native_window_setup(window.as_weak(), 0, visual_callback(state, main), {
-        let state = Rc::clone(state);
-        move |window| {
-            let env = state.borrow().os_env;
-            apply_theme_globals(&window.global::<Theme>(), &env);
-            window.invoke_sync_color_scheme();
-            native::apply_runtime_icon(
-                window.window(),
-                env.accent,
-                env.high_contrast,
-                window.get_dark(),
-            );
-            let enabled = native::apply_system_backdrop(
-                window.window(),
-                window.get_dark(),
-                env.high_contrast.is_some(),
-                native::SystemBackdrop::MicaAlt,
-            );
-            window.set_mica_enabled(enabled);
         }
     });
 }
@@ -1230,7 +1228,6 @@ fn launch_task(
         state_ref.status_key = "started_build";
         state_ref.stage_key = "stage_prepare";
         state_ref.log_deferred = false;
-        state_ref.pending_finish = None;
         state_ref.close_when_done = false;
         state_ref.logs.clear();
         state_ref.log_scroll.reset();
@@ -1344,94 +1341,10 @@ fn finish_task(state: &SharedState, window: &AppWindow, finished: TaskFinished) 
 fn poll(state: &SharedState, window: &AppWindow) {
     observe_log_scroll(state, window);
     poll_background(state, window);
-    let (busy, has_updates, has_pending_finish) = {
-        let state_ref = state.borrow();
-        (
-            state_ref.busy,
-            state_ref.update_check.is_some(),
-            state_ref.pending_finish.is_some(),
-        )
-    };
-    if busy || has_pending_finish {
-        let started = Instant::now();
-        let mut processed = 0;
-        let mut log_changed = false;
-        while processed < 1024 && started.elapsed() < Duration::from_millis(10) {
-            let event = state.borrow().receiver.try_recv();
-            let Ok(event) = event else {
-                break;
-            };
-            processed += 1;
-            match event {
-                WorkerEvent::Log(batch) => {
-                    let mut state_ref = state.borrow_mut();
-                    state_ref.logs.extend(batch);
-                    log_changed = true;
-                }
-                WorkerEvent::Status(text, problem) => {
-                    state.borrow_mut().logs.push_status(&text, problem);
-                    log_changed = true;
-                    if problem {
-                        let lang = state.borrow().lang;
-                        show_dialog(
-                            state,
-                            window,
-                            tr(lang, "dialog_warning_title").into(),
-                            text,
-                            tr(lang, "dialog_ok").into(),
-                            None,
-                            DialogAction::None,
-                        );
-                    }
-                }
-                WorkerEvent::Stage(key) => {
-                    state.borrow_mut().stage_key = key;
-                    if !window.get_cancelling() {
-                        window.set_stage_text(tr(state.borrow().lang, key).into());
-                    }
-                }
-                WorkerEvent::Retention {
-                    options,
-                    cancelled,
-                    error,
-                } => {
-                    show_retention(state, window, options, cancelled, &error);
-                }
-                WorkerEvent::Finished(finished) => {
-                    state.borrow_mut().pending_finish = Some(finished);
-                    break;
-                }
-            }
-        }
-        let progress = state.borrow().sender.take_progress();
-        if let Ok(value) = progress {
-            let value = i32::from(value);
-            if value > window.get_progress() {
-                window.set_progress(value);
-            }
-            if window.get_busy() && !window.get_cancelling() {
-                let lang = state.borrow().lang;
-                window.set_status_text(
-                    format!("{} · {}%", tr(lang, "started_build"), window.get_progress()).into(),
-                );
-            }
-        }
-        if log_changed {
-            if window.get_live_log() {
-                refresh_logs(state, window);
-            } else {
-                refresh_log_status(state, window);
-            }
-        }
-        let finished = state.borrow_mut().pending_finish.take();
-        if let Some(finished) = finished {
-            finish_task(state, window, finished);
-        }
-        if busy {
-            update_elapsed(state, window);
-        }
+    if state.borrow().busy {
+        poll_task(state, window);
     }
-    if has_updates {
+    if state.borrow().update_check.is_some() {
         poll_update(state, window);
     }
     if window.get_active_page() == 3
@@ -1440,9 +1353,90 @@ fn poll(state: &SharedState, window: &AppWindow) {
         && state.borrow().log_scroll.hold_until.is_none()
     {
         refresh_logs(state, window);
+        if window.get_live_log() {
+            apply_log_scroll_action(state, window, LogScrollAction::FollowBottom);
+        }
     }
     service_dialogs(state, window);
     poll_os_visual_environment(state, window);
+}
+
+fn poll_task(state: &SharedState, window: &AppWindow) {
+    let mut finish = None;
+    let started = Instant::now();
+    let mut processed = 0;
+    let mut log_changed = false;
+    while processed < 1024 && started.elapsed() < Duration::from_millis(10) {
+        let event = state.borrow().receiver.try_recv();
+        let Ok(event) = event else {
+            break;
+        };
+        processed += 1;
+        match event {
+            WorkerEvent::Log(batch) => {
+                let mut state_ref = state.borrow_mut();
+                state_ref.logs.extend(batch);
+                log_changed = true;
+            }
+            WorkerEvent::Status(text, problem) => {
+                state.borrow_mut().logs.push_status(&text, problem);
+                log_changed = true;
+                if problem {
+                    let lang = state.borrow().lang;
+                    show_dialog(
+                        state,
+                        window,
+                        tr(lang, "dialog_warning_title").into(),
+                        text,
+                        tr(lang, "dialog_ok").into(),
+                        None,
+                        DialogAction::None,
+                    );
+                }
+            }
+            WorkerEvent::Stage(key) => {
+                state.borrow_mut().stage_key = key;
+                if !window.get_cancelling() {
+                    window.set_stage_text(tr(state.borrow().lang, key).into());
+                }
+            }
+            WorkerEvent::Retention {
+                options,
+                cancelled,
+                error,
+            } => {
+                show_retention(state, window, options, cancelled, &error);
+            }
+            WorkerEvent::Finished(finished) => {
+                finish = Some(finished);
+                break;
+            }
+        }
+    }
+    let progress = state.borrow().sender.take_progress();
+    if let Ok(value) = progress {
+        let value = i32::from(value);
+        if value > window.get_progress() {
+            window.set_progress(value);
+        }
+        if window.get_busy() && !window.get_cancelling() {
+            let lang = state.borrow().lang;
+            window.set_status_text(
+                format!("{} · {}%", tr(lang, "started_build"), window.get_progress()).into(),
+            );
+        }
+    }
+    if log_changed {
+        if window.get_live_log() {
+            refresh_logs(state, window);
+        } else {
+            refresh_log_status(state, window);
+        }
+    }
+    if let Some(finished) = finish {
+        finish_task(state, window, finished);
+    }
+    update_elapsed(state, window);
 }
 
 fn poll_os_visual_environment(state: &SharedState, window: &AppWindow) {
@@ -1636,18 +1630,13 @@ fn update_elapsed(state: &SharedState, window: &AppWindow) {
     };
     let progress = u64::try_from(window.get_progress()).unwrap_or_default();
     let remaining = estimated_remaining(elapsed, progress);
-    let eta = if window.get_busy() && !window.get_cancelling() {
-        remaining
-            .map(|seconds| {
-                format!(
-                    "{} {}",
-                    tr(state.borrow().lang, "eta_remaining"),
-                    format_elapsed(seconds)
-                )
-            })
-            .unwrap_or_default()
-    } else {
-        String::new()
+    let eta = match remaining {
+        Some(seconds) if window.get_busy() && !window.get_cancelling() => format!(
+            "{} {}",
+            tr(state.borrow().lang, "eta_remaining"),
+            format_elapsed(seconds)
+        ),
+        _ => String::new(),
     };
     window.set_eta_text(eta.into());
     let text = format_elapsed(elapsed);
@@ -2145,7 +2134,7 @@ fn poll_update(state: &SharedState, window: &AppWindow) {
                 state,
                 window,
                 tr(lang, "dialog_error_title").into(),
-                error.localized(lang).into(),
+                error.localized(lang),
                 tr(lang, "dialog_ok").into(),
                 None,
                 DialogAction::None,

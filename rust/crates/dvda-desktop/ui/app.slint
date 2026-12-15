@@ -269,11 +269,10 @@ export component AppWindow inherits Window {
     property <length> reserved-pane-width: root.compact || root.auto-compact ? 56px : 280px;
     property <length> gutter: max(Theme.page-padding, (root.width - root.reserved-pane-width - Theme.content-max-width) / 2);
     property <length> content-width: root.width - root.reserved-pane-width - 2 * root.gutter;
-    property <bool> log-toolbar-wide: root.content-width >= 900px;
     property <bool> form-enabled: !root.busy && !root.dialog-open;
     property <bool> show-command-bar: root.busy || (root.active-page != 4 && root.active-page != 5);
     private property <bool> log-paused: !root.live-log || root.log-autoscroll-paused;
-    property <string> state-label: root.cancelling
+    property <string> state-label: root.cleaning ? root.lookup("cleaning",root.language) : root.cancelling
         ? root.lookup("state_stopping", root.language)
         : root.status-kind == 1
             ? root.lookup("state_running", root.language)
@@ -351,32 +350,17 @@ export component AppWindow inherits Window {
     changed dialog-message => {
         message-scroll.content-y = 0px;
     }
+    function sync-bit-depth() {
+        root.bits-option-index = root.bits-value == 16 ? 0
+            : root.audio-mode == 1 || root.bits-value == 20 ? 1 : 2;
+    }
     changed audio-mode => {
-        if root.audio-mode == 1 {
-            if root.bits-value != 16 {
-                root.bits-value = 24;
-            }
-        } else if root.bits-value != 16 && root.bits-value != 20 && root.bits-value != 24 {
-            root.bits-value = 16;
+        if root.audio-mode == 1 && root.bits-value == 20 {
+            root.bits-value = 24;
         }
-        root.bits-option-index = root.bits-value == 16
-            ? 0
-            : root.audio-mode == 1
-                ? 1
-                : root.bits-value == 20 ? 1 : 2;
+        root.sync-bit-depth();
     }
-    changed bits-value => {
-        root.bits-option-index = root.bits-value == 16
-            ? 0
-            : root.audio-mode == 1
-                ? 1
-                : root.bits-value == 20 ? 1 : 2;
-    }
-    changed bits-option-index => {
-        root.bits-value = root.audio-mode == 1
-            ? (root.bits-option-index == 0 ? 16 : 24)
-            : (root.bits-option-index == 0 ? 16 : (root.bits-option-index == 1 ? 20 : 24));
-    }
+    changed bits-value => { root.sync-bit-depth(); }
     changed active-page => {
         if root.active-page == 3 {
             root.refresh-logs();
@@ -869,6 +853,10 @@ export component AppWindow inherits Window {
                                         label: root.lookup("bits", root.language);
                                         model: root.audio-mode == 1 ? ["16 bit", "24 bit"] : ["16 bit", "20 bit", "24 bit"];
                                         current-index <=> root.bits-option-index;
+                                        selected(index) => {
+                                            root.bits-value = index == 0 ? 16
+                                                : root.audio-mode != 1 && index == 1 ? 20 : 24;
+                                        }
                                         enabled: root.form-enabled && root.audio-mode != 2;
                                     }
                                 }
@@ -1302,7 +1290,7 @@ export component AppWindow inherits Window {
                                                 font-weight: 600;
                                                 horizontal-alignment: center;
                                             }
-                                            Text {
+                                            if root.log-query != "" || root.log-mode != 0 || !root.issues-only : Text {
                                                 text: root.log-query != "" ? root.lookup("log_empty_search_hint", root.language) : root.lookup("log_empty_hint", root.language);
                                                 color: Theme.text-secondary;
                                                 font-size: Theme.caption;
@@ -1437,7 +1425,7 @@ export component AppWindow inherits Window {
                                     if root.update-version != "" : Button {
                                         text: root.lookup("update_download", root.language);
                                         primary: true;
-                                        enabled: !root.dialog-open;
+                                        enabled: !root.dialog-open && !root.checking-updates;
                                         clicked => { root.download-update(); }
                                     }
                                     Button {
