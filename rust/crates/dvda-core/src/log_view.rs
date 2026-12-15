@@ -128,7 +128,7 @@ pub fn space_message(lang: Lang, text: &str) -> Option<String> {
             gib(required)
         ),
         Lang::Ko => format!(
-            "공간 확인 · {volume} · {purpose}: 예상 필요 {}, 사용 가능 {available}。",
+            "공간 확인 · {volume} · {purpose}: 예상 필요 {}, 사용 가능 {available}.",
             gib(required)
         ),
     })
@@ -193,6 +193,14 @@ const SUMMARY_PREFIXES: &[&str] = &[
     "[bridge]",
 ];
 
+/// Severity bucket parsed from a bracketed diagnostic prefix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiagnosticLevel {
+    Error,
+    Warning,
+    Info,
+}
+
 fn split_diagnostic_code(text: &str) -> (&str, Option<&str>) {
     let trimmed = text.trim_end();
     if let Some((message, code)) = trimmed.rsplit_once(" [")
@@ -203,6 +211,58 @@ fn split_diagnostic_code(text: &str) -> (&str, Option<&str>) {
         return (message.trim_end(), Some(code));
     }
     (trimmed, None)
+}
+
+const ERROR_PREFIXES: &[&str] = &["[error]", "[err]", "[fail]", "[fatal]", "[错误]", "[錯誤]"];
+const WARNING_PREFIXES: &[&str] = &["[warn]", "[warning]", "[war]", "[警告]"];
+const INFO_PREFIXES: &[&str] = &["[info]", "[information]", "[信息]", "[資訊]"];
+const TRANSLATED_PREFIXES: &[&str] = &[
+    "[error]",
+    "[err]",
+    "[fail]",
+    "[fatal]",
+    "[错误]",
+    "[錯誤]",
+    "[エラー]",
+    "[오류]",
+    "[실패]",
+    "[warn]",
+    "[warning]",
+    "[war]",
+    "[警告]",
+    "[경고]",
+    "[info]",
+    "[information]",
+    "[信息]",
+    "[資訊]",
+    "[情報]",
+    "[정보]",
+];
+
+fn strip_prefix_ignore_ascii_case<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    let (head, tail) = text.split_at_checked(prefix.len())?;
+    head.eq_ignore_ascii_case(prefix).then_some(tail)
+}
+
+fn diagnostic_prefix(text: &str) -> Option<(DiagnosticLevel, &str)> {
+    for (level, prefixes) in [
+        (DiagnosticLevel::Error, ERROR_PREFIXES),
+        (DiagnosticLevel::Warning, WARNING_PREFIXES),
+        (DiagnosticLevel::Info, INFO_PREFIXES),
+    ] {
+        for prefix in prefixes {
+            if let Some(rest) = strip_prefix_ignore_ascii_case(text, prefix) {
+                return Some((level, rest));
+            }
+        }
+    }
+    None
+}
+
+fn strip_translated_prefix(text: &str) -> Option<&str> {
+    TRANSLATED_PREFIXES
+        .iter()
+        .find_map(|prefix| strip_prefix_ignore_ascii_case(text, prefix).map(str::trim_start))
 }
 
 /// Translate diagnostic text independently of its optional trailing machine code.
@@ -218,47 +278,58 @@ pub fn translate_diagnostic(language: &str, text: &str) -> String {
     output
 }
 
-fn localized_problem(language: &str, text: &str) -> String {
-    let lower = text.to_ascii_lowercase();
-    for (markers, zh, hant, en, ja, ko) in [
-        (
-            &["[error]", "[err]", "[fail]", "[fatal]", "[错误]", "[錯誤]"][..],
-            "[错误]",
-            "[錯誤]",
-            "[error]",
-            "[エラー]",
-            "[오류]",
-        ),
-        (
-            &["[warn]", "[warning]", "[war]", "[警告]"][..],
-            "[警告]",
-            "[警告]",
-            "[warning]",
-            "[警告]",
-            "[경고]",
-        ),
-        (
-            &["[info]", "[information]", "[信息]", "[資訊]"][..],
-            "[信息]",
-            "[資訊]",
-            "[info]",
-            "[情報]",
-            "[정보]",
-        ),
-    ] {
-        for marker in markers {
-            if lower.starts_with(marker) {
-                let rest = text[marker.len()..].trim_start();
-                let marker_text = phrase(Lang::from_code(language), zh, hant, en, ja, ko);
-                let translated = translate_diagnostic(language, rest);
-                let mut output = marker_text.to_owned();
-                if !translated.is_empty() {
-                    output.push(' ');
-                    output.push_str(&translated);
-                }
-                return output;
+/// Parse a bracketed severity prefix (`[error]`, `[WARN]`, `[警告]`, etc.) and
+/// translate the body, falling back to prefixed catalog entries when the
+/// stripped body is not listed separately.
+#[must_use]
+pub fn translate_prefixed_diagnostic(
+    language: &str,
+    text: &str,
+) -> Option<(DiagnosticLevel, String)> {
+    let trimmed = text.trim();
+    let (body_with_prefix, code) = split_diagnostic_code(trimmed);
+    let (level, rest) = diagnostic_prefix(body_with_prefix)?;
+    let rest = rest.trim_start();
+    let mut translated = localization::translate(language, rest);
+    let untranslated = !rest.is_empty() && translated == rest;
+    if untranslated && Lang::from_code(language) != Lang::Zh {
+        let full = localization::translate(language, body_with_prefix);
+        if full != body_with_prefix {
+            let stripped = strip_translated_prefix(&full).unwrap_or(&full);
+            if !stripped.is_empty() {
+                stripped.clone_into(&mut translated);
             }
         }
+    }
+    if let Some(code) = code {
+        if !translated.is_empty() {
+            translated.push(' ');
+        }
+        translated.push('[');
+        translated.push_str(code);
+        translated.push(']');
+    }
+    Some((level, translated))
+}
+
+fn localized_problem(language: &str, text: &str) -> String {
+    if let Some((level, translated)) = translate_prefixed_diagnostic(language, text) {
+        let lang = Lang::from_code(language);
+        let marker_text = match level {
+            DiagnosticLevel::Error => {
+                phrase(lang, "[错误]", "[錯誤]", "[error]", "[エラー]", "[오류]")
+            }
+            DiagnosticLevel::Warning => {
+                phrase(lang, "[警告]", "[警告]", "[warning]", "[警告]", "[경고]")
+            }
+            DiagnosticLevel::Info => phrase(lang, "[信息]", "[資訊]", "[info]", "[情報]", "[정보]"),
+        };
+        let mut output = marker_text.to_owned();
+        if !translated.is_empty() {
+            output.push(' ');
+            output.push_str(&translated);
+        }
+        return output;
     }
     translate_diagnostic(language, text)
 }
@@ -409,7 +480,9 @@ pub fn is_summary_prefix(text: &str) -> bool {
 #[must_use]
 pub fn activity_only(text: &str) -> bool {
     text.starts_with("[PCM] ")
-        || serde_json::from_str::<Value>(text).is_ok_and(|value| value["Kind"] == "PcmProgress")
+        || (text.starts_with('{')
+            && serde_json::from_str::<Value>(text)
+                .is_ok_and(|value| value["Kind"] == "PcmProgress"))
 }
 
 /// True when a line reports a problem, independent of its source.
@@ -466,6 +539,111 @@ pub fn problem(text: &str) -> bool {
         || text.contains("错误")
         || text.contains("失敗")
         || text.contains("錯誤")
+}
+
+/// One classified line from a single emitted log message.
+///
+/// `raw` keeps its original indentation because diagnostic continuation lines
+/// are recognized from leading whitespace. `force_summary` is the effective
+/// value stored by the desktop model: it is true for a forced status message
+/// or a continuation line that belongs to an earlier problem heading.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct ClassifiedLine<'a> {
+    pub raw: &'a str,
+    pub problem: bool,
+    pub force_summary: bool,
+    pub update_activity: bool,
+    pub retain: bool,
+}
+
+/// Visit the lines of a callback or a block of raw log text. Return the number
+/// of distinct problem headings. Indented detail belongs to its heading, and
+/// a forced multi-line status is one event.
+#[must_use]
+pub fn classify_message<'a>(
+    text: &'a str,
+    force_problem: bool,
+    force_summary: bool,
+    mut visit: impl FnMut(ClassifiedLine<'a>),
+) -> usize {
+    let mut continuation = false;
+    let mut problems = 0;
+    for raw in text.split(['\r', '\n']) {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !force_summary && is_diagnostic_noise(trimmed) {
+            continue;
+        }
+        let follows_issue = continuation && (force_summary || raw.starts_with(char::is_whitespace));
+        let issue = force_problem || follows_issue || problem(trimmed);
+        if issue && !follows_issue {
+            problems += 1;
+        }
+        continuation = issue;
+        let activity = activity_only(trimmed);
+        let unrendered =
+            is_unrendered_structured_payload(trimmed) && !is_renderable_structured_event(trimmed);
+        visit(ClassifiedLine {
+            raw,
+            problem: issue,
+            force_summary: force_summary || follows_issue,
+            update_activity: !follows_issue
+                && !unrendered
+                && (force_summary || issue || activity || is_activity_relevant(trimmed))
+                && (!force_summary || !is_diagnostic_noise(trimmed)),
+            retain: force_summary || issue || !(activity || unrendered),
+        });
+    }
+    problems
+}
+
+/// Prepares a user search query for case-insensitive matching.
+#[must_use]
+pub fn normalize_search_query(query: &str) -> String {
+    query.trim().to_lowercase()
+}
+
+/// Matches an already-lowercase line against a normalized query.
+///
+/// Callers that refresh a rendered line repeatedly can cache `folded_text`.
+#[must_use]
+pub fn search_matches_folded(
+    problem: bool,
+    folded_text: &str,
+    normalized_query: &str,
+    problems_only: bool,
+) -> bool {
+    (!problems_only || problem)
+        && (normalized_query.is_empty() || folded_text.contains(normalized_query))
+}
+
+/// Matches one rendered log line using the shared search and filter rule.
+#[must_use]
+pub fn search_matches(problem: bool, text: &str, query: &str, problems_only: bool) -> bool {
+    let query = normalize_search_query(query);
+    search_matches_folded(problem, &text.to_lowercase(), &query, problems_only)
+}
+
+/// Filter a preformatted view without translating its history again.
+#[must_use]
+pub fn filter_log(text: &str, query: &str) -> String {
+    let query = normalize_search_query(query);
+    if query.is_empty() {
+        return text.to_owned();
+    }
+    let mut output = String::new();
+    for line in text.lines() {
+        if search_matches_folded(false, &line.to_lowercase(), &query, false) {
+            if !output.is_empty() {
+                output.push('\n');
+            }
+            output.push_str(line);
+        }
+    }
+    output
 }
 
 /// Result of formatting a whole multi-line task log.
@@ -576,7 +754,7 @@ pub fn task_message(lang: Lang, raw: &str) -> Option<String> {
             "{} {position}",
             label(
                 "制作光盘导航：",
-                "製作光碟導航：",
+                "製作光碟導覽：",
                 "Creating disc navigation:",
                 "ディスクナビゲーションを作成中：",
                 "디스크 탐색 정보 만드는 중:"
@@ -940,6 +1118,14 @@ pub fn batch_message_with(
 /// rendered by [`task_message`] instead of disappearing.
 #[must_use]
 pub fn render_line(language: &str, raw: &str) -> String {
+    render_line_with_problem(language, raw, || problem(raw))
+}
+
+fn render_line_with_problem(
+    language: &str,
+    raw: &str,
+    is_problem: impl FnOnce() -> bool,
+) -> String {
     let text = raw.trim();
     if text.is_empty() || is_metric(text) {
         return String::new();
@@ -961,33 +1147,38 @@ pub fn render_line(language: &str, raw: &str) -> String {
     if is_hidden_noise(text) || is_hidden_summary_header(text) || is_hidden_summary_detail(text) {
         return String::new();
     }
-    if problem(text) || is_relevant_line(text) {
+    if is_problem() || is_relevant_line(text) {
         return localized_problem(language, text);
     }
     String::new()
 }
 
-/// Formats a whole multi-line log for a GUI and counts problem lines.
+/// Formats a whole multi-line log for a GUI and counts problem events.
+///
+/// Classification uses the same rules as [`classify_message`]. Flat logs count
+/// an indented continuation as part of its preceding problem heading instead of
+/// as a separate error, while two independent error headings remain two events.
 #[must_use]
 pub fn format_log(language: &str, raw: &str) -> FormattedLog {
     let mut rendered = Vec::new();
     let mut problem_lines = Vec::new();
-    let mut problems = 0_u64;
-    for line in raw.split('\n') {
-        let text = render_line(language, line);
-        if text.is_empty() {
-            continue;
+    let problems = classify_message(raw, false, false, |line| {
+        if !line.retain {
+            return;
         }
-        if problem(line) {
-            problems += 1;
+        let text = render_line_with_problem(language, line.raw, || line.problem);
+        if text.is_empty() {
+            return;
+        }
+        if line.problem {
             problem_lines.push(text.clone());
         }
         rendered.push(text);
-    }
+    });
     FormattedLog {
         text: rendered.join("\n"),
         problem_text: problem_lines.join("\n"),
-        problems,
+        problems: problems as u64,
     }
 }
 
@@ -1304,6 +1495,159 @@ mod tests {
         );
         assert!(formatted.problem_text.contains("[错误]"));
         assert!(!formatted.problem_text.contains("开始比对成盘音频"));
+    }
+
+    #[test]
+    fn prefixed_catalog_warnings_and_errors_stay_translated() {
+        let warning = "[警告] 续跑记录无法读取，将重新出盘: corrupt JSON";
+        for lang in ["en", "zh-TW", "ja", "ko"] {
+            let rendered = render_line(lang, warning);
+            assert!(
+                !rendered.contains("续跑记录无法读取"),
+                "{lang} leaked Simplified Chinese: {rendered}"
+            );
+            assert!(rendered.contains("corrupt JSON"), "{lang}: {rendered}");
+        }
+        let cache_warning = "[警告] 准备缓存写入失败: disk full";
+        assert!(
+            render_line("en", cache_warning).contains("disk full")
+                && !render_line("en", cache_warning).contains("准备缓存写入失败")
+        );
+    }
+
+    #[test]
+    fn classify_message_shares_multiline_problem_and_activity_rules() {
+        let text = "[FAIL] Missing track\r\n    decoder failed\r\n\r\n    D:/album/song.flac\n    expected 24 bit";
+        let mut lines = Vec::new();
+        let count = classify_message(text, false, false, |line| {
+            lines.push((
+                line.raw.to_owned(),
+                line.problem,
+                line.force_summary,
+                line.update_activity,
+                line.retain,
+            ));
+        });
+        assert_eq!(count, 1);
+        assert_eq!(
+            lines,
+            vec![
+                ("[FAIL] Missing track".into(), true, false, true, true),
+                ("    decoder failed".into(), true, true, false, true),
+                ("    D:/album/song.flac".into(), true, true, false, true),
+                ("    expected 24 bit".into(), true, true, false, true),
+            ]
+        );
+
+        let mut activity = Vec::new();
+        assert_eq!(
+            1,
+            classify_message("One error\nAnother error", true, true, |line| {
+                activity.push((line.problem, line.force_summary, line.update_activity));
+            })
+        );
+        assert_eq!(activity, vec![(true, true, true), (true, true, false)]);
+
+        let mut status = Vec::new();
+        assert_eq!(
+            0,
+            classify_message("Ready\nout_time_us=1", false, true, |line| {
+                status.push((line.problem, line.update_activity, line.retain));
+            })
+        );
+        assert_eq!(status, vec![(false, true, true), (false, false, true)]);
+    }
+
+    #[test]
+    fn classify_message_drops_noise_without_affecting_real_events() {
+        let mut lines = Vec::new();
+        let count = classify_message(
+            "normal frame\nout_time_us=1\n{\"Kind\":\"PcmProgress\",\"Value\":50}",
+            false,
+            false,
+            |line| {
+                lines.push((
+                    line.raw.to_owned(),
+                    line.problem,
+                    line.update_activity,
+                    line.retain,
+                ));
+            },
+        );
+        assert_eq!(count, 0);
+        assert_eq!(
+            lines,
+            vec![
+                ("normal frame".into(), false, false, true),
+                (
+                    r#"{"Kind":"PcmProgress","Value":50}"#.into(),
+                    false,
+                    false,
+                    false,
+                ),
+            ]
+        );
+        assert_eq!(
+            0,
+            classify_message("\n   \r\n", true, true, |_| panic!("blank lines"))
+        );
+    }
+
+    #[test]
+    fn format_log_counts_problem_events_identically_in_every_language() {
+        let raw = "[FAIL] Missing track\r\n    decoder failed\r\n    [METRIC] speed=1\r\n\r\n    D:/album/song.flac\n    expected 24 bit\n[警告] corrupt JSON\n\n[错误] verify failed [VERIFY_1]\nout_time_us=1";
+        for language in ["zh-CN", "zh-TW", "en", "ja", "ko"] {
+            let formatted = format_log(language, raw);
+            assert_eq!(formatted.problems, 3, "{language}");
+            assert!(formatted.text.contains("decoder failed"), "{language}");
+            assert!(formatted.text.contains("song.flac"), "{language}");
+            assert!(formatted.text.contains("24 bit"), "{language}");
+            assert!(formatted.text.contains("VERIFY_1"), "{language}");
+            assert!(
+                formatted.problem_text.contains("decoder failed"),
+                "{language}"
+            );
+            assert!(formatted.problem_text.contains("song.flac"), "{language}");
+            assert!(
+                formatted.problem_text.contains("corrupt JSON"),
+                "{language}"
+            );
+            assert!(
+                formatted.problem_text.contains("verify failed"),
+                "{language}"
+            );
+            assert!(!formatted.text.contains("[METRIC]"), "{language}");
+            assert!(!formatted.text.contains("out_time_us="), "{language}");
+        }
+    }
+
+    #[test]
+    fn shared_log_search_normalizes_case_and_honors_problem_filter() {
+        assert_eq!(normalize_search_query("  SONG  "), "song");
+        assert_eq!(normalize_search_query("\t"), "");
+        assert!(!search_matches(
+            false,
+            "12:00:00  ERROR: 歌曲.flac",
+            " song ",
+            false
+        ));
+        assert!(search_matches(
+            true,
+            "12:00:00  ERROR: 歌曲.flac",
+            "歌曲",
+            true
+        ));
+        assert!(!search_matches(false, "12:00:00  normal", "正常", true));
+        assert!(search_matches(true, "Échec du fichier", "échec", false));
+        assert!(search_matches_folded(
+            false,
+            "12:00:00  normal line",
+            "line",
+            false
+        ));
+        assert!(!search_matches_folded(false, "normal line", "", true));
+        assert!(search_matches_folded(true, "error line", "", true));
+        assert!(search_matches(true, "error line", " ", false));
     }
 
     #[test]

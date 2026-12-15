@@ -21,7 +21,7 @@ const WINHTTP_FLAG_SECURE: u32 = 0x0080_0000;
 const WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY: u32 = 4;
 const WINHTTP_OPTION_DISABLE_FEATURE: u32 = 63;
 const WINHTTP_DISABLE_REDIRECTS: u32 = 2;
-const ERROR_WINHTTP_TIMEOUT: i32 = 12_002;
+const ERROR_WINHTTP_TIMEOUT: u32 = 12_002;
 const ERROR_INVALID_DATA: u32 = 13;
 const WINHTTP_FLAG_ASYNC: u32 = 0x1000_0000;
 const WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE: u32 = 0x0002_0000;
@@ -143,7 +143,7 @@ fn check_with_timeout(
     {
         return Err(network_error(NetworkStage::Open, cancel, deadline));
     }
-    set_connect_timeouts(session.0, cancel, deadline)?;
+    set_timeouts(session.0, cancel, deadline)?;
     let host = wide(&host);
     ensure_active(cancel, deadline)?;
     let connect = Connect(unsafe { WinHttpConnect(session.0, host.as_ptr(), port, 0) });
@@ -209,8 +209,10 @@ fn check_with_timeout(
             deadline,
         ));
     }
-    // Sending also performs name resolution and connection establishment.
-    set_connect_timeouts(request.0, cancel, deadline)?;
+    // Async Completion::wait_value enforces the overall 15s deadline, so each
+    // WinHTTP phase may use the remaining wall-clock budget without premature
+    // 7.5s connect timeouts on high-latency links.
+    set_timeouts(request.0, cancel, deadline)?;
     let headers = wide("Accept: application/vnd.github+json\r\n");
     ensure_active(cancel, deadline)?;
     completion.arm();
@@ -282,33 +284,6 @@ fn set_timeouts(
     Ok(())
 }
 
-fn set_connect_timeouts(
-    handle: HInternet,
-    cancel: &CancelSignal,
-    deadline: Instant,
-) -> Result<(), UpdateCheckError> {
-    let remaining = remaining_timeout_ms(cancel, deadline)?;
-    let (resolve, connect) = split_connect_timeout(remaining);
-    if unsafe { WinHttpSetTimeouts(handle, resolve, connect, remaining, remaining) } == 0 {
-        return Err(network_error(
-            NetworkStage::ConfigureTimeouts,
-            cancel,
-            deadline,
-        ));
-    }
-    Ok(())
-}
-
-/// Name resolution and connection each have their own `WinHTTP` timeout. Split
-/// the remaining budget so their sum cannot exceed the overall deadline.
-fn split_connect_timeout(timeout_ms: i32) -> (i32, i32) {
-    if timeout_ms <= 1 {
-        return (1, 1);
-    }
-    let resolve = timeout_ms / 2;
-    (resolve, timeout_ms - resolve)
-}
-
 fn remaining_timeout_ms(cancel: &CancelSignal, deadline: Instant) -> Result<i32, UpdateCheckError> {
     ensure_active(cancel, deadline)?;
     let remaining = deadline.saturating_duration_since(Instant::now());
@@ -332,8 +307,14 @@ fn ensure_active(cancel: &CancelSignal, deadline: Instant) -> Result<(), UpdateC
     Ok(())
 }
 
-fn network_error(stage: NetworkStage, cancel: &CancelSignal, deadline: Instant) -> UpdateCheckError {
-    let code = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+fn network_error(
+    stage: NetworkStage,
+    cancel: &CancelSignal,
+    deadline: Instant,
+) -> UpdateCheckError {
+    let code = std::io::Error::last_os_error()
+        .raw_os_error()
+        .map_or(0, |raw| u32::from_ne_bytes(raw.to_ne_bytes()));
     network_error_code(stage, cancel, deadline, code)
 }
 
@@ -341,7 +322,7 @@ fn network_error_code(
     stage: NetworkStage,
     cancel: &CancelSignal,
     deadline: Instant,
-    code: i32,
+    code: u32,
 ) -> UpdateCheckError {
     if cancel.is_cancelled() {
         return UpdateCheckError::Cancelled;
@@ -349,23 +330,27 @@ fn network_error_code(
     if Instant::now() >= deadline || code == ERROR_WINHTTP_TIMEOUT {
         return UpdateCheckError::Timeout;
     }
+    if code == 0 {
+        return UpdateCheckError::Transport;
+    }
     UpdateCheckError::Network {
         stage,
-        code: u32::try_from(code).ok(),
+        code: Some(code),
         detail: network_error_detail(code),
     }
 }
 
-fn network_error_detail(code: i32) -> String {
+fn network_error_detail(code: u32) -> String {
     if (12_000..=12_199).contains(&code)
         && let Some(detail) = winhttp_error_message(code)
     {
         return format!("{code}: {detail}");
     }
-    std::io::Error::from_raw_os_error(code).to_string()
+    let raw = i32::from_ne_bytes(code.to_ne_bytes());
+    std::io::Error::from_raw_os_error(raw).to_string()
 }
 
-fn winhttp_error_message(code: i32) -> Option<String> {
+fn winhttp_error_message(code: u32) -> Option<String> {
     let module_name = wide("winhttp.dll");
     let module = unsafe { GetModuleHandleW(module_name.as_ptr()) };
     if module.is_null() {
@@ -376,7 +361,7 @@ fn winhttp_error_message(code: i32) -> Option<String> {
         FormatMessageW(
             FORMAT_MESSAGE_FROM_HMODULE | FORMAT_MESSAGE_IGNORE_INSERTS,
             module,
-            u32::try_from(code).ok()?,
+            code,
             0,
             buffer.as_mut_ptr(),
             u32::try_from(buffer.len()).unwrap_or(1024),
@@ -746,18 +731,20 @@ fn parse_https_url(url: &str) -> Result<(String, u16, String), String> {
     let (authority, path) = rest
         .find('/')
         .map_or((rest, "/"), |index| (&rest[..index], &rest[index..]));
-    if authority.is_empty() || authority.contains('@') || authority.contains('[') {
+    if authority.is_empty() || authority.contains(['@', '[', '?', '#', '\\']) {
         return Err("E_RELEASE_URL_AUTHORITY".into());
     }
     let (host, port) = match authority.rsplit_once(':') {
         Some((host, port))
             if !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()) =>
         {
-            (
-                host,
-                port.parse::<u16>()
-                    .map_err(|_| "E_RELEASE_URL_PORT".to_owned())?,
-            )
+            let parsed = port
+                .parse::<u16>()
+                .map_err(|_| "E_RELEASE_URL_PORT".to_owned())?;
+            if parsed == 0 {
+                return Err("E_RELEASE_URL_PORT".into());
+            }
+            (host, parsed)
         }
         Some(_) => return Err("E_RELEASE_URL_PORT".into()),
         None => (authority, 443),
@@ -768,9 +755,9 @@ fn parse_https_url(url: &str) -> Result<(String, u16, String), String> {
     Ok((host.to_owned(), port, path.to_owned()))
 }
 
-/// GitHub release bodies are Markdown. Convert the common formatting to
-/// display text before handing it to Slint, and strip HTML/control characters
-/// so release text cannot masquerade as formatted or direction-overriding UI.
+/// GitHub release bodies are Markdown. Convert the common formatting to plain
+/// display text before handing it to Slint, preserving angle-bracket literals
+/// while stripping control and Unicode bidi-override characters.
 fn release_notes(response_json: &str) -> String {
     let body = serde_json::from_str::<serde_json::Value>(response_json)
         .ok()
@@ -917,7 +904,6 @@ impl Completion {
                 }
                 if status == WINHTTP_CALLBACK_STATUS_REQUEST_ERROR {
                     let code = self.error.load(Ordering::Relaxed);
-                    let code = i32::try_from(code).unwrap_or(-1);
                     return Err(network_error_code(stage, cancel, deadline, code));
                 }
                 return Err(UpdateCheckError::Transport);
@@ -1148,6 +1134,9 @@ mod tests {
             444
         );
         assert!(parse_https_url("https://user@example.com/releases").is_err());
+        assert!(parse_https_url("https://example.com:0/releases").is_err());
+        assert!(parse_https_url("https://example.com?evil=1").is_err());
+        assert!(parse_https_url("https://example.com\\evil").is_err());
     }
 
     #[test]
@@ -1180,11 +1169,6 @@ mod tests {
             remaining_timeout_ms(&active, Instant::now()),
             Err(UpdateCheckError::Timeout)
         ));
-        for timeout in [2, 3, 100, 15_000] {
-            let (resolve, connect) = split_connect_timeout(timeout);
-            assert_eq!(resolve + connect, timeout);
-            assert!(resolve > 0 && connect > 0);
-        }
     }
 
     #[test]
@@ -1216,7 +1200,7 @@ mod tests {
         completion.arm();
         let mut failure = WinHttpAsyncResult {
             api: 3,
-            error: u32::try_from(ERROR_WINHTTP_TIMEOUT).unwrap(),
+            error: ERROR_WINHTTP_TIMEOUT,
         };
         let context = ptr::from_mut(&mut failure).cast::<c_void>();
         unsafe {
@@ -1235,6 +1219,19 @@ mod tests {
             NetworkStage::ReadResponse,
         );
         assert!(matches!(result, Err(UpdateCheckError::Timeout)));
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        assert!(matches!(
+            network_error_code(NetworkStage::SendRequest, &cancel, deadline, 0),
+            UpdateCheckError::Transport
+        ));
+        assert!(matches!(
+            network_error_code(NetworkStage::SendRequest, &cancel, deadline, 0x8009_0326),
+            UpdateCheckError::Network {
+                code: Some(0x8009_0326),
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -1318,7 +1315,10 @@ mod tests {
         assert!(detail.len() > "12002: ".len());
         assert_ne!(
             detail,
-            std::io::Error::from_raw_os_error(ERROR_WINHTTP_TIMEOUT).to_string()
+            std::io::Error::from_raw_os_error(i32::from_ne_bytes(
+                ERROR_WINHTTP_TIMEOUT.to_ne_bytes()
+            ))
+            .to_string()
         );
     }
 

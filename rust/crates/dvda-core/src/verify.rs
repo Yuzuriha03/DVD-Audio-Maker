@@ -3,7 +3,7 @@
 //! Verification uses the repository's ISO reader, AOB timestamp parser and
 //! Native Rust disc verification. It deliberately has no media-process fallback.
 use crate::{
-    aob, formats,
+    aob, diagnostic, formats,
     gui::{display_product_message, display_product_path},
     verification::{self, DiscEvidence, GroupEvidence, issue as error, unavailable},
 };
@@ -158,7 +158,7 @@ fn run(
     let source_reference = reference.is_some();
     let mut diagnostics = Vec::new();
     if source_reference {
-        diagnostics.push(json!({"Code":"SOURCE_REFERENCE_RECHECK", "Severity":"Warning",
+        diagnostics.push(json!({"Code":"SOURCE_REFERENCE_RECHECK", "Severity":1,
             "Message":"Verification uses current sources and settings; historical build-log audit is unavailable after task cleanup."}));
     }
     let needs_index = matches!(mode, Mode::All | Mode::Lossless | Mode::Menu);
@@ -295,7 +295,7 @@ fn run(
             diagnostics.push(error("LOSSLESS_FAILED", reason));
         }
     }
-    let succeeded = !diagnostics.iter().any(is_error);
+    let succeeded = !diagnostics.iter().any(diagnostic::is_error);
     caller.emit(
         1,
         &format!(
@@ -1668,10 +1668,6 @@ fn index_track_count(index: &Value) -> i32 {
         });
     reported_count(count)
 }
-fn is_error(value: &Value) -> bool {
-    value.get("Severity").and_then(Value::as_i64) == Some(2)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

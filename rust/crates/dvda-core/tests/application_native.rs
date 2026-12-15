@@ -256,14 +256,9 @@ fn disabled_resume_and_retained_discs_ignore_locked_movable_record() {
         json!({"DVDA_RESUME":false}),
         json!({"DVDA_RESUME":true,"DVDA_KEEP_INTERMEDIATE":true}),
     ] {
-        let mut options = options.clone();
-        options
-            .values
-            .insert("ResumeEnabled".into(), values["DVDA_RESUME"].clone());
-        options.values.insert(
-            "KeepIntermediate".into(),
-            json!(values["DVDA_KEEP_INTERMEDIATE"].as_bool().unwrap_or(false)),
-        );
+        let options = options
+            .with_profile_values(values.as_object().unwrap().clone())
+            .unwrap();
         let mut events = Events::default();
         let result = app::run_build(&options, false, &mut events).unwrap();
         assert!(result.succeeded, "{:?}", result.diagnostics);
@@ -295,10 +290,14 @@ fn disabled_resume_and_retained_discs_ignore_locked_movable_record() {
 fn retained_iso_is_reused_in_place_and_published_independently() {
     let root = Scratch::new();
     sources(&root.0);
-    let mut options = options(&root.0, "lpcm");
-    options
-        .values
-        .insert("KeepIntermediate".into(), json!(true));
+    let options = unscoped_options(&root.0, "lpcm")
+        .with_profile_values(serde_json::Map::from_iter([(
+            "DVDA_KEEP_INTERMEDIATE".into(),
+            json!(true),
+        )]))
+        .unwrap()
+        .task_options()
+        .unwrap();
     let mut cancelled = Events {
         cancel_on_staged: true,
         ..Default::default()

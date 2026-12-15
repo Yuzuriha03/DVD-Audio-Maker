@@ -113,6 +113,10 @@ pub struct GuiOutcome {
     pub preparation_failures: Option<usize>,
     /// True when the task workspace was finished (successful build only).
     pub finished: bool,
+    /// Retained workspace reported by the shared completion operation.
+    pub archived_directory: Option<PathBuf>,
+    /// Direct delivery can succeed even if cleanup needs a retry.
+    pub completion_error: Option<String>,
     /// True when the build/verify succeeded but the platform must deliver the
     /// product (SAF export) before the shared finish/cleanup runs.
     pub pending_delivery: bool,
@@ -129,6 +133,20 @@ pub fn status_text(language: &str, succeeded: bool) -> &'static str {
     } else {
         crate::log_view::phrase(lang, "失败", "失敗", "Failed", "失敗", "실패")
     }
+}
+
+/// The retained directory is useful in the log even after the task slot is reused.
+#[must_use]
+pub fn retained_files_message(language: &str, path: &Path) -> String {
+    let label = crate::log_view::phrase(
+        crate::log_view::Lang::from_code(language),
+        "已保留工作文件",
+        "已保留工作檔案",
+        "Work files kept",
+        "作業ファイルを保存しました",
+        "작업 파일 보관됨",
+    );
+    format!("{label}: {}", path.display())
 }
 
 /// Five-language text for a prepare run that finished with source problems.
@@ -162,7 +180,13 @@ const fn stage_ranges(platform_delivery: bool) -> ((u64, u64), (u64, u64)) {
 /// Runs one GUI task action with the shared stage order and progress ranges.
 #[must_use]
 pub fn run_command(base: &AppOptions, callbacks: &mut dyn GuiCallbacks) -> GuiOutcome {
-    run_build_sequence(base, callbacks)
+    let result = run_build_sequence(base, callbacks);
+    crate::diagnostic::emit_preparation_issues(
+        callbacks.as_callbacks(),
+        &result.preparation_issues,
+    );
+    crate::diagnostic::emit_diagnostics(callbacks.as_callbacks(), &result.diagnostics);
+    result
 }
 
 /// Full task: prepare → build → verify → finish, weighted by stage cost.
@@ -191,118 +215,68 @@ pub fn run_build_sequence(base: &AppOptions, callbacks: &mut dyn GuiCallbacks) -
         .as_ref()
         .map_or_else(Vec::new, |data| data.issues.clone());
     let preparation_failures = prepared.data.as_ref().map(|data| data.failure_count);
+    let mut outcome = GuiOutcome {
+        preparation_issues,
+        preparation_failures,
+        ..GuiOutcome::default()
+    };
     if !prepared.succeeded() {
-        return GuiOutcome {
-            succeeded: false,
-            cancelled: callbacks.cancelled(),
-            failure: prepared.failure.map(|failure| failure.message),
-            diagnostics: Vec::new(),
-            preparation_issues,
-            preparation_failures,
-            finished: false,
-            delivery_directory: None,
-            pending_delivery: false,
-        };
+        outcome.cancelled = callbacks.cancelled();
+        outcome.failure = prepared.failure.map(|failure| failure.message);
+        return outcome;
     }
     let (build_range, verify_range) = stage_ranges(platform_delivery);
     callbacks.set_progress_range(build_range.0, build_range.1);
-    let result = match app::run_build(&options, false, callbacks.as_callbacks()) {
+    let mut result = match app::run_prepared_build(&options, callbacks.as_callbacks()) {
         Ok(result) => result,
         Err(error) => {
-            return GuiOutcome {
-                succeeded: false,
-                cancelled: callbacks.cancelled(),
-                failure: Some(error),
-                diagnostics: Vec::new(),
-                preparation_issues,
-                preparation_failures,
-                finished: false,
-                delivery_directory: None,
-                pending_delivery: false,
-            };
+            outcome.cancelled = callbacks.cancelled();
+            outcome.failure = Some(error);
+            return outcome;
         }
     };
-    let mut diagnostics = result.diagnostics;
-    let mut succeeded = result.succeeded;
-    if succeeded {
+    if result.succeeded {
         callbacks.set_progress_range(verify_range.0, verify_range.1);
-        match app::run_verify(&options, callbacks.as_callbacks()) {
-            Ok(verification) => {
-                diagnostics.extend(verification.diagnostics);
-                succeeded = verification.succeeded;
-            }
-            Err(error) => {
-                return GuiOutcome {
-                    succeeded: false,
-                    cancelled: callbacks.cancelled(),
-                    failure: Some(error),
-                    diagnostics,
-                    preparation_issues,
-                    preparation_failures,
-                    finished: false,
-                    delivery_directory: None,
-                    pending_delivery: false,
-                };
-            }
+        if let Err(error) = app::verify_build(&options, &mut result, callbacks.as_callbacks()) {
+            outcome.failure = Some(error);
+            result.succeeded = false;
         }
     }
-    let delivery_directory =
-        (succeeded && platform_delivery).then(|| options.path("FinalDirectory"));
-    if succeeded && !platform_delivery {
-        // Windows delivery is inherent: 100% only after verification completed.
+    outcome.diagnostics = result.diagnostics;
+    outcome.succeeded = result.succeeded;
+    if !outcome.succeeded {
+        outcome.cancelled = callbacks.cancelled();
+    } else if platform_delivery {
+        outcome.pending_delivery = true;
+        outcome.delivery_directory = Some(options.path("FinalDirectory"));
+    } else {
+        match options.complete_task() {
+            Ok(archive) => {
+                outcome.archived_directory = archive;
+                outcome.finished = true;
+            }
+            Err(error) => outcome.completion_error = Some(error),
+        }
         callbacks.set_progress_range(99, 100);
         callbacks.progress(100, 100);
-        options.finish_task();
     }
-    GuiOutcome {
-        succeeded,
-        cancelled: callbacks.cancelled() && !succeeded,
-        failure: None,
-        diagnostics,
-        preparation_issues,
-        preparation_failures,
-        finished: succeeded && !platform_delivery,
-        pending_delivery: delivery_directory.is_some(),
-        delivery_directory,
-    }
+    outcome
 }
 
-/// Shared finish tail used by both hosts once the product is delivered.
-///
-/// Windows runs it inside [`run_build_sequence`] (delivery is inherent); a SAF
-/// host calls it after its export reports the real outcome. Success adopts the
-/// existing unfinished task through the normal recovery path and finishes it,
-/// so the task workspace (including the exported transport copy) is removed by
-/// the same lifecycle Windows uses. Failure returns without touching anything,
-/// exactly like a Windows failure keeps the resumable workspace.
+/// Confirm the platform export and complete the same workspace as direct delivery.
 #[must_use]
 pub fn finish_after_delivery(base: &AppOptions, delivered: bool) -> GuiOutcome {
     if !delivered {
         return GuiOutcome::default();
     }
-    // A retry after the response was lost finds the workspace already gone: the
-    // previous finish succeeded, so there is nothing left to clean. A leftover
-    // directory with `.finished` is a failed/partial delete and must be retried.
-    let task_directory = base.path("BuildDirectory").join("unfinished-task");
-    if !base.has_unfinished_task() && !task_directory.exists() {
-        return GuiOutcome {
+    match base.complete_delivery() {
+        Ok(archived_directory) => GuiOutcome {
             succeeded: true,
             finished: true,
+            archived_directory,
             ..GuiOutcome::default()
-        };
-    }
-    let options = match base.recover_task(false) {
-        Ok(options) => options,
-        Err(error) => return failed(error),
-    };
-    if let Err(error) = options.finish_task_checked() {
-        // Keep the failure user-visible and retryable; Drop still retries later.
-        return failed(error);
-    }
-    GuiOutcome {
-        succeeded: true,
-        finished: true,
-        ..GuiOutcome::default()
+        },
+        Err(error) => failed(error),
     }
 }
 
@@ -403,6 +377,101 @@ mod tests {
         let retry = finish_after_delivery(&base, true);
         assert!(retry.succeeded && retry.finished, "{retry:?}");
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn saved_retention_survives_recovery_and_delivery_retries() {
+        for (key, enabled, other) in [
+            ("DVDA_KEEP_TMP", "KeepTemporary", "KeepIntermediate"),
+            (
+                "DVDA_KEEP_INTERMEDIATE",
+                "KeepIntermediate",
+                "KeepTemporary",
+            ),
+        ] {
+            let (base, root) = empty_profile(key);
+            let selected = base
+                .with_profile_values(serde_json::Map::from_iter([(key.into(), json!("on"))]))
+                .unwrap();
+            let task = selected.task_options().unwrap();
+            assert!(task.boolean(enabled) && !task.boolean(other));
+            assert!(task.boolean("ResumeEnabled") && task.boolean("PrepareCacheEnabled"));
+            let delivery = task.bind_task_delivery_directory().path("FinalDirectory");
+            std::fs::create_dir_all(&delivery).unwrap();
+            std::fs::write(delivery.join("disc_1.iso"), b"product").unwrap();
+            std::fs::write(task.path("BuildLogPath"), b"evidence").unwrap();
+            drop(task);
+            let resumed = base.begin_task(Some(false), true).unwrap();
+            assert!(resumed.boolean(enabled) && !resumed.boolean(other));
+            assert!(!resumed.boolean("ResumeEnabled") && !resumed.boolean("PrepareCacheEnabled"));
+            drop(resumed);
+            let saved = base.recover_task(false).unwrap();
+            assert!(!saved.boolean("ResumeEnabled") && !saved.boolean("PrepareCacheEnabled"));
+            drop(saved);
+            assert!(!finish_after_delivery(&base, false).finished);
+            assert!(delivery.join("disc_1.iso").is_file());
+            let outcome = finish_after_delivery(&base, true);
+            assert!(outcome.finished, "{outcome:?}");
+            let archive = outcome.archived_directory.unwrap();
+            assert!(!archive.join("deliver").exists());
+            assert_eq!(
+                std::fs::read(archive.join("build.log")).unwrap(),
+                b"evidence"
+            );
+            assert!(!base.has_unfinished_task());
+            let retry = finish_after_delivery(&base, true);
+            assert!(retry.finished && retry.archived_directory.is_none());
+            assert!(!base.path("BuildDirectory").join("unfinished-task").exists());
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn invalid_restart_leaves_saved_job_intact_and_direct_completion_keeps_user_output() {
+        let (base, root) = empty_profile("restart");
+        let selected = base
+            .with_profile_values(serde_json::Map::from_iter([
+                ("DVDA_KEEP_INTERMEDIATE".into(), json!(true)),
+                ("DVDA_RESUME".into(), json!("off")),
+            ]))
+            .unwrap();
+        let task = selected.task_options().unwrap();
+        assert!(!task.boolean("ResumeEnabled") && !task.boolean("PrepareCacheEnabled"));
+        let output = task.path("FinalDirectory");
+        std::fs::create_dir_all(&output).unwrap();
+        std::fs::write(output.join("disc.iso"), b"final").unwrap();
+        let work = task.path("BuildDirectory");
+        std::fs::write(work.join("keep.me"), b"evidence").unwrap();
+        drop(task);
+        let invalid = base
+            .with_profile_values(serde_json::Map::from_iter([(
+                "DVDA_GROUP_TRACK_LIMIT".into(),
+                json!("100"),
+            )]))
+            .unwrap();
+        assert!(invalid.recover_task(true).is_err());
+        assert!(invalid.scratch_options().is_err());
+        assert!(work.join("keep.me").is_file());
+        let resumed = base.recover_task(false).unwrap();
+        let archive = resumed.complete_task().unwrap().unwrap();
+        assert!(archive.join("keep.me").is_file());
+        assert_eq!(std::fs::read(output.join("disc.iso")).unwrap(), b"final");
+        drop(resumed);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn pending_archive_is_completed_exactly_once_on_delivery_retry() {
+        let (base, root) = empty_profile("retry-archive");
+        let task = base.task_options().unwrap();
+        let work = task.path("BuildDirectory");
+        std::fs::write(work.join(".keep"), b"verified").unwrap();
+        drop(task);
+        let outcome = finish_after_delivery(&base, true);
+        assert!(outcome.archived_directory.unwrap().join(".keep").is_file());
+        assert!(finish_after_delivery(&base, true).finished);
+        assert!(!work.exists());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

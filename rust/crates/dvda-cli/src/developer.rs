@@ -137,19 +137,16 @@ fn execute(arguments: &[String]) -> Result<i32> {
         "config" => configuration(&options, &mut args),
         "build" => {
             let dry = flag(&mut args, "--dry-run")?;
-            if flag(&mut args, "--no-resume")? {
-                options = options
-                    .with_profile_values(json!({"DVDA_RESUME":"off"}).as_object().unwrap().clone())
-                    .map_err(failure)?;
-            }
+            let no_resume = flag(&mut args, "--no-resume")?;
             let continue_task = flag(&mut args, "--continue")?;
             let restart_task = flag(&mut args, "--restart")?;
             if continue_task && restart_task {
                 return Err(usage("Choose --continue or --restart, not both"));
             }
             empty(&args)?;
-            let recovery = options.has_unfinished_task();
-            if recovery || continue_task || restart_task {
+            let restart = if !dry
+                && (options.has_unfinished_task() || continue_task || restart_task)
+            {
                 let restart = if restart_task {
                     true
                 } else if continue_task {
@@ -175,22 +172,20 @@ fn execute(arguments: &[String]) -> Result<i32> {
                         }
                     }
                 };
-                options = options.recover_task(restart).map_err(failure)?;
+                Some(restart)
+            } else {
+                None
+            };
+            options = if dry {
+                options.scratch_options()
+            } else {
+                options.begin_task(restart, no_resume)
             }
-            if dry {
-                options = options.scratch_options().map_err(failure)?;
-            } else if !recovery && !continue_task && !restart_task {
-                options = options.task_options().map_err(failure)?;
-            }
+            .map_err(failure)?;
             let outcome = (|| {
                 let mut result = dvda_core::app::run_build(&options, dry, &mut events)?;
                 if result.succeeded && !dry {
-                    let verified = dvda_core::app::run_verify(&options, &mut events)?;
-                    result.succeeded = verified.succeeded;
-                    result.diagnostics.extend(verified.diagnostics);
-                    if result.succeeded {
-                        options.finish_task();
-                    }
+                    dvda_core::app::verify_build(&options, &mut result, &mut events)?;
                 }
                 Ok::<_, String>(result)
             })();
@@ -220,6 +215,15 @@ fn execute(arguments: &[String]) -> Result<i32> {
                 }
             }
             let result = outcome.map_err(failure)?;
+            if result.succeeded
+                && !dry
+                && let Some(path) = options.complete_task().map_err(failure)?
+            {
+                eprintln!(
+                    "{}",
+                    dvda_core::gui::retained_files_message(&options.language, &path)
+                );
+            }
             let code = i32::from(!result.succeeded);
             print(result)?;
             Ok(code)
@@ -297,6 +301,7 @@ fn configuration(options: &AppOptions, args: &mut Vec<String>) -> Result<i32> {
         return Err(usage("Choose one config output mode"));
     }
     if check {
+        options.validate_profile().map_err(usage)?;
         let missing: Vec<_> = [
             ("DVDA_SRC", "SourceDirectory"),
             ("DVDA_FINAL_DIR", "FinalDirectory"),

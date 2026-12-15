@@ -283,8 +283,8 @@ class _BasicsSectionState extends State<BasicsSection> {
                       420 + 60 * (textScale - 1).clamp(0.0, 1.0);
                   final stepper = NumberStepper(
                     value: settings.groupTrackLimit,
-                    min: 1,
-                    max: 99,
+                    min: settings.catalog.groupTrackLimitRange.min,
+                    max: settings.catalog.groupTrackLimitRange.max,
                     decreaseTooltip: strings.decrease,
                     increaseTooltip: strings.increase,
                     onChanged: (value) => controller.update(

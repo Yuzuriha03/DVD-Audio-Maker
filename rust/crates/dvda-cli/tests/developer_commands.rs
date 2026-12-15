@@ -112,6 +112,47 @@ fn disc_source(root: &Path, destination: &Path) {
     assert_eq!(result.exit_code, Some(0), "{:?}", result.failure);
 }
 #[test]
+fn build_persists_effective_resume_and_retention_before_the_first_failure() {
+    let root = Scratch::new();
+    let build = root.0.join("work");
+    let profile = root.0.join("profile.json");
+    let mut config = json!({
+        "Version":1, "Language":"en", "Values":{
+            "DVDA_SRC":root.0.join("missing"),
+            "DVDA_FINAL_DIR":root.0.join("output"),
+            "DVDA_BUILD_DIR":build,
+            "DVDA_KEEP_INTERMEDIATE":"on",
+            "DVDA_RESUME":"on"
+        }
+    });
+    fs::write(&profile, config.to_string()).unwrap();
+    let args = [
+        "build",
+        "--profile",
+        profile.to_str().unwrap(),
+        "--no-resume",
+    ];
+    assert!(!run(&root.0, &args).status.success());
+    let saved = build.join("unfinished-task/task-options.json");
+    let bytes = fs::read(&saved).unwrap();
+    let job: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(job["values"]["ResumeEnabled"], false);
+    assert_eq!(job["values"]["PrepareCacheEnabled"], false);
+    assert_eq!(job["values"]["KeepIntermediate"], true);
+    assert_eq!(job["values"]["KeepTemporary"], false);
+    config["Values"]["DVDA_DISC_BYTES"] = json!("10000000001");
+    fs::write(&profile, config.to_string()).unwrap();
+    let check = run(
+        &root.0,
+        &["config", "--profile", profile.to_str().unwrap(), "--check"],
+    );
+    assert_eq!(check.status.code(), Some(2));
+    let args = ["build", "--profile", profile.to_str().unwrap(), "--restart"];
+    assert!(!run(&root.0, &args).status.success());
+    assert_eq!(fs::read(saved).unwrap(), bytes);
+}
+
+#[test]
 fn json_profiles_help_shell_and_argument_validation() {
     let root = Scratch::new();
     let profile = root.0.join("方案.json");

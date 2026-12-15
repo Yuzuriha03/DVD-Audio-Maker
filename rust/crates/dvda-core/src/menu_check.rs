@@ -1,5 +1,5 @@
 //! Check authored button/navigation and overlay output before publishing.
-use crate::{build::Job, disc::Disc, menu};
+use crate::{build::Job, diagnostic, disc::Disc, menu};
 use dvda_native::media::Callbacks;
 use serde_json::{Value, json};
 use std::{fs, path::Path};
@@ -114,7 +114,7 @@ pub fn verify(
     let index = usize::try_from(index).unwrap_or(usize::MAX);
     let mut issues = buttons(temporary, total, index);
     issues.extend(still_warnings(output, author_arguments));
-    if issues.iter().any(|d| d["Severity"] == 2) {
+    if issues.iter().any(diagnostic::is_error) {
         return Ok(issues);
     }
     let read = |path: &Path| {

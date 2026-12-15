@@ -219,7 +219,10 @@ impl<'a> NativeDialogGuard<'a> {
     fn enter(state: &'a SharedState, window: &'a AppWindow) -> Option<Self> {
         {
             let mut state_ref = state.borrow_mut();
-            if state_ref.native_dialog_open || !state_ref.pending_dialogs.is_empty() {
+            if state_ref.native_dialog_open
+                || state_ref.close_when_done
+                || !state_ref.pending_dialogs.is_empty()
+            {
                 return None;
             }
             state_ref.native_dialog_open = true;
@@ -262,7 +265,7 @@ struct AppState {
     update_check: Option<UpdateCheck>,
     update: Option<(dvda_core::updates::Update, String)>,
     cleanup: Option<Receiver<Result<(), String>>>,
-    export: Option<Receiver<Result<PathBuf, String>>>,
+    export: Option<Receiver<Result<(PathBuf, bool), String>>>,
     stage_key: &'static str,
     log_deferred: bool,
     toast_timer: Option<Timer>,
@@ -413,6 +416,15 @@ pub(crate) fn run(profile: Option<PathBuf>, language: Option<&str>) -> Result<()
     autosave(&state, &window);
     state.borrow_mut().logs.flush();
     result.map_err(|error| error.to_string())
+}
+
+fn ensure_log_file(logs: &mut LogStore) {
+    if let Err(error) = logs.ensure_file() {
+        logs.push_status(
+            &format!("无法继续保存完整日志。请检查磁盘空间或目录权限。{error}"),
+            true,
+        );
+    }
 }
 
 fn configure_poll_timer(state: &SharedState, window: &AppWindow, force: bool) {
@@ -868,12 +880,14 @@ fn save_profile_to(state: &SharedState, window: &AppWindow, path: &Path) {
         return;
     }
     let base = state.borrow().base.clone();
-    let save = |dest: &Path| form.save(dest, base.as_ref(), lang);
+    let save = |dest: &Path| form.save_checked(dest, base.as_ref(), lang);
     let is_default = path == dvda_core::app::default_profile_path();
     let saved = if is_default {
         save_default_profile(save)
     } else {
-        save(path).map(|()| path.to_owned())
+        save(path)
+            .map(|()| path.to_owned())
+            .map_err(dvda_core::app::ProfileSaveError::into_message)
     };
     match saved {
         Ok(path) => {
@@ -898,7 +912,7 @@ fn autosave(state: &SharedState, window: &AppWindow) {
     let form = ProfileForm::from_window(window);
     let current = normalized_profile_path(&window.get_profile_path());
     let default = dvda_core::app::default_profile_path();
-    match save_default_profile(|path| form.autosave(path, base.as_ref(), lang)) {
+    match save_default_profile(|path| form.autosave_checked(path, base.as_ref(), lang)) {
         Ok(path) if current == default && path != default => {
             window.set_profile_path(path.to_string_lossy().as_ref().into());
         }
@@ -918,16 +932,20 @@ fn change_language(state: &SharedState, window: &AppWindow) {
 fn apply_language(state: &SharedState, window: &AppWindow) {
     let lang = lang_from_index(window.get_language());
     state.borrow_mut().lang = lang;
+    let (busy, status_key, stage_key) = {
+        let data = state.borrow();
+        (data.busy, data.status_key, data.stage_key)
+    };
     let key = if window.get_cleaning() {
         "cleaning"
     } else if window.get_cancelling() {
         "stopping"
     } else {
-        state.borrow().status_key
+        status_key
     };
     window.set_status_text(tr(lang, key).into());
-    if state.borrow().busy {
-        window.set_stage_text(tr(lang, state.borrow().stage_key).into());
+    if busy {
+        window.set_stage_text(tr(lang, stage_key).into());
         state.borrow_mut().last_elapsed_shown = None;
         update_elapsed(state, window);
     }
@@ -1284,32 +1302,28 @@ fn launch_task(
         state_ref.last_log_revision = None;
         state_ref.pending_log_scroll_sync = None;
         state_ref.log_scroll_sync_timer.stop();
-        if let Err(error) = state_ref.logs.ensure_file() {
-            state_ref.logs.push_status(&error, true);
-        }
+        ensure_log_file(&mut state_ref.logs);
         let lang = state_ref.lang;
         state_ref.logs.push_status(tr(lang, "started_build"), false);
     }
+    let lang = state.borrow().lang;
     configure_poll_timer(state, window, false);
     window.set_busy(true);
     window.set_cancelling(false);
     window.set_status_kind(STATUS_RUNNING);
     window.set_elapsed_text(format_elapsed(0).into());
-    window.set_stage_text(tr(state.borrow().lang, "stage_prepare").into());
+    window.set_stage_text(tr(lang, "stage_prepare").into());
     window.set_eta_text("".into());
     window.set_log_autoscroll_paused(false);
     window.invoke_clear_log_selection();
     window.set_log_query("".into());
     window.set_log_notice("".into());
     window.set_progress(0);
-    window.set_status_text(tr(state.borrow().lang, "started_build").into());
-    window.set_activity_text(tr(state.borrow().lang, "started_build").into());
+    window.set_status_text(tr(lang, "started_build").into());
+    window.set_activity_text(tr(lang, "started_build").into());
     window.set_active_page(3);
     refresh_logs(state, window);
-    let (sender, lang) = {
-        let state_ref = state.borrow();
-        (state_ref.sender.clone(), state_ref.lang)
-    };
+    let sender = state.borrow().sender.clone();
     let writer = state.borrow().logs.writer.clone();
     if let Err(error) = task::spawn(options, sender, cancel, lang, restart, writer) {
         finish_task(
@@ -1364,7 +1378,7 @@ fn finish_task(state: &SharedState, window: &AppWindow, finished: TaskFinished) 
         state_ref.logs.push_status(&finished.text, failed);
         if failed {
             let advice = error_advice(lang, &finished.text);
-            state_ref.logs.push_status(&advice, false);
+            state_ref.logs.push_status(advice, false);
         }
         state_ref.logs.flush();
     }
@@ -1408,10 +1422,17 @@ fn poll(state: &SharedState, window: &AppWindow) {
     if state.borrow().update_check.is_some() {
         poll_update(state, window);
     }
+    let (log_deferred, hold_active) = {
+        let state_ref = state.borrow();
+        (
+            state_ref.log_deferred,
+            state_ref.log_scroll.hold_until.is_some(),
+        )
+    };
     if window.get_active_page() == 3
-        && state.borrow().log_deferred
+        && log_deferred
+        && !hold_active
         && !window.invoke_log_selection_active()
-        && state.borrow().log_scroll.hold_until.is_none()
     {
         refresh_logs(state, window);
         if window.get_live_log() {
@@ -1420,9 +1441,14 @@ fn poll(state: &SharedState, window: &AppWindow) {
     }
     let file_error = state.borrow().logs.take_file_error();
     if let Some(notice) = file_error {
-        state.borrow_mut().logs.push_status(&notice, true);
+        let activity = {
+            let mut state_ref = state.borrow_mut();
+            let lang = state_ref.lang;
+            state_ref.logs.push_status(&notice, true);
+            state_ref.logs.activity_text(lang)
+        };
         refresh_logs(state, window);
-        window.set_activity_text(notice.into());
+        window.set_activity_text(activity.into());
     }
     service_dialogs(state, window);
     poll_os_visual_environment(state, window);
@@ -1462,9 +1488,13 @@ fn poll_task(state: &SharedState, window: &AppWindow) {
                 }
             }
             WorkerEvent::Stage(key) => {
-                state.borrow_mut().stage_key = key;
+                let lang = {
+                    let mut state_ref = state.borrow_mut();
+                    state_ref.stage_key = key;
+                    state_ref.lang
+                };
                 if !window.get_cancelling() {
-                    window.set_stage_text(tr(state.borrow().lang, key).into());
+                    window.set_stage_text(tr(lang, key).into());
                 }
             }
             WorkerEvent::Finished(finished) => {
@@ -1518,21 +1548,24 @@ fn handle_log_scrolled(state: &SharedState, window: &AppWindow) {
 }
 
 fn observe_log_scroll(state: &SharedState, window: &AppWindow) {
+    let sync_pending = state.borrow().pending_log_scroll_sync.is_some();
     if !window.get_live_log()
         || window.get_active_page() != 3
         || window.get_log_blocks().row_count() == 0
-        || state.borrow().pending_log_scroll_sync.is_some()
+        || sync_pending
     {
         return;
     }
     let current = window.invoke_log_scroll_offset();
     let max_scroll = window.invoke_log_max_scroll();
-    state
-        .borrow_mut()
-        .log_scroll
-        .observe(current, max_scroll, Instant::now());
-    let paused =
-        state.borrow().log_scroll.hold_until.is_some() || window.invoke_log_selection_active();
+    let hold_active = {
+        let mut state_ref = state.borrow_mut();
+        state_ref
+            .log_scroll
+            .observe(current, max_scroll, Instant::now());
+        state_ref.log_scroll.hold_until.is_some()
+    };
+    let paused = hold_active || window.invoke_log_selection_active();
     if paused != window.get_log_autoscroll_paused() {
         window.set_log_autoscroll_paused(paused);
         if !paused && window.get_live_log() {
@@ -1753,14 +1786,19 @@ fn copy_log_text(state: &SharedState, window: &AppWindow, text: &str) {
 }
 
 fn export_log(state: &SharedState, window: &AppWindow) {
-    if window.get_dialog_open()
-        || state.borrow().native_dialog_open
-        || state.borrow().export.is_some()
-    {
+    let blocked = {
+        let data = state.borrow();
+        data.native_dialog_open || data.close_when_done || data.export.is_some()
+    };
+    if window.get_dialog_open() || blocked {
         return;
     }
     poll(state, window);
-    if window.get_dialog_open() {
+    let blocked_after_poll = {
+        let data = state.borrow();
+        data.native_dialog_open || data.close_when_done || data.export.is_some()
+    };
+    if window.get_dialog_open() || blocked_after_poll {
         return;
     }
     let lang = state.borrow().lang;
@@ -1777,15 +1815,23 @@ fn export_log(state: &SharedState, window: &AppWindow) {
     let Some(path) = path else {
         return;
     };
+    let aborted = {
+        let data = state.borrow();
+        data.close_when_done || data.export.is_some()
+    };
+    if window.get_dialog_open() || aborted {
+        return;
+    }
     let snapshot = state.borrow_mut().logs.snapshot(&path, lang);
     let result = snapshot.and_then(|snapshot| {
+        let incomplete = snapshot.is_incomplete();
         let (tx, rx) = sync_channel(1);
         thread::Builder::new()
             .name("export-log".into())
             .spawn(move || {
                 let result = snapshot
                     .write(&path)
-                    .map(|()| path)
+                    .map(|()| (path, incomplete))
                     .map_err(|error| error.to_string());
                 let _ = tx.send(result);
             })
@@ -1819,11 +1865,15 @@ fn discard_progress(state: &SharedState, window: &AppWindow, options: Box<AppOpt
         report_error(state, window, "cleanup_failed", &error.to_string());
         return;
     }
-    state.borrow_mut().cleanup = Some(rx);
+    let lang = {
+        let mut data = state.borrow_mut();
+        data.cleanup = Some(rx);
+        data.lang
+    };
     window.set_cleaning(true);
     window.set_busy(true);
     window.set_cancelling(true);
-    window.set_status_text(tr(state.borrow().lang, "cleaning").into());
+    window.set_status_text(tr(lang, "cleaning").into());
     configure_poll_timer(state, window, false);
 }
 
@@ -1847,7 +1897,8 @@ fn poll_background(state: &SharedState, window: &AppWindow) {
         window.set_busy(false);
         window.set_cleaning(false);
         window.set_cancelling(false);
-        window.set_status_text(tr(lang, state.borrow().status_key).into());
+        let status_key = state.borrow().status_key;
+        window.set_status_text(tr(lang, status_key).into());
         match result {
             Ok(()) => {
                 let message = tr(lang, "progress_deleted");
@@ -1864,9 +1915,14 @@ fn poll_background(state: &SharedState, window: &AppWindow) {
     if let Some(result) = exported {
         window.set_exporting_log(false);
         match result {
-            Ok(path) => {
-                let message = format!("{}: {}", tr(lang, "log_exported"), path.display());
-                state.borrow_mut().logs.push_status(&message, false);
+            Ok((path, incomplete)) => {
+                let key = if incomplete {
+                    "log_exported_partial"
+                } else {
+                    "log_exported"
+                };
+                let message = format!("{}: {}", tr(lang, key), path.display());
+                state.borrow_mut().logs.push_status(&message, incomplete);
                 refresh_logs(state, window);
                 notify_text(state, window, message);
             }
@@ -1898,7 +1954,7 @@ fn show_retention(
     } else {
         phrase(
             lang,
-            "制作失败。你主动停止或发生错误后可保留进度以便下次继续；删除进度只会删除本次任务的中间文件，不会删除音源或已输出的 ISO。",
+            "制作失败。可保留进度以便下次继续；删除进度只会删除本次任务的中间文件，不会删除音源或已输出的 ISO。",
             "製作失敗。可保留進度以便下次繼續；刪除進度只會刪除本次任務的中間檔案，不會刪除音源或已輸出的 ISO。",
             "Production failed. Keep the resumable progress, or delete only this task's intermediate files. Source audio and published ISO files are not deleted.",
             "制作に失敗しました。進行状況を保持して後で続行するか、このタスクの中間ファイルだけを削除するかを選択してください。音源と出力済み ISO は削除されません。",
@@ -2021,8 +2077,11 @@ fn service_dialogs(state: &SharedState, window: &AppWindow) {
         present_dialog(state, window, dialog);
         return;
     }
-    let data = state.borrow();
-    if data.close_when_done && !data.busy && data.cleanup.is_none() && data.export.is_none() {
+    let should_quit = {
+        let data = state.borrow();
+        data.close_when_done && !data.busy && data.cleanup.is_none() && data.export.is_none()
+    };
+    if should_quit {
         let _ = slint::quit_event_loop();
     }
 }
@@ -2271,39 +2330,19 @@ fn format_elapsed(seconds: u64) -> String {
     )
 }
 
-fn error_advice(lang: Lang, error: &str) -> String {
+fn error_advice(lang: Lang, error: &str) -> &'static str {
     let lower = error.to_ascii_lowercase();
-    if lower.contains("access is denied")
+    let key = if lower.contains("access is denied")
         || lower.contains("permission denied")
         || lower.contains("os error 5")
     {
-        phrase(
-            lang,
-            "请选择有写入权限的输出与工作目录，然后重试。",
-            "請選擇有寫入權限的輸出與工作目錄，然後重試。",
-            "Choose writable output and work folders, then retry.",
-            "書き込み可能な出力フォルダーと作業フォルダーを選択して再試行してください。",
-            "쓰기 권한이 있는 출력 폴더와 작업 폴더를 선택한 후 다시 시도하세요.",
-        )
+        "advice_permission"
     } else if lower.contains("timed out") || lower.contains("timeout") {
-        phrase(
-            lang,
-            "处理超时。请检查音源状态；需要排查时可导出详细日志。",
-            "處理超時。請檢查音源狀態；需要排查時可匯出詳細日誌。",
-            "The operation timed out. Check the audio sources and export the full log if needed.",
-            "処理がタイムアウトしました。音源を確認し、必要なら詳細ログを保存してください。",
-            "작업 시간이 초과되었습니다. 음원을 확인하고 필요하면 전체 로그를 남겨 주세요.",
-        )
+        "advice_timeout"
     } else {
-        phrase(
-            lang,
-            "查看任务日志，调整设置后重试；需要排查时可导出详细日志。",
-            "查看任務日誌，調整設定後重試；需要排查時可匯出詳細日誌。",
-            "Review the task log and retry after adjusting settings. Export the full log for troubleshooting.",
-            "タスクログを確認して設定を調整してください。調査には詳細ログを保存できます。",
-            "작업 로그를 확인하고 설정을 조정한 후 다시 시도하세요. 문제 해결을 위해 전체 로그를 남길 수 있습니다.",
-        )
-    }
+        "advice_general"
+    };
+    tr(lang, key)
 }
 
 fn setting_help(lang: Lang, key: &str) -> String {
@@ -2420,15 +2459,29 @@ mod tests {
     fn every_layout_lookup_is_translated() {
         let layout = include_str!("../ui/app.slint");
         let mut keys = Vec::new();
-        for (marker, end) in [("lookup(\"", '"'), ("field-help(\"", '"')] {
+        for (marker, is_interface) in [("lookup(", true), ("field-help(", false)] {
             let mut rest = layout;
             while let Some(start) = rest.find(marker) {
                 rest = &rest[start + marker.len()..];
-                let key = &rest[..rest.find(end).unwrap()];
-                keys.push((marker.starts_with("lookup"), key));
+                let Some(arg_end) = rest.find(',') else {
+                    break;
+                };
+                let mut expr = &rest[..arg_end];
+                while let Some(quote) = expr.find('"') {
+                    expr = &expr[quote + 1..];
+                    let Some(end) = expr.find('"') else {
+                        break;
+                    };
+                    keys.push((is_interface, &expr[..end]));
+                    expr = &expr[end + 1..];
+                }
             }
         }
         assert!(keys.len() > 60, "found only {} lookups", keys.len());
+        assert!(
+            keys.contains(&(true, "cancel_update")) && keys.contains(&(true, "check_updates")),
+            "ternary lookup keys should be covered"
+        );
         for lang in [Lang::Zh, Lang::ZhHant, Lang::En, Lang::Ja, Lang::Ko] {
             for &(is_interface, key) in &keys {
                 let text = if is_interface {

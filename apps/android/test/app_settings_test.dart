@@ -1,4 +1,5 @@
 import 'dart:convert';
+
 import 'package:dvda_maker/src/models/app_settings.dart';
 import 'package:dvda_maker/src/models/profile_catalog.dart';
 import 'package:dvda_maker/src/services/settings_store.dart';
@@ -69,6 +70,14 @@ void main() {
       expect(settings.audioModes, <String>['mlp-batch', 'lpcm', 'external']);
       expect(settings.videoStandards, <String>['pal', 'secam', 'ntsc']);
       expect(settings.languages, <String>['zh-CN', 'zh-TW', 'en', 'ja', 'ko']);
+      expect(settings.catalog.groupTrackLimitRange.min, 1);
+      expect(settings.catalog.groupTrackLimitRange.max, 99);
+      expect(settings.catalog.tracksPerPageRange.min, 1);
+      expect(settings.catalog.tracksPerPageRange.max, 32);
+      expect(settings.catalog.coverDimRange.min, 0);
+      expect(settings.catalog.coverDimRange.max, 100);
+      expect(settings.catalog.customBytesRange.min, 1);
+      expect(settings.catalog.customBytesRange.max, 10000000000);
       expect(settings.sampleRateLabels.first, '44.1 kHz');
       expect(settings.sampleRateLabels.last, '192 kHz');
       expect(settings.bitDepthLabels, <String>['16 bit', '20 bit', '24 bit']);
@@ -114,9 +123,11 @@ void main() {
       expect(settings.discBytes, 4707319808);
     });
 
-    test('opening a profile keeps values instead of silently rewriting them', () {
-      final settings = AppSettings();
-      settings.applyProfileJson('''
+    test(
+      'opening a profile keeps values instead of silently rewriting them',
+      () {
+        final settings = AppSettings();
+        settings.applyProfileJson('''
 {"Version":1,"Language":"en","Values":{
   "DVDA_SRC":"/sdcard/Music",
   "DVDA_FINAL_DIR":"/sdcard/Download/out",
@@ -127,19 +138,20 @@ void main() {
   "DVDA_MENU_NORM":"future-norm",
   "DVDA_MENU_FONT":"C:/Windows/Fonts/msyh.ttc"
 }}''');
-      expect(settings.language, 'en');
-      expect(settings.source, '/sdcard/Music');
-      expect(settings.finalDir, '/sdcard/Download/out');
-      expect(settings.capacity, 1);
-      expect(settings.discBytes, 8540123136);
-      expect(settings.audioMode, 'lpcm');
-      // LPCM 20-bit is NOT rewritten to 24; Rust validation reports invalid_bits.
-      expect(settings.bits, '20');
-      expect(settings.sampleRate, '44100');
-      expect(settings.norm, 'future-norm');
-      expect(settings.fontSc, '');
-      expect(settings.sourceTreeUri, '');
-    });
+        expect(settings.language, 'en');
+        expect(settings.source, '/sdcard/Music');
+        expect(settings.finalDir, '/sdcard/Download/out');
+        expect(settings.capacity, 1);
+        expect(settings.discBytes, 8540123136);
+        expect(settings.audioMode, 'lpcm');
+        // LPCM 20-bit is NOT rewritten to 24; Rust validation reports invalid_bits.
+        expect(settings.bits, '20');
+        expect(settings.sampleRate, '44100');
+        expect(settings.norm, 'future-norm');
+        expect(settings.fontSc, '');
+        expect(settings.sourceTreeUri, '');
+      },
+    );
 
     test('malformed profile JSON is rejected, never silently replaced', () {
       final settings = AppSettings();
@@ -179,6 +191,82 @@ void main() {
       expect(settings.coverDimValue, 0);
       settings.coverDim = 'oops';
       expect(settings.coverDimValue, 35);
+    });
+
+    test('task validation keeps raw input instead of display defaults', () {
+      final settings = AppSettings();
+      settings.capacity = settings.catalog.customIndex;
+      settings.customBytes = '';
+      settings.groupTrackLimit = '0';
+      settings.tracksPerPage = '99';
+      settings.coverDim = '-4';
+      final values = settings.validationValues();
+      expect(values['DVDA_CAPACITY_INDEX'], '2');
+      expect(values['DVDA_DISC_BYTES_RAW'], '');
+      expect(values['DVDA_DISC_BYTES'], '4707319808');
+      expect(values['DVDA_GROUP_TRACK_LIMIT'], '0');
+      expect(values['DVDA_MENU_TRACKS_PER_PAGE'], '99');
+      expect(values['DVDA_MENU_COVER_DIM'], '-4');
+      expect(values['DVDA_MLP_SAMPLE_RATE'], '48000');
+      expect(values['DVDA_MLP_BITS'], '24');
+
+      settings.applyProfileJson('''
+{"Version":1,"Values":{
+  "DVDA_DISC_BYTES":"not a number",
+  "DVDA_GROUP_TRACK_LIMIT":"101",
+  "DVDA_MENU_TRACKS_PER_PAGE":"",
+  "DVDA_MENU_COVER_DIM":"invalid",
+  "DVDA_MLP_SAMPLE_RATE":"auto",
+  "DVDA_MLP_BITS":"32"
+}}''');
+      final invalid = settings.validationValues();
+      expect(invalid['DVDA_CAPACITY_INDEX'], '2');
+      expect(invalid['DVDA_DISC_BYTES_RAW'], 'not a number');
+      expect(invalid['DVDA_MLP_SAMPLE_RATE'], 'auto');
+      expect(invalid['DVDA_MLP_BITS'], '32');
+      expect(invalid['DVDA_GROUP_TRACK_LIMIT'], '101');
+      expect(invalid['DVDA_MENU_TRACKS_PER_PAGE'], '');
+      expect(invalid['DVDA_MENU_COVER_DIM'], 'invalid');
+
+      settings.applyProfileJson(
+        '{"Version":1,"Values":{"DVDA_DISC_BYTES":"-5"}}',
+      );
+      expect(settings.capacity, settings.catalog.customIndex);
+      expect(settings.validationValues()['DVDA_DISC_BYTES_RAW'], '-5');
+      settings.applyProfileJson('{"Version":1,"Values":{}}');
+      expect(settings.capacity, settings.catalog.dvd5Index);
+      expect(settings.customBytes, settings.catalog.dvd5Bytes.toString());
+    });
+
+    test('flag import follows the shared truthy and default rules', () {
+      final settings = AppSettings();
+      settings.applyProfileJson('''{
+"Version":1,"Values":{
+  "DVDA_KEEP_TMP":" TRUE ",
+  "DVDA_KEEP_INTERMEDIATE":"0",
+  "DVDA_DITHER_16":"no",
+  "DVDA_MENU":"yes",
+  "DVDA_MENU_STILLPICS":"false"
+}}''');
+      expect(settings.keepTmp, isTrue);
+      expect(settings.dither16, isFalse);
+      expect(settings.menu, isTrue);
+      expect(settings.stills, isFalse);
+
+      settings.applyProfileJson('''{
+"Version":1,"Values":{
+  "DVDA_KEEP_TMP":1,
+  "DVDA_KEEP_INTERMEDIATE":false
+}}''');
+      expect(settings.keepTmp, isTrue);
+
+      settings.applyProfileJson('''{
+"Version":1,"Values":{
+  "DVDA_DITHER_16":"",
+  "DVDA_MENU_STILLPICS":""
+}}''');
+      expect(settings.dither16, isTrue);
+      expect(settings.stills, isTrue);
     });
   });
 
@@ -220,14 +308,63 @@ void main() {
       expect(settings.toProfileValues()['DVDA_KEEP_INTERMEDIATE'], 'off');
     });
 
-    test('the desktop GUI defaults for resume and album index are forced', () {
+    test('import enables retention when either historical key is on', () {
+      for (final values in <String>[
+        '{"DVDA_KEEP_TMP":"on","DVDA_KEEP_INTERMEDIATE":"off"}',
+        '{"DVDA_KEEP_TMP":"off","DVDA_KEEP_INTERMEDIATE":"on"}',
+        '{"DVDA_KEEP_INTERMEDIATE":"on"}',
+        '{"DVDA_KEEP_TMP":true,"DVDA_KEEP_INTERMEDIATE":false}',
+      ]) {
+        final settings = AppSettings();
+        settings.applyProfileJson('{"Version":1,"Values":$values}');
+        expect(settings.keepTmp, isTrue, reason: values);
+        final saved = settings.toProfileValues();
+        expect(
+          saved['DVDA_KEEP_TMP'],
+          settings.keepTemporary ? 'on' : 'off',
+          reason: values,
+        );
+        expect(
+          saved['DVDA_KEEP_INTERMEDIATE'],
+          settings.keepIntermediate ? 'on' : 'off',
+          reason: values,
+        );
+        expect(settings.keepTemporary, isNot(settings.keepIntermediate));
+      }
+      final disabled = AppSettings();
+      disabled.applyProfileJson(
+        '{"Version":1,"Values":{"DVDA_KEEP_TMP":"off","DVDA_KEEP_INTERMEDIATE":"off"}}',
+      );
+      expect(disabled.keepTmp, isFalse);
+    });
+
+    test('explicit resume and album index survive import', () {
       final settings = AppSettings();
       settings.applyProfileJson(
         '{"Version":1,"Values":{"DVDA_RESUME":"off","DVDA_MENU_INDEX_MIN_ALBUMS":"9"}}',
       );
       final values = settings.toProfileValues();
-      expect(values['DVDA_RESUME'], 'on');
-      expect(values['DVDA_MENU_INDEX_MIN_ALBUMS'], '4');
+      expect(values['DVDA_RESUME'], 'off');
+      expect(values['DVDA_MENU_INDEX_MIN_ALBUMS'], '9');
+    });
+
+    test('single retention flags and raw input survive restart', () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'keep_tmp': true,
+      });
+      final store = await SettingsStore.open();
+      final settings = store.load();
+      expect(settings.keepIntermediate, isTrue);
+      settings.applyProfileJson(
+        '{"Version":1,"Values":{"DVDA_KEEP_INTERMEDIATE":"on","DVDA_RESUME":"off","DVDA_MLP_BITS":"bad"}}',
+      );
+      await store.save(settings);
+      final restored = store.load();
+      expect(restored.keepTmp, isTrue);
+      expect(restored.keepTemporary, isFalse);
+      expect(restored.toProfileValues()['DVDA_KEEP_INTERMEDIATE'], 'on');
+      expect(restored.toProfileValues()['DVDA_RESUME'], 'off');
+      expect(restored.validationValues()['DVDA_MLP_BITS'], 'bad');
     });
 
     test(

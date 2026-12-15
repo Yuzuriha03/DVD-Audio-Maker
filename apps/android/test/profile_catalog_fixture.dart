@@ -57,6 +57,8 @@ const String testCatalogJson = '''
   "lpcmBits": [16, 24],
   "menuNorms": ["pal", "secam", "ntsc"],
   "audioModes": ["mlp-batch", "lpcm", "external"],
+  "trueValues": ["on", "1", "true", "yes"],
+  "falseValues": ["off", "0", "false", "no"],
   "languages": ["zh-CN", "zh-TW", "en", "ja", "ko"],
   "capacity": {
     "dvd5": 4707319808,
@@ -64,6 +66,12 @@ const String testCatalogJson = '''
     "dvd5Index": 0,
     "dvd9Index": 1,
     "customIndex": 2
+  },
+  "limits": {
+    "groupTrackLimit": {"min": 1, "max": 99},
+    "tracksPerPage": {"min": 1, "max": 32},
+    "coverDim": {"min": 0, "max": 100},
+    "customBytes": {"min": 1, "max": 10000000000}
   }
 }
 ''';

@@ -206,7 +206,7 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "project_home" => "프로젝트 홈",
             "project_url" => "https://github.com/Yuzuriha03/DVD-Audio-Maker",
             "author_licenses" => "포함 라이선스",
-            "source_preparation_cancelled" => "소스 준비가 취소되었습니다.",
+            "source_preparation_cancelled" => "음원 준비가 취소되었습니다.",
             "author_license_hint" => {
                 "라이선스와 타사 고지가 내장되어 있으며 포함 라이선스 창에서 읽을 수 있습니다."
             }
@@ -272,7 +272,7 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "keep_files" => "保留临时/中间文件",
             "loss_warn" => "时长差异提醒 (秒)",
             "loss_error" => "时长差异上限 (秒)",
-            "browse" => "浏览...",
+            "browse" => "浏览…",
             "start" => "基本设置",
             "audio" => "音频编码",
             "about" | "author_page_title" => "关于",
@@ -284,7 +284,7 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "issues" => "只看提醒",
             "live" => "实时更新",
             "copy" => "复制当前内容",
-            "export" => "导出详细日志...",
+            "export" => "导出详细日志…",
             "ready" => "准备就绪",
             "ready_hint" => "选择音源和成品位置，然后点击“开始制作”。",
             "operation_section" => "任务状态",
@@ -309,11 +309,11 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "saved" => "方案已保存：",
             "profile_missing" => "方案文件不存在：",
             "profile_error" => "方案无法加载：",
-            "started_build" => "正在检查音源、制作光盘并验证成品...",
+            "started_build" => "正在检查音源、制作光盘并验证成品…",
             "done" => "任务完成。",
             "failed" => "任务失败。",
             "cancelled" => "任务已取消。",
-            "stopping" => "正在停止任务，请稍候...",
+            "stopping" => "正在停止任务，请稍候…",
             "cancelled_detail" => {
                 "任务已取消。未完成的进度已保留；你可以选择继续制作，或删除本次任务的中间文件。音源和已输出的 ISO 不受影响。"
             }
@@ -401,7 +401,7 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
                 "在左側開啟「進階設定」可變更暫存目錄、ISO 前綴與選單字型。選單字型預設使用內建 Noto CJK。"
             }
             "profile" => "設定方案",
-            "open" => "打開方案",
+            "open" => "開啟方案",
             "save" => "儲存方案",
             "save_as" => "另存方案",
             "advanced" => "進階設定",
@@ -419,7 +419,7 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "cache" => "重用檢查結果",
             "audio_mode" => "音訊編碼方式",
             "sample_rate" => "取樣率",
-            "bits" => "音訊位深",
+            "bits" => "音訊位元深度",
             "dither16" => "16-bit 輸出抖動（建議）",
             "menu" => "光碟選單",
             "menu_enable" => "建立導覽選單（專輯索引 + 曲目頁）",
@@ -441,7 +441,7 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "keep_files" => "保留暫存/中間檔案",
             "loss_warn" => "時長差異提醒 (秒)",
             "loss_error" => "時長差異上限 (秒)",
-            "browse" => "瀏覽...",
+            "browse" => "瀏覽…",
             "start" => "基本設定",
             "audio" => "音訊編碼",
             "about" | "author_page_title" => "關於",
@@ -451,9 +451,9 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "summary" => "任務摘要",
             "detail" => "詳細日誌",
             "issues" => "只看提醒",
-            "live" => "實時更新",
+            "live" => "即時更新",
             "copy" => "複製目前內容",
-            "export" => "匯出詳細日誌...",
+            "export" => "匯出詳細日誌…",
             "ready" => "準備就緒",
             "ready_hint" => "選擇音源和成品位置，然後按一下「開始製作」。",
             "operation_section" => "任務狀態",
@@ -478,11 +478,11 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "saved" => "方案已儲存：",
             "profile_missing" => "方案檔案不存在：",
             "profile_error" => "方案無法載入：",
-            "started_build" => "正在檢查音源、製作光碟並驗證成品...",
+            "started_build" => "正在檢查音源、製作光碟並驗證成品…",
             "done" => "任務完成。",
             "failed" => "任務失敗。",
             "cancelled" => "任務已取消。",
-            "stopping" => "正在停止任務，請稍候...",
+            "stopping" => "正在停止任務，請稍候…",
             "cancelled_detail" => {
                 "任務已取消。未完成的進度已保留；你可以選擇繼續製作，或刪除本次任務的中間檔案。音源和已輸出的 ISO 不會受到影響。"
             }
@@ -499,8 +499,8 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "log_pcm_error" => "音訊轉換提示：{0}；{1}",
             "import" => "匯入現有 MLP 檔案",
             "import_folder" => "MLP 檔案路徑",
-            "custom" => "自定義容量",
-            "custom_bytes" => "自定義容量 (位元組)",
+            "custom" => "自訂容量",
+            "custom_bytes" => "自訂容量 (位元組)",
             "no_output" => "尚未找到成品路徑，請先完成製作。",
             "language_zh" => "简体中文",
             "language_zh_hant" => "繁體中文",
@@ -512,14 +512,14 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "dvd5" => "DVD5 (4.7 GB)",
             "dvd9" => "DVD9 (8.5 GB)",
             "import_note" => {
-                "MLP 無損壓縮、占用較小；LPCM 不壓縮。匯入現有 MLP 時，選擇與音源目錄結構對應的路徑。"
+                "MLP 無損壓縮、佔用較小；LPCM 不壓縮。匯入現有 MLP 時，選擇與音源目錄結構對應的路徑。"
             }
             "mlp_note" => {
-                "MLP 編碼會進行無損壓縮，適合大多數 DVD-Audio 製作。取樣率和位深按下方設定處理。"
+                "MLP 編碼會進行無損壓縮，適合大多數 DVD-Audio 製作。取樣率和位元深度按下方設定處理。"
             }
-            "lpcm_note" => "LPCM 不壓縮音訊，速度較快但占用空間更大。請確認光碟容量足夠。",
+            "lpcm_note" => "LPCM 不壓縮音訊，速度較快但佔用空間更大。請確認光碟容量足夠。",
             "invalid_sample_rate" => "MLP 目標取樣率無效。",
-            "invalid_bits" => "MLP 位深必須為 16、20 或 24；LPCM 位深必須為 16 或 24。",
+            "invalid_bits" => "MLP 位元深度必須為 16、20 或 24；LPCM 位元深度必須為 16 或 24。",
             "author_name" => "Yuzuriha03",
             "author_role" => "獨立開發者 · 專案維護者",
             "author_version" => "DVD-Audio Maker",
@@ -610,7 +610,7 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "keep_files" => "Keep temp/intermediate files",
             "loss_warn" => "Duration warning (seconds)",
             "loss_error" => "Duration limit (seconds)",
-            "browse" => "Browse...",
+            "browse" => "Browse…",
             "start" => "Basic settings",
             "audio" => "Audio",
             "about" | "author_page_title" => "About",
@@ -622,7 +622,7 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "issues" => "Problems only",
             "live" => "Live update",
             "copy" => "Copy current view",
-            "export" => "Export full log...",
+            "export" => "Export full log…",
             "ready" => "Ready",
             "ready_hint" => "Choose a source and output folder, then select Build discs.",
             "operation_section" => "Task status",
@@ -649,11 +649,11 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "saved" => "Profile saved: ",
             "profile_missing" => "Profile does not exist: ",
             "profile_error" => "Profile could not be loaded: ",
-            "started_build" => "Checking the source, building discs, and verifying the output...",
+            "started_build" => "Checking the source, building discs, and verifying the output…",
             "done" => "Task completed.",
             "failed" => "Task failed.",
             "cancelled" => "Task cancelled.",
-            "stopping" => "Stopping the task. Please wait...",
+            "stopping" => "Stopping the task. Please wait…",
             "cancelled_detail" => {
                 "Task cancelled. The unfinished progress was kept. You can continue production or delete this task's intermediate files. Source audio and published ISO files are not affected."
             }
@@ -791,7 +791,7 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "keep_files" => "一時/中間ファイルを保持",
             "loss_warn" => "時間差の警告 (秒)",
             "loss_error" => "時間差の上限 (秒)",
-            "browse" => "参照...",
+            "browse" => "参照…",
             "start" => "基本設定",
             "audio" => "音声",
             "about" | "author_page_title" | "dialog_info_title" => "情報",
@@ -803,7 +803,7 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "issues" => "問題のみ",
             "live" => "ライブ更新",
             "copy" => "表示をコピー",
-            "export" => "ログを保存...",
+            "export" => "ログを保存…",
             "ready" => "準備完了",
             "ready_hint" => "音源と出力フォルダーを選び、「ディスクを作成」を押してください。",
             "operation_section" => "タスクの状態",
@@ -830,11 +830,11 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "saved" => "プロファイルを保存しました: ",
             "profile_missing" => "プロファイルがありません: ",
             "profile_error" => "プロファイルを読み込めません: ",
-            "started_build" => "音源を確認し、ディスクを作成して完成品を検証しています...",
+            "started_build" => "音源を確認し、ディスクを作成して完成品を検証しています…",
             "done" => "タスクが完了しました。",
             "failed" => "タスクに失敗しました。",
             "cancelled" => "タスクをキャンセルしました。",
-            "stopping" => "タスクを停止しています。しばらくお待ちください...",
+            "stopping" => "タスクを停止しています。しばらくお待ちください…",
             "cancelled_detail" => {
                 "タスクをキャンセルしました。未完了の進捗は保持されています。制作を続行するか、このタスクの中間ファイルを削除できます。音源と出力済みの ISO ファイルには影響しません。"
             }
@@ -1083,6 +1083,14 @@ mod tests {
             "select_log",
             "copy_ok",
             "external_tools",
+            "dialog_ok",
+            "dialog_close",
+            "dialog_error_title",
+            "dialog_warning_title",
+            "dialog_info_title",
+            "dvd5",
+            "dvd9",
+            "source_preparation_cancelled",
         ] {
             for lang in [Lang::Zh, Lang::ZhHant, Lang::En, Lang::Ja, Lang::Ko] {
                 assert!(

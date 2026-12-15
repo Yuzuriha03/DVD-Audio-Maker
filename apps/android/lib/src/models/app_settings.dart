@@ -49,8 +49,6 @@ class AppSettings {
     'DVDA_KEEP_INTERMEDIATE',
     'DVDA_TITLE_MODE',
     'DVDA_ALBUM_LIMIT',
-    'DVDA_RESUME',
-    'DVDA_MENU_INDEX_MIN_ALBUMS',
     // Session-only user-visible SAF paths; never written to the saved profile.
     'DVDA_SRC_DISPLAY_DIR',
     'DVDA_FINAL_DISPLAY_DIR',
@@ -82,7 +80,15 @@ class AppSettings {
   String groupTrackLimit = '';
   String titleMode = '';
   String albumLimit = '';
-  bool keepTmp = false;
+  bool keepTemporary = false;
+  bool keepIntermediate = false;
+
+  bool get keepTmp => keepTemporary || keepIntermediate;
+
+  set keepTmp(bool value) {
+    keepTemporary = value;
+    keepIntermediate = value;
+  }
 
   String audioMode = '';
   String sampleRate = '';
@@ -105,13 +111,8 @@ class AppSettings {
     final defaults = catalog.defaults;
     String value(String key, [String fallback = '']) =>
         defaults[key] ?? fallback;
-    bool flag(String key, bool fallback) {
-      final raw = defaults[key];
-      if (raw == null || raw.isEmpty) {
-        return fallback;
-      }
-      return raw == 'on';
-    }
+    bool flag(String key, bool fallback, {bool defaultOn = false}) =>
+        _sharedFlag(defaults[key], fallback: fallback, defaultOn: defaultOn);
 
     // Android platform branch: every user folder starts empty. Without a
     // Storage Access Framework grant the app has no permission for /sdcard
@@ -127,10 +128,12 @@ class AppSettings {
     audioMode = value('DVDA_MLP_SOURCE');
     sampleRate = value('DVDA_MLP_SAMPLE_RATE');
     bits = value('DVDA_MLP_BITS');
-    dither16 = flag('DVDA_DITHER_16', true);
+    dither16 = flag('DVDA_DITHER_16', true, defaultOn: true);
     externalDir = value('DVDA_MLP_EXTERNAL_DIR');
     menu = flag('DVDA_MENU', false);
     stills = flag('DVDA_MENU_STILLPICS', true);
+    keepTemporary = flag('DVDA_KEEP_TMP', false);
+    keepIntermediate = flag('DVDA_KEEP_INTERMEDIATE', false);
     tracksPerPage = value('DVDA_MENU_TRACKS_PER_PAGE');
     coverDim = value('DVDA_MENU_COVER_DIM');
     norm = value('DVDA_MENU_NORM');
@@ -185,6 +188,29 @@ class AppSettings {
     return font;
   }
 
+  bool _sharedFlag(
+    Object? raw, {
+    required bool fallback,
+    bool defaultOn = false,
+  }) {
+    if (raw == null) {
+      return fallback;
+    }
+    if (raw is bool) {
+      return raw;
+    }
+    if (raw is num) {
+      raw = raw.toString();
+    }
+    if (raw is! String || raw.isEmpty) {
+      return fallback;
+    }
+    final normalized = raw.trim().toLowerCase();
+    return defaultOn
+        ? !catalog.falseValues.contains(normalized)
+        : catalog.trueValues.contains(normalized);
+  }
+
   int get discBytes => catalog.discBytes(capacity, customBytes);
 
   String get capacityOption {
@@ -198,17 +224,12 @@ class AppSettings {
   }
 
   int get coverDimValue {
-    final parsed = int.tryParse(coverDim.trim());
-    if (parsed == null) {
-      return 35;
-    }
-    if (parsed < 0) {
-      return 0;
-    }
-    if (parsed > 100) {
-      return 100;
-    }
-    return parsed;
+    final range = catalog.coverDimRange;
+    final fallback =
+        int.tryParse(catalog.defaultFor('DVDA_MENU_COVER_DIM').trim()) ??
+        range.min;
+    final parsed = int.tryParse(coverDim.trim()) ?? fallback;
+    return parsed.clamp(range.min, range.max).toInt();
   }
 
   List<String> get sampleRates => catalog.sampleRates;
@@ -276,8 +297,8 @@ class AppSettings {
     values['DVDA_MENU_FONT'] = fontSc;
     values['DVDA_MENU_FONT_JP'] = fontJp;
     values['DVDA_MENU_FONT_KR'] = fontKr;
-    values['DVDA_KEEP_TMP'] = keepTmp ? 'on' : 'off';
-    values['DVDA_KEEP_INTERMEDIATE'] = keepTmp ? 'on' : 'off';
+    values['DVDA_KEEP_TMP'] = keepTemporary ? 'on' : 'off';
+    values['DVDA_KEEP_INTERMEDIATE'] = keepIntermediate ? 'on' : 'off';
     values['DVDA_TITLE_MODE'] = _or(
       titleMode,
       catalog.defaultFor('DVDA_TITLE_MODE'),
@@ -286,10 +307,20 @@ class AppSettings {
       albumLimit,
       catalog.defaultFor('DVDA_ALBUM_LIMIT'),
     );
-    // Neither GUI exposes these; the desktop profile writer always forces the
-    // shared defaults so an imported profile cannot fork them here.
-    values['DVDA_RESUME'] = 'on';
-    values['DVDA_MENU_INDEX_MIN_ALBUMS'] = '4';
+    return values;
+  }
+
+  /// Values for the shared task validator, preserving raw numeric text.
+  ///
+  /// Widget display defaults must not hide an explicitly cleared custom
+  /// capacity or an invalid menu/group value from the Rust validation rules.
+  Map<String, Object> validationValues() {
+    final values = toProfileValues();
+    values['DVDA_GROUP_TRACK_LIMIT'] = groupTrackLimit;
+    values['DVDA_MENU_TRACKS_PER_PAGE'] = tracksPerPage;
+    values['DVDA_MENU_COVER_DIM'] = coverDim;
+    values['DVDA_CAPACITY_INDEX'] = capacity.toString();
+    values['DVDA_DISC_BYTES_RAW'] = customBytes;
     return values;
   }
 
@@ -336,16 +367,8 @@ class AppSettings {
       return fallback;
     }
 
-    bool onOff(String key, bool fallback) {
-      final value = values[key];
-      if (value is String) {
-        return value == 'on';
-      }
-      if (value is bool) {
-        return value;
-      }
-      return fallback;
-    }
+    bool onOff(String key, bool fallback, {bool defaultOn = false}) =>
+        _sharedFlag(values[key], fallback: fallback, defaultOn: defaultOn);
 
     final defaults = catalog.defaults;
     String defaultFor(String key, [String fallback = '']) =>
@@ -367,7 +390,8 @@ class AppSettings {
       'DVDA_ALBUM_LIMIT',
       defaultFor('DVDA_ALBUM_LIMIT', '0'),
     );
-    keepTmp = onOff('DVDA_KEEP_TMP', false);
+    keepTemporary = onOff('DVDA_KEEP_TMP', false);
+    keepIntermediate = onOff('DVDA_KEEP_INTERMEDIATE', false);
 
     audioMode = textValue('DVDA_MLP_SOURCE', defaultFor('DVDA_MLP_SOURCE'));
     sampleRate = textValue(
@@ -375,7 +399,7 @@ class AppSettings {
       defaultFor('DVDA_MLP_SAMPLE_RATE'),
     );
     bits = textValue('DVDA_MLP_BITS', defaultFor('DVDA_MLP_BITS'));
-    dither16 = onOff('DVDA_DITHER_16', true);
+    dither16 = onOff('DVDA_DITHER_16', true, defaultOn: true);
     externalDir = textValue(
       'DVDA_MLP_EXTERNAL_DIR',
       defaultFor('DVDA_MLP_EXTERNAL_DIR'),
@@ -396,13 +420,21 @@ class AppSettings {
     fontJp = portableFont(textValue('DVDA_MENU_FONT_JP', fontJp), fontJp);
     fontKr = portableFont(textValue('DVDA_MENU_FONT_KR', fontKr), fontKr);
 
-    if (values.containsKey('DVDA_DISC_BYTES')) {
-      final raw = textValue('DVDA_DISC_BYTES', '');
-      final parsed = int.tryParse(raw) ?? 0;
+    final raw = textValue('DVDA_DISC_BYTES', defaultFor('DVDA_DISC_BYTES'));
+    final parsed = int.tryParse(raw);
+    if (raw.trim().isEmpty ||
+        raw.trim().toLowerCase() == 'auto' ||
+        parsed == 0) {
+      capacity = catalog.dvd5Index;
+    } else if (parsed == null || parsed < 0) {
+      capacity = catalog.customIndex;
+    } else {
       capacity = catalogIndex(parsed);
-      if (capacity == catalog.customIndex) {
-        customBytes = raw;
-      }
+    }
+    if (capacity == catalog.customIndex) {
+      customBytes = raw;
+    } else {
+      customBytes = catalog.dvd5Bytes.toString();
     }
     // Preserve every key no widget owns (including plugin keys) verbatim,
     // exactly like the desktop profile base; the widgets win for their own keys.

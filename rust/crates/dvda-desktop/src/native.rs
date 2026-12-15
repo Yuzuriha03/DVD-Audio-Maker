@@ -437,6 +437,7 @@ fn open_target(target: &OsStr) -> Result<(), String> {
         icon_or_monitor: ptr::null_mut(),
         process: ptr::null_mut(),
     };
+    unsafe { SetLastError(0) };
     if unsafe { ShellExecuteExW(&raw mut info) } != 0 {
         Ok(())
     } else {
@@ -1351,6 +1352,7 @@ type SubclassProc = unsafe extern "system" fn(
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
+    fn SetLastError(code: u32);
     fn GetCurrentThreadId() -> u32;
     fn GetUserDefaultUILanguage() -> u16;
     fn GetLocalTime(value: *mut [u16; 8]);

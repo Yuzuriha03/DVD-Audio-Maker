@@ -4,11 +4,12 @@
 // ignore_for_file: invalid_use_of_internal_member, unused_import, unnecessary_import
 
 import 'frb_generated.dart';
+
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `android_menu_runtime_directory`, `clear_log`, `map_display_paths`, `outcome_with_log`, `push_log`, `set_text`, `stage`, `temporary_profile_path`, `with_android_menu_runtime`, `with_source_display`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Forward`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `as_callbacks`, `cancelled`, `emit`, `product_delivery`, `progress`, `set_progress_range`
+// These functions are ignored because they are not marked as `pub`: `admit`, `android_menu_runtime_directory`, `bridge_directory`, `cancellation_requested`, `canonical_allow_missing`, `clear_log`, `create`, `execute_admitted_action`, `join_log`, `log_admitted_paths`, `map_display_paths`, `outcome_with_log`, `push_log`, `run_admitted_profile`, `run_readonly_status`, `serialize_outcome`, `set_text`, `stage`, `task_log`, `task_outcome_with_log`, `with_android_menu_runtime`, `with_source_display`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Forward`, `ProfileRun`, `TemporaryProfile`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `as_callbacks`, `cancelled`, `drop`, `drop`, `emit`, `fmt`, `product_delivery`, `progress`, `set_progress_range`
 
 /// Verify and install the bundled font received from the Android asset reader.
 ///
@@ -70,6 +71,17 @@ FormattedLog formatLog({required String language, required String log}) =>
 
 ProgressSnapshot progressSnapshot({required int lastRevision}) =>
     RustLib.instance.api.crateApiProgressSnapshot(lastRevision: lastRevision);
+
+/// Read raw messages only on explicit export, including progress and encoder output.
+///
+/// # Errors
+/// Returns an error when this task's history is no longer available.
+Future<String> exportLog({required int session}) =>
+    RustLib.instance.api.crateApiExportLog(session: session);
+
+/// Match an already localized block of text using shared log search rules.
+String filterLog({required String text, required String query}) =>
+    RustLib.instance.api.crateApiFilterLog(text: text, query: query);
 
 String updateReleaseApiUrl() =>
     RustLib.instance.api.crateApiUpdateReleaseApiUrl();
@@ -156,6 +168,8 @@ class ProgressSnapshot {
   final String text;
   final String log;
   final int logRevision;
+  final bool logReset;
+  final int logSession;
 
   const ProgressSnapshot({
     required this.done,
@@ -163,6 +177,8 @@ class ProgressSnapshot {
     required this.text,
     required this.log,
     required this.logRevision,
+    required this.logReset,
+    required this.logSession,
   });
 
   @override
@@ -171,7 +187,9 @@ class ProgressSnapshot {
       total.hashCode ^
       text.hashCode ^
       log.hashCode ^
-      logRevision.hashCode;
+      logRevision.hashCode ^
+      logReset.hashCode ^
+      logSession.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -182,5 +200,7 @@ class ProgressSnapshot {
           total == other.total &&
           text == other.text &&
           log == other.log &&
-          logRevision == other.logRevision;
+          logRevision == other.logRevision &&
+          logReset == other.logReset &&
+          logSession == other.logSession;
 }

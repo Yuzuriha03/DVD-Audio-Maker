@@ -127,11 +127,11 @@ Android 不会用方案里的路径代替系统授权，请在设备上重新选
 
 **设置保存在哪里？**
 
-Windows 自动保存日常设置到 `settings.json`，Android 使用应用私有存储。两端都可保存和打开 JSON 方案。Android 导入方案后，目录仍须通过系统选择器授权。
+Windows 默认将日常设置保存在程序旁的 `settings.json`（若程序目录只读，则保存在 `%LOCALAPPDATA%\DVD-Audio-Maker\settings.json`），Android 使用应用私有存储。两端都可保存和打开 JSON 方案。Android 导入方案后，目录仍须通过系统选择器授权。
 
 **如何卸载？**
 
-Windows 删除程序文件夹即可，先移走需要保留的 ISO、方案和日志。Android 通过系统设置卸载；应用私有设置和数据会随之删除，已导出到用户目录的文件仍保留。
+Windows 删除程序文件夹即可（若使用了只读目录回退，可同时清理 `%LOCALAPPDATA%\DVD-Audio-Maker`），先移走需要保留的 ISO、方案和日志。Android 通过系统设置卸载；应用私有设置和数据会随之删除，已导出到用户目录的文件仍保留。
 
 ## 界面语言
 

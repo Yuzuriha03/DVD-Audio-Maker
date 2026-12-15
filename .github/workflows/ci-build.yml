@@ -240,11 +240,17 @@ jobs:
             test --manifest-path rust/Cargo.toml --target x86_64-pc-windows-msvc `
             --locked -p dvda-desktop --bin dvda-desktop
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Exercise profile validation and --no-resume through the CLI process.
+          powershell -NoProfile -ExecutionPolicy Bypass -File tools/win-build/cargo-msvc.ps1 `
+            test --manifest-path rust/Cargo.toml --target x86_64-pc-windows-msvc `
+            --locked -p dvda-cli --test developer_commands
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # Exercise retention and resume with generated LPCM and the linked media runtime.
           powershell -NoProfile -ExecutionPolicy Bypass -File tools/win-build/cargo-msvc.ps1 `
             test --manifest-path rust/Cargo.toml --target x86_64-pc-windows-msvc `
             --locked -p dvda-core --test application_native `
-            retained_iso_is_reused_in_place_and_published_independently -- --ignored --exact
+            -- --ignored --exact retained_iso_is_reused_in_place_and_published_independently `
+            disabled_resume_and_retained_discs_ignore_locked_movable_record
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           powershell -NoProfile -ExecutionPolicy Bypass -File tools/win-build/cargo-msvc.ps1 `
             test --manifest-path rust/crates/dvda-android/Cargo.toml --target x86_64-pc-windows-msvc `

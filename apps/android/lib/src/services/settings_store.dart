@@ -70,20 +70,17 @@ class SettingsStore {
         _preferences.getString('title_mode') ?? settings.titleMode;
     settings.albumLimit =
         _preferences.getString('album_limit') ?? settings.albumLimit;
-    settings.keepTmp = _preferences.getBool('keep_tmp') ?? settings.keepTmp;
+    // Older builds used a single switch for both flags.
+    settings.keepTemporary =
+        _preferences.getBool('keep_tmp') ?? settings.keepTemporary;
+    settings.keepIntermediate =
+        _preferences.getBool('keep_intermediate') ?? settings.keepTemporary;
 
-    final audioMode = _preferences.getString('audio_mode');
-    if (audioMode != null && catalog.audioModes.contains(audioMode)) {
-      settings.audioMode = audioMode;
-    }
-    final sampleRate = _preferences.getString('sample_rate');
-    if (sampleRate != null && catalog.sampleRates.contains(sampleRate)) {
-      settings.sampleRate = sampleRate;
-    }
-    final bits = _preferences.getString('bits');
-    if (bits != null && catalog.mlpBits.contains(bits)) {
-      settings.bits = bits;
-    }
+    settings.audioMode =
+        _preferences.getString('audio_mode') ?? settings.audioMode;
+    settings.sampleRate =
+        _preferences.getString('sample_rate') ?? settings.sampleRate;
+    settings.bits = _preferences.getString('bits') ?? settings.bits;
     settings.dither16 = _preferences.getBool('dither16') ?? settings.dither16;
     settings.externalDir =
         _preferences.getString('external_dir') ?? settings.externalDir;
@@ -98,10 +95,7 @@ class SettingsStore {
         _preferences.getString('tracks_per_page') ?? settings.tracksPerPage;
     settings.coverDim =
         _preferences.getString('cover_dim') ?? settings.coverDim;
-    final norm = _preferences.getString('norm');
-    if (norm != null && catalog.menuNorms.contains(norm)) {
-      settings.norm = norm;
-    }
+    settings.norm = _preferences.getString('norm') ?? settings.norm;
     // Older Android builds stored the system CJK collection as the preferred
     // menu font. That preference must migrate to empty so the shared runtime
     // font (DvdaNotoCJK) is used exactly like Windows' empty default.
@@ -132,7 +126,12 @@ class SettingsStore {
     }
 
     final capacity = _preferences.getInt('capacity');
-    if (capacity != null && capacity >= 0 && capacity <= 2) {
+    if (capacity != null &&
+        [
+          catalog.dvd5Index,
+          catalog.dvd9Index,
+          catalog.customIndex,
+        ].contains(capacity)) {
       settings.capacity = capacity;
     }
     return settings;
@@ -174,7 +173,8 @@ class SettingsStore {
     setString('group_track_limit', settings.groupTrackLimit);
     setString('title_mode', settings.titleMode);
     setString('album_limit', settings.albumLimit);
-    setBool('keep_tmp', settings.keepTmp);
+    setBool('keep_tmp', settings.keepTemporary);
+    setBool('keep_intermediate', settings.keepIntermediate);
     setString('audio_mode', settings.audioMode);
     setString('sample_rate', settings.sampleRate);
     setString('bits', settings.bits);

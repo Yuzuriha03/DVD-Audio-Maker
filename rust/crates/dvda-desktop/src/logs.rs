@@ -45,7 +45,6 @@ pub(crate) enum LogExport {
 }
 
 impl LogExport {
-    #[cfg(test)]
     pub(crate) const fn is_incomplete(&self) -> bool {
         matches!(self, Self::Memory(_))
     }
@@ -140,34 +139,21 @@ impl LogBatch {
     fn append(&mut self, writer: &LogWriter, text: &str, problem: bool, force_summary: bool) {
         let (hour, minute, second) = native::local_time();
         let timestamp = format!("{hour:02}:{minute:02}:{second:02}");
-        let mut continuation = false;
-        let mut has_problem = false;
-        for raw in text.split(['\r', '\n']).filter(|line| !line.is_empty()) {
-            let diagnostic_noise = !force_summary && dvda_core::log_view::is_diagnostic_noise(raw);
-            let issue = problem || (!diagnostic_noise && dvda_core::log_view::problem(raw));
-            let follows_issue =
-                continuation && (force_summary || raw.starts_with(char::is_whitespace));
-            let problem = issue || follows_issue;
-            has_problem |= problem;
-            continuation = problem;
-            if !follows_issue
-                && (force_summary || problem || dvda_core::log_view::should_update_activity(raw))
-                && !dvda_core::log_view::is_hidden_activity(raw)
-            {
-                self.activity = Some(LogMessage::Text(raw.to_owned()));
+        let count = dvda_core::log_view::classify_message(text, problem, force_summary, |line| {
+            if line.update_activity {
+                self.activity = Some(LogMessage::Text(line.raw.to_owned()));
             }
-            if !force_summary && !problem && dvda_core::log_view::should_skip_log_buffer(raw) {
-                continue;
+            if line.retain {
+                self.lines.push(LogLine {
+                    message: LogMessage::Text(line.raw.to_owned()),
+                    problem: line.problem,
+                    timestamp: timestamp.clone(),
+                    force_summary: line.force_summary,
+                });
             }
-            self.lines.push(LogLine {
-                message: LogMessage::Text(raw.to_owned()),
-                problem,
-                timestamp: timestamp.clone(),
-                force_summary: force_summary || follows_issue,
-            });
-        }
-        self.problems += usize::from(has_problem);
-        writer.lock().write(&timestamp, text, has_problem);
+        });
+        self.problems += count;
+        writer.lock().write(&timestamp, text, count != 0);
     }
 }
 
@@ -179,12 +165,12 @@ struct RenderedLine {
 
 impl RenderedLine {
     fn matches(&self, query: &str, problems_only: bool) -> bool {
-        (!problems_only || self.problem)
-            && (query.is_empty()
-                || self
-                    .folded
-                    .get_or_init(|| self.text.to_lowercase())
-                    .contains(query))
+        let folded = if query.is_empty() || (problems_only && !self.problem) {
+            ""
+        } else {
+            self.folded.get_or_init(|| self.text.to_lowercase())
+        };
+        dvda_core::log_view::search_matches_folded(self.problem, folded, query, problems_only)
     }
 }
 
@@ -369,7 +355,7 @@ impl LogStore {
             self.render_revision = self.render_revision.wrapping_add(1);
         }
         let cache = self.render_cache.as_mut().unwrap();
-        let query = query.trim().to_lowercase();
+        let query = dvda_core::log_view::normalize_search_query(query);
         let reset = rebuild || cache.query != query || cache.problems_only != problems_only;
         let previous = cache.matches.len();
         if cache.update(&self.lines, problems_only, query) || rebuild {
@@ -512,29 +498,26 @@ pub(crate) fn localized_detail(lang: Lang, text: &str) -> String {
     if dvda_core::log_view::is_unrendered_structured_payload(text) {
         return String::new();
     }
-    for prefix in ["[FAIL]", "[WARN]", "[WAR]"] {
-        if let Some(tail) = text.strip_prefix(prefix) {
-            let message = dvda_core::log_view::translate_diagnostic(lang.code(), tail);
-            return format!("{prefix} {message}");
-        }
-    }
-    for prefix in ["[警告]", "[错误]", "[錯誤]", "[信息]", "[資訊]"] {
-        if let Some(tail) = text.strip_prefix(prefix) {
-            let label = match prefix {
-                "[错误]" | "[錯誤]" => tr(lang, "log_error_prefix"),
-                "[警告]" => tr(lang, "log_warning_prefix"),
-                _ => dvda_core::log_view::phrase(
-                    dvda_core::log_view::Lang::from_code(lang.code()),
-                    "信息：",
-                    "資訊：",
-                    "Info: ",
-                    "情報：",
-                    "정보: ",
-                ),
-            };
-            let message = dvda_core::log_view::translate_diagnostic(lang.code(), tail);
-            return format!("{label}{message}");
-        }
+    if let Some((level, message)) =
+        dvda_core::log_view::translate_prefixed_diagnostic(lang.code(), text)
+    {
+        let label = match level {
+            dvda_core::log_view::DiagnosticLevel::Error => tr(lang, "log_error_prefix"),
+            dvda_core::log_view::DiagnosticLevel::Warning => tr(lang, "log_warning_prefix"),
+            dvda_core::log_view::DiagnosticLevel::Info => dvda_core::log_view::phrase(
+                dvda_core::log_view::Lang::from_code(lang.code()),
+                "信息：",
+                "資訊：",
+                "Info: ",
+                "情報：",
+                "정보: ",
+            ),
+        };
+        return if message.is_empty() {
+            label.trim_end().to_owned()
+        } else {
+            format!("{label}{message}")
+        };
     }
     for key in [
         "ready",
@@ -547,6 +530,10 @@ pub(crate) fn localized_detail(lang: Lang, text: &str) -> String {
         "stopping",
         "started_build",
         "progress_deleted",
+        "worker_failed",
+        "advice_permission",
+        "advice_timeout",
+        "advice_general",
     ] {
         if [Lang::Zh, Lang::ZhHant, Lang::En, Lang::Ja, Lang::Ko]
             .iter()
@@ -841,6 +828,42 @@ mod tests {
         let (cleared_text, cleared_rev) = logs.render_with_revision(Lang::En, true, false);
         assert_eq!(cleared_text, "");
         assert_ne!(cleared_rev, detail_rev);
+    }
+
+    #[test]
+    fn summary_and_activity_retranslate_status_when_the_language_changes() {
+        let mut logs = LogStore::new();
+        logs.push_status(tr(Lang::Zh, "failed"), true);
+        assert!(logs.render(Lang::En, false, true).contains("Task failed."));
+        assert_eq!(logs.activity_text(Lang::En), tr(Lang::En, "failed"));
+
+        logs.clear_view();
+        logs.push_status(tr(Lang::En, "progress_deleted"), false);
+        assert_eq!(
+            logs.activity_text(Lang::Zh),
+            tr(Lang::Zh, "progress_deleted")
+        );
+        let summary = logs.render(Lang::Zh, false, false);
+        assert!(summary.contains(tr(Lang::Zh, "progress_deleted")));
+        assert!(!summary.contains("progress_deleted"));
+
+        logs.clear_view();
+        logs.push("[错误] 处理超时。请检查音源和工具状态；可导出详细日志排查。 [MLP_TIMEOUT]");
+        let detail = logs.render(Lang::En, true, false);
+        assert!(detail.contains("Error: "), "{detail}");
+        assert!(detail.ends_with(" [MLP_TIMEOUT]\n"), "{detail}");
+        assert!(!detail.contains("处理超时"), "{detail}");
+
+        logs.clear_view();
+        logs.push("[警告] 续跑记录无法读取，将重新出盘: corrupt JSON");
+        let prefixed = logs.render(Lang::En, true, false);
+        assert!(prefixed.contains("Warning: "), "{prefixed}");
+        assert!(prefixed.contains("corrupt JSON"), "{prefixed}");
+        assert!(!prefixed.contains("续跑记录无法读取"), "{prefixed}");
+
+        logs.clear_view();
+        logs.push_status(tr(Lang::Zh, "advice_timeout"), false);
+        assert_eq!(logs.activity_text(Lang::En), tr(Lang::En, "advice_timeout"));
     }
 
     #[test]

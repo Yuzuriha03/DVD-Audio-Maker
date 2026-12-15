@@ -26,7 +26,11 @@ class AppDiagnostic {
   final String message;
   final String severity;
 
-  bool get isWarning => severity.toLowerCase() == 'warning';
+  // The Rust producer sends normalized levels. Older task responses used names.
+  bool get isWarning =>
+      const {'1', 'warning', 'warn'}.contains(severity.trim().toLowerCase());
+  bool get isInfo =>
+      const {'0', 'info'}.contains(severity.trim().toLowerCase());
 }
 
 /// Parsed outcome of a profile action.
@@ -203,20 +207,6 @@ class FormattedLogView {
   final String text;
   final String problemText;
   final int problems;
-
-  FormattedLogView _append(FormattedLogView additional) {
-    String join(String previous, String next) {
-      if (previous.isEmpty) return next;
-      if (next.isEmpty) return previous;
-      return '$previous\n$next';
-    }
-
-    return FormattedLogView(
-      text: join(text, additional.text),
-      problemText: join(problemText, additional.problemText),
-      problems: problems + additional.problems,
-    );
-  }
 }
 
 typedef LogFormatter = FormattedLogView Function(String language, String log);
@@ -276,6 +266,8 @@ class AppController extends ChangeNotifier {
     ProfileIssueValidator? bridgeValidateProfile,
     ProfileIssueText? bridgeIssueMessage,
     TaskProgressReader? bridgeProgress,
+    this.logFilter = AppBridge.filterLog,
+    this.readExport = AppBridge.exportLog,
   }) : _lineFormatter =
            lineFormatter ??
            (identical(logFormatter, defaultLogFormatter)
@@ -297,6 +289,8 @@ class AppController extends ChangeNotifier {
   final SettingsStore store;
   final PlatformService platform;
   final LogFormatter logFormatter;
+  final String Function(String, String) logFilter;
+  final Future<String> Function(int) readExport;
   final LineFormatter _lineFormatter;
   final Future<void> Function()? bridgeInit;
   final TaskBridgeRunner _bridgeRunProfile;
@@ -315,7 +309,19 @@ class AppController extends ChangeNotifier {
   int _done = 0;
   int _total = 0;
   String _progressText = '';
-  String _logText = '';
+  final List<String> _logChunks = [];
+  final List<String> _deliveryLog = [];
+  String get _logText => _logChunks.join('\n');
+  int _logSession = 0;
+  int _lastNativeSession = 0;
+  int _formattedChunks = 0;
+  int _problemEvents = 0;
+  List<String> _lines = [];
+  List<String> _issues = [];
+  List<String> _matches = [];
+  String _query = '';
+  bool _searchIssues = false;
+  int _searchedLines = 0;
   String _message = '';
   String _failureAction = '';
   List<AppDiagnostic> _diagnostics = const <AppDiagnostic>[];
@@ -337,15 +343,9 @@ class AppController extends ChangeNotifier {
   String _cleanupDetail = '';
   String _lastNotificationSignature = '';
   String _formattedLogLanguage = '';
-  String _formattedLogSource = '';
   String _rawProgressLanguage = '';
   String _rawProgressSource = '';
   int _logRevision = 0;
-  FormattedLogView _formattedLog = const FormattedLogView(
-    text: '',
-    problemText: '',
-    problems: 0,
-  );
 
   TaskPhase get phase => _phase;
   String get activeAction => _activeAction;
@@ -353,45 +353,107 @@ class AppController extends ChangeNotifier {
   int get total => _total;
   String get progressText => _progressText;
 
-  /// Bridge log lines rendered by the shared Rust formatter, so Android and
-  /// Windows show identical text.
-  String get logText {
+  String get logText => logRows(issuesOnly: false).join('\n');
+  String get problemLogText => logRows(issuesOnly: true).join('\n');
+
+  bool get hasLog => _logChunks.isNotEmpty || _logSession != 0;
+
+  String filteredLog({required bool issuesOnly, required String query}) =>
+      logRows(issuesOnly: issuesOnly, query: query).join('\n');
+
+  // The list only grows within a view. A reset creates a fresh list so an
+  // outgoing animation can safely keep rendering its old rows.
+  List<String> logRows({required bool issuesOnly, String query = ''}) {
     _ensureLogFormatted();
-    return _formattedLog.text;
+    final source = issuesOnly ? _issues : _lines;
+    if (query.trim().isEmpty) return source;
+    if (_query != query || _searchIssues != issuesOnly) {
+      _query = query;
+      _searchIssues = issuesOnly;
+      _matches = [];
+      _searchedLines = 0;
+    }
+    if (_searchedLines < source.length) {
+      final text = source.skip(_searchedLines).join('\n');
+      final matched = logFilter(text, query);
+      if (matched.isNotEmpty) _matches.addAll(matched.split('\n'));
+      _searchedLines = source.length;
+    }
+    return _matches;
   }
 
-  /// Only the visible problem lines, also classified in Rust.
-  String get problemLogText {
-    _ensureLogFormatted();
-    return _formattedLog.problemText;
+  void _resetView() {
+    _formattedChunks = 0;
+    _problemEvents = 0;
+    _lines = [];
+    _issues = [];
+    _matches = [];
+    _searchedLines = 0;
+  }
+
+  void _resetLog([String text = '']) {
+    _logSession = 0;
+    _logRevision = 0;
+    _logChunks.clear();
+    _deliveryLog.clear();
+    if (text.isNotEmpty) _logChunks.add(text);
+    _resetView();
   }
 
   void _ensureLogFormatted() {
     final language = settings.language;
-    final previous = _formattedLogSource;
-    final sameLanguage = _formattedLogLanguage == language;
-    if (sameLanguage && previous == _logText) return;
-
-    if (_logText.isEmpty) {
-      _formattedLog = const FormattedLogView(
-        text: '',
-        problemText: '',
-        problems: 0,
-      );
-    } else if (sameLanguage &&
-        previous.isNotEmpty &&
-        _logText.length > previous.length &&
-        _logText.startsWith('\n', previous.length) &&
-        _logText.startsWith(previous)) {
-      // The bridge supplies complete snapshots. Rust classifies each line
-      // independently, so only send newly appended lines back for formatting.
-      final appended = _logText.substring(previous.length + 1);
-      _formattedLog = _formattedLog._append(logFormatter(language, appended));
-    } else {
-      _formattedLog = logFormatter(language, _logText);
+    if (_formattedLogLanguage != language) {
+      _resetView();
+      _formattedLogLanguage = language;
     }
-    _formattedLogLanguage = language;
-    _formattedLogSource = _logText;
+    if (_formattedChunks == _logChunks.length) return;
+    final pending = _logChunks.skip(_formattedChunks).join('\n');
+    final formatted = logFormatter(language, pending);
+    if (formatted.text.isNotEmpty) _lines.addAll(formatted.text.split('\n'));
+    if (formatted.problemText.isNotEmpty) {
+      _issues.addAll(formatted.problemText.split('\n'));
+    }
+    _problemEvents += formatted.problems;
+    _formattedChunks = _logChunks.length;
+  }
+
+  // Full snapshots occur at a task boundary or as a terminal response.
+  void _acceptSnapshot(String text, int session) {
+    if (session == _logSession && _logChunks.isNotEmpty) {
+      var offset = 0;
+      for (final chunk in _logChunks) {
+        if (offset > 0 && !text.startsWith('\n', offset)) {
+          offset = -1;
+          break;
+        }
+        if (offset > 0) offset++;
+        if (!text.startsWith(chunk, offset)) {
+          offset = -1;
+          break;
+        }
+        offset += chunk.length;
+      }
+      if (offset == text.length) return;
+      if (offset >= 0 && text.startsWith('\n', offset)) {
+        _logChunks.add(text.substring(offset + 1));
+        return;
+      }
+    }
+    _resetLog(text);
+    _logSession = session;
+  }
+
+  void _rememberSession(Object? session) {
+    if (session is int && session > _lastNativeSession) {
+      _lastNativeSession = session;
+    }
+  }
+
+  void _acceptOutcomeLog(TaskOutcome outcome) {
+    if (outcome.log.isEmpty) return;
+    final session = outcome.raw['LogSession'];
+    _rememberSession(session);
+    _acceptSnapshot(outcome.log, session is int ? session : _logSession);
   }
 
   String get message => _message;
@@ -459,9 +521,9 @@ class AppController extends ChangeNotifier {
   int get elapsedSeconds => _elapsedSeconds;
   int get problemCount {
     _ensureLogFormatted();
-    return _formattedLog.problems > 0
-        ? _formattedLog.problems
-        : _diagnostics.length;
+    return _problemEvents > 0
+        ? _problemEvents
+        : _diagnostics.where((item) => !item.isInfo).length;
   }
 
   AppStrings get strings => AppStrings.forCode(settings.language);
@@ -626,8 +688,7 @@ class AppController extends ChangeNotifier {
         _failureAction = '';
         _elapsedSeconds = 0;
         _message = '';
-        _logText = '';
-        _logRevision = 0;
+        _resetLog();
         _rawProgressLanguage = '';
         _rawProgressSource = '';
         _progressText = '';
@@ -841,6 +902,7 @@ class AppController extends ChangeNotifier {
           _discardErrorMessage(decoded),
         );
       }
+      _rememberSession(decoded['LogSession']);
       bool? discarded;
       final topLevel = decoded['Discarded'];
       if (topLevel is bool) {
@@ -881,8 +943,7 @@ class AppController extends ChangeNotifier {
       _hasUnfinishedProgress = false;
       await _saveDeliveryCleanup();
       _message = '';
-      _logText = '';
-      _logRevision = 0;
+      _resetLog();
       _rawProgressLanguage = '';
       _rawProgressSource = '';
       _progressText = '';
@@ -925,7 +986,7 @@ class AppController extends ChangeNotifier {
       return null;
     }
     _normalizeFontPaths();
-    final validationError = _validateAction(action);
+    final validationError = _validateTask();
     if (validationError != null) {
       return _failBeforeTask(validationError, action: action);
     }
@@ -988,6 +1049,9 @@ class AppController extends ChangeNotifier {
         _rustBuildInFlight = false;
       }
 
+      // Keep the final native log even when SAF export or cleanup later fails.
+      _acceptOutcomeLog(outcome);
+      _diagnostics = outcome.diagnostics;
       var cancelled = false;
       if (outcome.ok && action.startsWith('build')) {
         final delivery = outcome.deliveryDirectory;
@@ -1021,9 +1085,10 @@ class AppController extends ChangeNotifier {
               // Only a verified export may finish the shared task. A null, failed
               // or throwing finish is a cleanup failure: never success, keep the
               // resumable workspace and allow a retry.
+              _deliveryCleanupPending = true;
+              await _saveDeliveryCleanup();
               final finished = await finishDeliveredTask();
               if (finished == null || !finished.ok) {
-                _deliveryCleanupPending = true;
                 _cleanupDetail = finished?.message ?? '';
                 await _saveDeliveryCleanup();
                 outcome = TaskOutcome.failure(strings.cleanupFailedRetained);
@@ -1120,6 +1185,8 @@ class AppController extends ChangeNotifier {
   }
 
   Future<bool> saveProfileToDevice() async {
+    final issue = _validateProfile(forTask: false);
+    if (issue != null) throw FormatException(issue);
     await persistNow();
     return platform.saveProfile(
       buildProfileJson(),
@@ -1185,11 +1252,10 @@ class AppController extends ChangeNotifier {
     }
     _done = 0;
     _total = 0;
-    _logRevision = 0;
     _rawProgressLanguage = '';
     _rawProgressSource = '';
     _progressText = '';
-    _logText = '';
+    _resetLog();
     _message = '';
     _diagnostics = const <AppDiagnostic>[];
     _startElapsedTimer();
@@ -1223,7 +1289,7 @@ class AppController extends ChangeNotifier {
     _cancelRequested = false;
     _phase = TaskPhase.failure;
     _message = message;
-    _logText = message;
+    _resetLog(message);
     _notify();
     return TaskOutcome.failure(message);
   }
@@ -1360,9 +1426,15 @@ class AppController extends ChangeNotifier {
       );
     }
     try {
-      return TaskOutcome.parse(
+      final finished = TaskOutcome.parse(
         await _bridgeRunProfile(buildTaskProfileJson(), 'finish_delivery'),
       );
+      _rememberSession(finished.raw['LogSession']);
+      if (finished.log.isNotEmpty) {
+        _logChunks.add(finished.log);
+        _deliveryLog.add(finished.log);
+      }
+      return finished;
     } catch (error) {
       return TaskOutcome.failure(error.toString());
     }
@@ -1504,38 +1576,35 @@ class AppController extends ChangeNotifier {
     return platform.openOutput(settings.finalTreeUri);
   }
 
-  Future<bool> exportLog() {
+  Future<bool> exportLog() async {
     final stamp = DateTime.now().toIso8601String().replaceAll(':', '-');
+    final session = _logSession;
+    // A cleanup attempt has its own native session. Attach its messages to
+    // the build being exported, including any retry and retained directory.
+    final suffix = _deliveryLog.join('\n');
+    var text = session == 0 ? _logText : await readExport(session);
+    if (session != 0 && suffix.isNotEmpty) text = '$text\n$suffix';
     return platform.saveTextFile(
-      // Match Windows: export the complete task log, not the filtered widget
-      // text. The visible log panel still uses the shared readable formatter.
-      _logText,
+      text,
       suggestedName: 'dvda-log-$stamp.txt',
       mimeType: 'text/plain',
     );
   }
 
-  String? _validateAction(String action) {
-    if (action == 'status' || action == 'discard') {
-      return null;
-    }
+  String? _validateProfile({required bool forTask}) {
+    final issues = _bridgeValidateProfile(
+      jsonEncode(settings.validationValues()),
+      forTask,
+    );
+    return issues.isEmpty ? null : profileIssueMessage(issues.first.code);
+  }
+
+  String? _validateTask() {
     try {
-      final issues = _bridgeValidateProfile(
-        jsonEncode(settings.toProfileValues()),
-        true,
-      );
-      if (issues.isNotEmpty) {
-        final issue = issues.first;
-        try {
-          return _bridgeIssueMessage(settings.language, issue.code);
-        } catch (_) {
-          // The bridge answered validation, so the issue code is still usable
-          // even if the message lookup is unavailable.
-          return issue.code;
-        }
-      }
+      final issue = _validateProfile(forTask: true);
+      if (issue != null) return issue;
     } catch (_) {
-      // Bridge unavailable: the run itself reports the failure.
+      // A native startup failure is reported by the task itself.
     }
     if (settings.sourceStagingPath.isEmpty && settings.sourceTreeUri.isEmpty) {
       return strings.selectSourceRequired;
@@ -1596,27 +1665,31 @@ class AppController extends ChangeNotifier {
     _cancelRequested = false;
     _message = outcome.message;
     _progressText = '';
-    _diagnostics = outcome.diagnostics;
     if (outcome.done > 0) {
       _done = outcome.done;
     }
     if (outcome.total > 1) {
       _total = outcome.total;
     }
-    if (outcome.log.isNotEmpty) {
-      _logText = outcome.log;
-    }
     _notify();
   }
 
   void _startPolling() {
     _pollTimer?.cancel();
+    final previousSession = _lastNativeSession;
     _pollTimer = Timer.periodic(const Duration(milliseconds: 250), (_) {
       if (_disposed || _phase != TaskPhase.running) {
         return;
       }
       try {
         final progress = _bridgeProgress(lastRevision: _logRevision);
+        // The asynchronous Rust worker can start after the first timer tick.
+        // Ignore the last task's counters as well as its log in that window.
+        if (progress.logSession != 0 &&
+            progress.logSession <= previousSession) {
+          return;
+        }
+        _rememberSession(progress.logSession);
         final String progressText;
         if (_rawProgressLanguage == settings.language &&
             _rawProgressSource == progress.text) {
@@ -1626,18 +1699,22 @@ class AppController extends ChangeNotifier {
           _rawProgressSource = progress.text;
           progressText = _formatSingleLine(progress.text);
         }
-        String progressLog = _logText;
-        if (progress.logRevision != _logRevision) {
-          _logRevision = progress.logRevision;
-          if (progress.log.isNotEmpty) {
-            progressLog = progress.log;
+        final logChanged =
+            progress.logRevision != _logRevision ||
+            progress.logSession != _logSession;
+        if (logChanged) {
+          if (progress.logReset || progress.logSession != _logSession) {
+            _acceptSnapshot(progress.log, progress.logSession);
+          } else if (progress.log.isNotEmpty) {
+            _logChunks.add(progress.log);
           }
+          _logRevision = progress.logRevision;
         }
         final changed =
             progress.done != _done ||
             progress.total != _total ||
             progressText != _progressText ||
-            progressLog != _logText;
+            logChanged;
         final monotonic = _total <= 0
             ? progress.done >= _done
             : progress.done * _total >= _done * progress.total;
@@ -1646,7 +1723,6 @@ class AppController extends ChangeNotifier {
           _total = progress.total;
         }
         _progressText = progressText;
-        _logText = progressLog;
         if (changed) {
           _notify();
         }

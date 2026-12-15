@@ -10,7 +10,6 @@ use std::{
 
 use dvda_core::{app::AppOptions, gui::GuiCallbacks};
 use dvda_native::media::Callbacks;
-use serde_json::Value;
 
 use crate::{
     i18n::{Lang, tr},
@@ -147,19 +146,7 @@ pub(crate) fn spawn(
         .name("dvda-task".into())
         .spawn(move || {
             let result = catch_unwind(AssertUnwindSafe(|| {
-                let bound = if let Some(restart) = restart {
-                    options.recover_task(restart)
-                } else {
-                    options.task_options()
-                };
-                let mut bound = bound?;
-                // The shared workspace defaults to disposable files. Only the
-                // desktop explicitly opts in to retaining the completed job.
-                for key in ["KeepTemporary", "KeepIntermediate"] {
-                    bound
-                        .values
-                        .insert(key.into(), Value::Bool(options.boolean(key)));
-                }
+                let bound = options.begin_task(restart, false)?;
                 run(bound, events.clone(), cancel, lang, writer)?;
                 Ok::<_, String>(())
             }))
@@ -201,11 +188,13 @@ fn run(
         .spawn(move || consume_logs(&input, &output, &writer))
         .map_err(|error| error.to_string())?;
     let mut callbacks = WorkerCallbacks::new(events, log, cancel);
+    let mut archive = None;
+    let mut completion_error = None;
     let (status, text, failure) = catch_unwind(AssertUnwindSafe(|| {
         let outcome = dvda_core::gui::run_command(&options, &mut callbacks);
-        emit_preparation_issues(&mut callbacks, &outcome.preparation_issues);
-        emit_diagnostics(&mut callbacks, &outcome.diagnostics);
-        let failure = outcome.failure.clone().unwrap_or_default();
+        archive = outcome.archived_directory;
+        completion_error = outcome.completion_error;
+        let failure = outcome.failure.unwrap_or_default();
         if outcome.cancelled {
             (
                 TaskStatus::Cancelled,
@@ -239,20 +228,15 @@ fn run(
         .map_err(|_| tr(lang, "worker_failed").to_owned())?;
 
     let retained = if status == TaskStatus::Succeeded {
-        let keep = options.boolean("KeepTemporary") || options.boolean("KeepIntermediate");
-        let cleanup = if keep {
-            options.archive_finished_task().map(|path| {
-                let message = format!("{}: {}", tr(lang, "files_kept"), path.display());
-                let _ = callbacks
-                    .events
-                    .events
-                    .send(WorkerEvent::Status(message, false));
-            })
-        } else {
-            options.finish_task_checked()
-        };
-        if let Err(error) = cleanup {
-            let key = if keep {
+        if let Some(path) = archive {
+            let message = dvda_core::gui::retained_files_message(lang.code(), &path);
+            let _ = callbacks
+                .events
+                .events
+                .send(WorkerEvent::Status(message, false));
+        }
+        if let Some(error) = completion_error {
+            let key = if options.keep_task_files() {
                 "archive_failed"
             } else {
                 "cleanup_failed"
@@ -277,49 +261,6 @@ fn run(
             retained,
         }));
     Ok(())
-}
-
-fn emit_preparation_issues(
-    callbacks: &mut dyn Callbacks,
-    issues: &[dvda_core::preparation::models::Issue],
-) {
-    for issue in issues {
-        let mut text = format!("[{}] {}", issue.level, issue.title);
-        for part in [&issue.reason, &issue.path]
-            .into_iter()
-            .chain(&issue.detail)
-        {
-            for line in part.lines().filter(|line| !line.is_empty()) {
-                text.push_str("\n    ");
-                text.push_str(line);
-            }
-        }
-        callbacks.emit(if issue.level == "FAIL" { 2 } else { 1 }, &text);
-    }
-}
-
-fn emit_diagnostics(callbacks: &mut dyn Callbacks, diagnostics: &[Value]) {
-    for diagnostic in diagnostics {
-        if let Some(message) = diagnostic.get("Message").and_then(Value::as_str) {
-            let severity = diagnostic
-                .get("Severity")
-                .and_then(Value::as_i64)
-                .unwrap_or(0);
-            let code = diagnostic.get("Code").and_then(Value::as_str).unwrap_or("");
-            let prefix = match severity {
-                2 => "[错误]",
-                1 => "[警告]",
-                _ => "[信息]",
-            };
-            let mut text = format!("{prefix} {message}");
-            if !code.trim().is_empty() {
-                text.push_str(" [");
-                text.push_str(code);
-                text.push(']');
-            }
-            callbacks.emit(if severity == 2 { 2 } else { 1 }, &text);
-        }
-    }
 }
 
 #[cfg(test)]
@@ -356,7 +297,11 @@ mod tests {
     fn progress_is_monotonic_and_bounded_until_final_delivery() {
         let (sender, _receiver) = channel();
         let sender = WorkerEventSender::new(sender);
-        let mut callbacks = WorkerCallbacks::new(sender.clone(), channel().0, Arc::new(AtomicBool::new(false)));
+        let mut callbacks = WorkerCallbacks::new(
+            sender.clone(),
+            channel().0,
+            Arc::new(AtomicBool::new(false)),
+        );
         callbacks.set_progress_range(6, 82);
         callbacks.progress(1, 10_000);
         callbacks.progress(5000, 10_000);

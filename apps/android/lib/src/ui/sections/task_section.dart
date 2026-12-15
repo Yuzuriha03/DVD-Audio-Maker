@@ -30,6 +30,13 @@ class TaskSection extends StatefulWidget {
 class _TaskSectionState extends State<TaskSection> {
   AppController get controller => widget.controller;
   bool _issuesOnly = false;
+  String _query = '';
+
+  void _setQuery(String value) {
+    if (_query != value) {
+      setState(() => _query = value);
+    }
+  }
 
   Future<void> _retryCleanup(BuildContext context) async {
     final outcome = await controller.retryDeliveryCleanup();
@@ -63,15 +70,11 @@ class _TaskSectionState extends State<TaskSection> {
     }
   }
 
-  String get _visibleLog {
-    if (!_issuesOnly) {
-      return controller.logText;
-    }
-    return controller.problemLogText;
-  }
+  LogViewData get _visibleView =>
+      resolveLogView(controller, issuesOnly: _issuesOnly, query: _query);
 
   Future<void> _copyLog(BuildContext context) async {
-    await Clipboard.setData(ClipboardData(text: _visibleLog));
+    await Clipboard.setData(ClipboardData(text: _visibleView.text));
     if (context.mounted) {
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text(controller.strings.logCopied)));
@@ -102,9 +105,15 @@ class _TaskSectionState extends State<TaskSection> {
         builder: (context) => LogViewerPage(
           controller: controller,
           issuesOnly: _issuesOnly,
+          query: _query,
           onIssuesOnlyChanged: (value) {
             if (mounted && _issuesOnly != value) {
               setState(() => _issuesOnly = value);
+            }
+          },
+          onQueryChanged: (value) {
+            if (mounted && _query != value) {
+              setState(() => _query = value);
             }
           },
         ),
@@ -145,17 +154,27 @@ class _TaskSectionState extends State<TaskSection> {
         ),
       ],
     );
+    final query = _query.trim();
+    final emptyLabel = query.isNotEmpty
+        ? strings.logEmptySearch
+        : _issuesOnly
+        ? strings.logEmptyIssues
+        : strings.logEmpty;
     final log = _LogCard(
       title: strings.sectionLog,
-      text: _visibleLog,
-      emptyLabel: strings.logEmpty,
+      view: _visibleView,
+      emptyLabel: emptyLabel,
       issuesOnly: _issuesOnly,
+      query: _query,
+      searchPlaceholder: strings.logSearchPlaceholder,
+      clearSearch: strings.clearSearch,
+      onQueryChanged: _setQuery,
       allLabel: strings.logAll,
       issuesLabel: strings.onlyIssues,
       copyTooltip: strings.copyLog,
       exportTooltip: strings.exportLog,
       fullscreenTooltip: strings.logFullscreen,
-      canExport: controller.logText.isNotEmpty,
+      canExport: controller.hasLog,
       onIssuesOnly: (value) => setState(() => _issuesOnly = value),
       onCopy: () => _copyLog(context),
       onExport: () => _exportLog(context),
@@ -571,6 +590,17 @@ class _DiagnosticTile extends StatelessWidget {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final warning = item.isWarning;
+    final info = item.isInfo;
+    final icon = warning
+        ? Icons.warning_amber_rounded
+        : info
+        ? Icons.info_outline_rounded
+        : Icons.error_outline_rounded;
+    final color = warning
+        ? scheme.tertiary
+        : info
+        ? scheme.onSurfaceVariant
+        : scheme.error;
     return FadeThroughSwap(
       animateSize: true,
       child: Padding(
@@ -579,13 +609,7 @@ class _DiagnosticTile extends StatelessWidget {
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            Icon(
-              warning
-                  ? Icons.warning_amber_rounded
-                  : Icons.error_outline_rounded,
-              size: 20,
-              color: warning ? scheme.tertiary : scheme.error,
-            ),
+            Icon(icon, size: 20, color: color),
             const SizedBox(width: 12),
             Expanded(
               child: SelectableText(
@@ -605,9 +629,13 @@ class _DiagnosticTile extends StatelessWidget {
 class _LogCard extends StatelessWidget {
   const _LogCard({
     required this.title,
-    required this.text,
+    required this.view,
     required this.emptyLabel,
     required this.issuesOnly,
+    required this.query,
+    required this.searchPlaceholder,
+    required this.clearSearch,
+    required this.onQueryChanged,
     required this.allLabel,
     required this.issuesLabel,
     required this.copyTooltip,
@@ -621,9 +649,13 @@ class _LogCard extends StatelessWidget {
   });
 
   final String title;
-  final String text;
+  final LogViewData view;
   final String emptyLabel;
   final bool issuesOnly;
+  final String query;
+  final String searchPlaceholder;
+  final String clearSearch;
+  final ValueChanged<String> onQueryChanged;
   final String allLabel;
   final String issuesLabel;
   final String copyTooltip;
@@ -660,7 +692,7 @@ class _LogCard extends StatelessWidget {
               ),
               IconButton(
                 tooltip: copyTooltip,
-                onPressed: text.isEmpty ? null : onCopy,
+                onPressed: view.isEmpty ? null : onCopy,
                 icon: const Icon(Icons.copy_rounded),
               ),
               IconButton(
@@ -670,12 +702,23 @@ class _LogCard extends StatelessWidget {
               ),
               IconButton(
                 tooltip: fullscreenTooltip,
-                onPressed: text.isEmpty ? null : onFullscreen,
+                onPressed: canExport ? onFullscreen : null,
                 icon: const Icon(Icons.open_in_full_rounded),
               ),
             ],
           ),
           const SizedBox(height: 8),
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: LogSearchField(
+              fieldKey: const ValueKey<String>('inline-log-search'),
+              query: query,
+              placeholder: searchPlaceholder,
+              clearLabel: clearSearch,
+              onChanged: onQueryChanged,
+            ),
+          ),
+          const SizedBox(height: 10),
           Padding(
             padding: const EdgeInsets.only(right: 8),
             child: ConnectedButtonGroup<bool>(
@@ -691,7 +734,7 @@ class _LogCard extends StatelessWidget {
           Padding(
             padding: const EdgeInsets.only(right: 8),
             child: LogPanel(
-              text: text,
+              view: view,
               emptyLabel: emptyLabel,
               issuesOnly: issuesOnly,
             ),

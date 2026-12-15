@@ -224,12 +224,7 @@ pub fn ensure_ready(job: &Job, events: &mut dyn Callbacks) -> Result<(), Failure
     }
     let prepared = run(job, events)?;
     // Channel validation issues are not all emitted by the per-track decoder.
-    for issue in &prepared.issues {
-        events.emit(
-            if issue.level == "FAIL" { 2 } else { 1 },
-            &format!("[{}] {}: {}", issue.level, issue.title, issue.reason),
-        );
-    }
+    crate::diagnostic::emit_preparation_issues(events, &prepared.issues);
     if prepared.failure_count > 0 {
         return Err(Failure::new(
             "InvalidData",

@@ -148,6 +148,15 @@ class _LiveTaskController extends AppController {
   @override
   String get problemLogText => testProblemLogText;
 
+  @override
+  bool get hasLog => logText.isNotEmpty;
+
+  @override
+  List<String> logRows({required bool issuesOnly, String query = ''}) {
+    final text = issuesOnly ? problemLogText : logText;
+    return text.isEmpty ? [] : text.split('\n');
+  }
+
   void emitProgressTick() => notifyListeners();
 }
 

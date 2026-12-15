@@ -1,4 +1,10 @@
-use dvda_core::app::AppOptions;
+use dvda_core::{
+    app::AppOptions,
+    profile::{
+        self, CUSTOM_DISC_BYTES_RANGE, GROUP_TRACK_LIMIT_RANGE, MENU_COVER_DIM_RANGE,
+        MENU_TRACKS_PER_PAGE_RANGE, NumberRange, parse_integer,
+    },
+};
 use serde_json::{Map, Value, json};
 use std::{
     fs,
@@ -29,34 +35,29 @@ pub(crate) const fn theme_mode_code(mode: i32) -> &'static str {
     }
 }
 
-/// Live 64-bit validation for Slint `NumberBox` fields:
-/// `0` = group track limit (`1..=99`), `1` = menu tracks per page (`1..=32`),
-/// `2` = custom disc capacity in bytes (`1..=10_000_000_000`).
-pub(crate) fn valid_field_number(value: &str, field: i32) -> bool {
+/// Slint field identifiers map to the same limits as the profile and bridge.
+fn field_range(field: i32) -> Option<NumberRange> {
     match field {
-        0 => valid_integer(value, 1, 99),
-        1 => valid_integer(value, 1, 32),
-        2 => valid_integer(value, 1, 10_000_000_000),
-        _ => false,
+        0 => Some(GROUP_TRACK_LIMIT_RANGE),
+        1 => Some(MENU_TRACKS_PER_PAGE_RANGE),
+        2 => Some(CUSTOM_DISC_BYTES_RANGE),
+        _ => None,
     }
 }
 
+pub(crate) fn valid_field_number(value: &str, field: i32) -> bool {
+    field_range(field).is_some_and(|range| parse_integer(value).is_some_and(|n| range.accepts(n)))
+}
+
 pub(crate) fn step_field_number(value: &str, field: i32, delta: i32) -> String {
-    let (fallback, min, max, scale) = match field {
-        0 => (99_i64, 1_i64, 99_i64, 1_i64),
-        1 => (12, 1, 32, 1),
-        2 => (
-            dvda_core::profile::DVD5_BYTES,
-            1,
-            10_000_000_000,
-            100_000_000,
-        ),
-        _ => return value.trim().to_owned(),
+    let Some(range) = field_range(field) else {
+        return value.trim().to_owned();
     };
-    let current = value.trim().parse::<i64>().unwrap_or(fallback);
+    let scale = if field == 2 { 100_000_000 } else { 1 };
+    let current = profile::integer_or_default(value, range.default);
     current
-        .saturating_add(i64::from(delta).saturating_mul(scale))
-        .clamp(min, max)
+        .saturating_add(i64::from(delta) * scale)
+        .clamp(range.min, range.max)
         .to_string()
 }
 
@@ -99,38 +100,45 @@ impl ProfileForm {
             "external" => 2,
             _ => 0,
         };
-        // The evaluator defaults malformed integers to 48 kHz. Preserve invalid
-        // input until the desktop has had a chance to report the problem.
-        let rate = raw_or_environment(&raw, "DVDA_MLP_SAMPLE_RATE");
-        let rate = match rate.trim() {
-            "" => options.integer("MlpSampleRate"),
-            value if value.eq_ignore_ascii_case("auto") => options.integer("MlpSampleRate"),
-            value => value.parse().unwrap_or_default(),
+        // Keep malformed input editable until shared validation can report it.
+        let number = |key: &str, evaluated: &str| {
+            let text = raw_or_environment(&raw, key);
+            let trimmed = text.trim();
+            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+                options.integer(evaluated).to_string()
+            } else {
+                trimmed.to_owned()
+            }
         };
-        let bits = options.integer("MlpBits");
+        let rate = number("DVDA_MLP_SAMPLE_RATE", "MlpSampleRate");
+        let bits = number("DVDA_MLP_BITS", "MlpBits");
+        let mut custom_bytes = number("DVDA_DISC_BYTES", "DiscBytes");
+        if parse_integer(&custom_bytes) == Some(0) {
+            custom_bytes = profile::DVD5_BYTES.to_string();
+        }
+        let capacity = parse_integer(&custom_bytes)
+            .filter(|bytes| *bytes > 0)
+            .map_or(profile::CAPACITY_CUSTOM, profile::capacity_index);
         Self {
             theme_mode: parse_theme_mode(&raw_or_environment(&raw, "DVDA_UI_THEME")),
             source: options.text("SourceDirectory"),
             final_dir: options.text("FinalDirectory"),
             title: options.text("Title"),
-            capacity_index: i32::try_from(dvda_core::profile::capacity_index(
-                options.integer("DiscBytes"),
-            ))
-            .unwrap_or(2),
-            custom_bytes: options.integer("DiscBytes").to_string(),
+            capacity_index: i32::try_from(capacity).unwrap_or_default(),
+            custom_bytes,
             work_dir: options.text("BuildDirectory"),
             iso_prefix: raw_or_environment(&raw, "DVDA_ISO_PREFIX"),
-            group_limit: options.integer("GroupTrackLimit").to_string(),
-            keep_files: options.boolean("KeepTemporary") || options.boolean("KeepIntermediate"),
+            group_limit: number("DVDA_GROUP_TRACK_LIMIT", "GroupTrackLimit"),
+            keep_files: options.keep_task_files(),
             audio_mode: mode,
-            sample_rate_value: rate,
-            bits_value: i32::try_from(bits).unwrap_or_default(),
+            sample_rate_value: parse_integer(&rate).unwrap_or_default(),
+            bits_value: bits.parse().unwrap_or_default(),
             dither: options.boolean("Dither16"),
             import_folder: raw_or_environment(&raw, "DVDA_MLP_EXTERNAL_DIR"),
             menu_enabled: options.boolean("MenuEnabled"),
             stills: options.boolean("MenuStillPictures"),
-            tracks_per_page: options.integer("MenuTracksPerPage").to_string(),
-            cover_dim: options.integer("MenuCoverDim").to_string(),
+            tracks_per_page: number("DVDA_MENU_TRACKS_PER_PAGE", "MenuTracksPerPage"),
+            cover_dim: number("DVDA_MENU_COVER_DIM", "MenuCoverDim"),
             norm_index: MENU_NORMS
                 .iter()
                 .position(|value| *value == options.text("MenuNorm"))
@@ -191,13 +199,15 @@ impl ProfileForm {
             .unwrap_or(-1);
         window.set_rate_index(rate_index);
         window.set_bits_value(self.bits_value);
+        window.invoke_sync_bit_depth();
         window.set_dither(self.dither);
         window.set_import_folder(self.import_folder.as_str().into());
         window.set_menu_enabled(self.menu_enabled);
         window.set_stills(self.stills);
         window.set_tracks_per_page(self.tracks_per_page.as_str().into());
         let cover_dim_int =
-            i32::try_from(parse_i64(&self.cover_dim, 35).clamp(0, 100)).unwrap_or(35);
+            i32::try_from(MENU_COVER_DIM_RANGE.clamped(parse_integer(&self.cover_dim)))
+                .unwrap_or_default();
         window.set_cover_dim_value(cover_dim_int);
         window.set_cover_dim(self.cover_dim.as_str().into());
         window.set_norm_index(self.norm_index);
@@ -219,9 +229,48 @@ impl ProfileForm {
         .map(|issue| issue.code)
     }
 
+    fn validation_values(&self) -> Map<String, Value> {
+        let mode = usize::try_from(self.audio_mode)
+            .ok()
+            .and_then(|index| profile::AUDIO_MODES.get(index));
+        let norm = usize::try_from(self.norm_index)
+            .ok()
+            .and_then(|index| MENU_NORMS.get(index));
+        Map::from_iter([
+            (
+                "DVDA_MLP_SOURCE".into(),
+                json!(mode.copied().unwrap_or("invalid")),
+            ),
+            ("DVDA_MLP_SAMPLE_RATE".into(), json!(self.sample_rate_value)),
+            ("DVDA_MLP_BITS".into(), json!(self.bits())),
+            (
+                "DVDA_GROUP_TRACK_LIMIT".into(),
+                json!(self.group_limit.trim()),
+            ),
+            ("DVDA_MENU".into(), json!(self.menu_enabled)),
+            (
+                "DVDA_MENU_TRACKS_PER_PAGE".into(),
+                json!(self.tracks_per_page.trim()),
+            ),
+            ("DVDA_MENU_COVER_DIM".into(), json!(self.cover_dim.trim())),
+            (
+                "DVDA_MENU_NORM".into(),
+                json!(norm.copied().unwrap_or("invalid")),
+            ),
+            (
+                profile::CAPACITY_INDEX_KEY.into(),
+                json!(self.capacity_index),
+            ),
+            (
+                profile::RAW_CAPACITY_KEY.into(),
+                json!(self.custom_bytes.trim()),
+            ),
+        ])
+    }
+
     pub(crate) fn validate(&self, lang: Lang, for_task: bool) -> Result<(), String> {
-        if let Some(issue) = self.audio_issue() {
-            return Err(tr(lang, issue).into());
+        if let Some(issue) = profile::validate_values(&self.validation_values(), for_task).first() {
+            return Err(profile::issue_message(lang.code(), issue.code));
         }
         if for_task {
             for (value, key, input) in [
@@ -238,176 +287,96 @@ impl ProfileForm {
                 }
             }
         }
-        for (value, key, min, max, active) in [
-            (&self.group_limit, "group_limit", 1, 99, true),
-            (&self.tracks_per_page, "tracks", 1, 32, self.menu_enabled),
-            (&self.cover_dim, "cover", 0, 100, self.menu_enabled),
-            (
-                &self.custom_bytes,
-                "custom_bytes",
-                1,
-                10_000_000_000,
-                self.capacity_index == 2,
-            ),
-        ] {
-            if active && !valid_integer(value, min, max) {
-                return Err(format!(
-                    "{}: {}",
-                    tr(lang, key),
-                    tr(lang, "invalid_integer")
-                        .replace("{0}", &min.to_string())
-                        .replace("{1}", &max.to_string())
-                ));
-            }
-        }
         Ok(())
     }
 
     // A partly edited number must not prevent saving unrelated preferences.
     // Keep the last valid value in the destination profile, including custom
     // capacity, instead of normalizing an empty editor to DVD5.
+    pub(crate) fn autosave_checked(
+        &self,
+        path: &Path,
+        base: Option<&AppOptions>,
+        lang: Lang,
+    ) -> Result<(), dvda_core::app::ProfileSaveError> {
+        let mut values = self.edited_values(base);
+        let previous = std::cell::OnceCell::new();
+        let mut input = self.validation_values();
+        // Inactive menu editors can still contain incomplete input at autosave.
+        input.insert("DVDA_MENU".into(), json!(true));
+        for issue in profile::validate_values(&input, false) {
+            let key = match issue.key {
+                profile::RAW_CAPACITY_KEY | profile::CAPACITY_INDEX_KEY => "DVDA_DISC_BYTES",
+                other => other,
+            };
+            let saved = previous.get_or_init(|| AppOptions::load(Some(path)).ok());
+            if let Some(old) = saved
+                .as_ref()
+                .or(base)
+                .and_then(|o| o.stored_profile_values.get(key))
+            {
+                values.insert(key.into(), old.clone());
+            } else {
+                values.remove(key);
+            }
+        }
+        dvda_core::app::autosave_profile(path, &values, lang.code())
+    }
+
+    #[cfg(test)]
     pub(crate) fn autosave(
         &self,
         path: &Path,
         base: Option<&AppOptions>,
         lang: Lang,
     ) -> Result<(), String> {
-        let mut values = self.edited_values(base);
-        let previous = std::cell::OnceCell::new();
-        for (key, valid) in [
-            (
-                "DVDA_GROUP_TRACK_LIMIT",
-                valid_field_number(&self.group_limit, 0),
-            ),
-            (
-                "DVDA_MENU_TRACKS_PER_PAGE",
-                valid_field_number(&self.tracks_per_page, 1),
-            ),
-            (
-                "DVDA_MENU_COVER_DIM",
-                valid_integer(&self.cover_dim, 0, 100),
-            ),
-            (
-                "DVDA_DISC_BYTES",
-                self.capacity_index != 2 || valid_field_number(&self.custom_bytes, 2),
-            ),
-        ] {
-            if !valid {
-                let saved = previous.get_or_init(|| AppOptions::load(Some(path)).ok());
-                if let Some(old) = saved
-                    .as_ref()
-                    .or(base)
-                    .and_then(|o| o.stored_profile_values.get(key))
-                {
-                    values.insert(key.into(), old.clone());
-                } else {
-                    values.remove(key);
-                }
-            }
-        }
-        dvda_core::app::autosave_profile(path, &values, lang.code())
+        self.autosave_checked(path, base, lang)
+            .map_err(dvda_core::app::ProfileSaveError::into_message)
     }
 
     pub(crate) fn edited_values(&self, base: Option<&AppOptions>) -> Map<String, Value> {
         let mut values = base.map_or_else(Map::new, AppOptions::profile_values);
-        let normalized = self.normalized_values();
-        for (key, value) in normalized {
-            let raw = match key.as_str() {
-                "UiTheme" => "DVDA_UI_THEME",
-                "SourceDirectory" => "DVDA_SRC",
-                "FinalDirectory" => "DVDA_FINAL_DIR",
-                "Title" => "DVDA_TITLE",
-                "DiscBytes" => "DVDA_DISC_BYTES",
-                "BuildDirectory" => "DVDA_BUILD_DIR",
-                "IsoPrefix" => "DVDA_ISO_PREFIX",
-                "GroupTrackLimit" => "DVDA_GROUP_TRACK_LIMIT",
-                "MlpSource" => "DVDA_MLP_SOURCE",
-                "MlpExternalDirectory" => "DVDA_MLP_EXTERNAL_DIR",
-                "MlpSampleRate" => "DVDA_MLP_SAMPLE_RATE",
-                "MlpBits" => "DVDA_MLP_BITS",
-                "Dither16" => "DVDA_DITHER_16",
-                "MenuEnabled" => "DVDA_MENU",
-                "MenuStillPictures" => "DVDA_MENU_STILLPICS",
-                "MenuTracksPerPage" => "DVDA_MENU_TRACKS_PER_PAGE",
-                "MenuCoverDim" => "DVDA_MENU_COVER_DIM",
-                "MenuNorm" => "DVDA_MENU_NORM",
-                "MenuFont" => "DVDA_MENU_FONT",
-                "MenuFontJapanese" => "DVDA_MENU_FONT_JP",
-                "MenuFontKorean" => "DVDA_MENU_FONT_KR",
-                "KeepTemporary" => "DVDA_KEEP_TMP",
-                "KeepIntermediate" => "DVDA_KEEP_INTERMEDIATE",
-                "ResumeEnabled" => "DVDA_RESUME",
-                _ => continue,
-            };
-            values.insert(raw.into(), Value::String(value_to_profile_string(value)));
-        }
-        values.insert(
-            "DVDA_MENU_INDEX_MIN_ALBUMS".into(),
-            Value::String("4".into()),
-        );
-        values
-    }
-
-    fn normalized_values(&self) -> Map<String, Value> {
-        let mut values = Map::new();
+        let mut fields = self.validation_values();
+        fields.remove(profile::RAW_CAPACITY_KEY);
+        fields.remove(profile::CAPACITY_INDEX_KEY);
         let mut put = |key: &str, value: Value| {
-            values.insert(key.into(), value);
+            fields.insert(key.into(), value);
         };
-        put("UiTheme", json!(theme_mode_code(self.theme_mode)));
-        put("SourceDirectory", json!(self.source.trim()));
-        put("FinalDirectory", json!(self.final_dir.trim()));
-        put("Title", json!(self.title.trim()));
+        put("DVDA_UI_THEME", json!(theme_mode_code(self.theme_mode)));
+        put("DVDA_SRC", json!(self.source.trim()));
+        put("DVDA_FINAL_DIR", json!(self.final_dir.trim()));
+        put("DVDA_TITLE", json!(self.title.trim()));
         put(
-            "DiscBytes",
-            json!(dvda_core::profile::disc_bytes(
+            "DVDA_DISC_BYTES",
+            json!(profile::disc_bytes(
                 self.capacity_index.into(),
-                Some(parse_i64(
-                    &self.custom_bytes,
-                    dvda_core::profile::DVD5_BYTES
-                ))
+                parse_integer(&self.custom_bytes)
             )),
         );
-        put("BuildDirectory", json!(self.work_dir.trim()));
-        put("IsoPrefix", json!(self.iso_prefix.trim()));
-        put("GroupTrackLimit", json!(parse_i64(&self.group_limit, 99)));
-        put("PrepareCacheEnabled", json!(true));
-        put("ResumeEnabled", json!(true));
+        put("DVDA_BUILD_DIR", json!(self.work_dir.trim()));
+        put("DVDA_ISO_PREFIX", json!(self.iso_prefix.trim()));
+        put("DVDA_MLP_EXTERNAL_DIR", json!(self.import_folder.trim()));
+        put("DVDA_DITHER_16", json!(self.dither));
+        put("DVDA_MENU_STILLPICS", json!(self.stills));
         put(
-            "MlpSource",
-            json!(match self.audio_mode {
-                1 => "lpcm",
-                2 => "external",
-                _ => "mlp-batch",
-            }),
-        );
-        put("MlpExternalDirectory", json!(self.import_folder.trim()));
-        put("MlpSampleRate", json!(self.sample_rate_value));
-        put("MlpBits", json!(self.bits()));
-        put("Dither16", json!(self.dither));
-        put("MenuEnabled", json!(self.menu_enabled));
-        put("MenuStillPictures", json!(self.stills));
-        put(
-            "MenuTracksPerPage",
-            json!(parse_i64(&self.tracks_per_page, 12).clamp(1, 32)),
+            "DVDA_MENU_TRACKS_PER_PAGE",
+            json!(MENU_TRACKS_PER_PAGE_RANGE.clamped(parse_integer(&self.tracks_per_page))),
         );
         put(
-            "MenuCoverDim",
-            json!(parse_i64(&self.cover_dim, 35).clamp(0, 100)),
+            "DVDA_MENU_COVER_DIM",
+            json!(MENU_COVER_DIM_RANGE.clamped(parse_integer(&self.cover_dim))),
         );
-        put(
-            "MenuNorm",
-            json!(
-                MENU_NORMS
-                    .get(usize::try_from(self.norm_index.max(0)).unwrap_or(0))
-                    .copied()
-                    .unwrap_or("pal")
-            ),
-        );
-        put("MenuFont", json!(self.font_sc.trim()));
-        put("MenuFontJapanese", json!(self.font_jp.trim()));
-        put("MenuFontKorean", json!(self.font_kr.trim()));
-        put("KeepTemporary", json!(self.keep_files));
-        put("KeepIntermediate", json!(self.keep_files));
+        put("DVDA_MENU_FONT", json!(self.font_sc.trim()));
+        put("DVDA_MENU_FONT_JP", json!(self.font_jp.trim()));
+        put("DVDA_MENU_FONT_KR", json!(self.font_kr.trim()));
+        // Preserve old profiles with just one retention flag until the combined switch changes.
+        if base.is_none_or(|options| options.keep_task_files() != self.keep_files) {
+            put("DVDA_KEEP_TMP", json!(self.keep_files));
+            put("DVDA_KEEP_INTERMEDIATE", json!(self.keep_files));
+        }
+        for (key, value) in fields {
+            values.insert(key, Value::String(value_to_profile_string(value)));
+        }
         values
     }
 
@@ -427,14 +396,26 @@ impl ProfileForm {
         Ok((base, options))
     }
 
+    pub(crate) fn save_checked(
+        &self,
+        path: &Path,
+        base: Option<&AppOptions>,
+        lang: Lang,
+    ) -> Result<(), dvda_core::app::ProfileSaveError> {
+        self.validate(lang, false)
+            .map_err(dvda_core::app::ProfileSaveError::Other)?;
+        dvda_core::app::save_profile_checked(path, &self.edited_values(base), lang.code())
+    }
+
+    #[cfg(test)]
     pub(crate) fn save(
         &self,
         path: &Path,
         base: Option<&AppOptions>,
         lang: Lang,
     ) -> Result<(), String> {
-        self.validate(lang, false)?;
-        dvda_core::app::save_profile(path, &self.edited_values(base), lang.code())
+        self.save_checked(path, base, lang)
+            .map_err(dvda_core::app::ProfileSaveError::into_message)
     }
 }
 
@@ -449,17 +430,6 @@ fn raw_or_environment(values: &Map<String, Value>, key: &str) -> String {
                 .unwrap_or_default()
                 .into()
         })
-}
-
-fn parse_i64(value: &str, fallback: i64) -> i64 {
-    value.trim().parse().unwrap_or(fallback)
-}
-
-fn valid_integer(value: &str, min: i64, max: i64) -> bool {
-    value
-        .trim()
-        .parse::<i64>()
-        .is_ok_and(|number| (min..=max).contains(&number))
 }
 
 fn value_to_profile_string(value: Value) -> String {
@@ -497,10 +467,10 @@ pub(crate) fn normalized_profile_path(value: &str) -> PathBuf {
     path
 }
 
-/// Retry only writes to the implicit settings file. A user-selected path must
-/// either receive the requested file or report the original error.
+/// Retry only permission/read-only writes to the implicit settings file. A
+/// user-selected path or transient I/O error must not fork a second profile.
 pub(crate) fn save_default_profile(
-    save: impl Fn(&Path) -> Result<(), String>,
+    save: impl Fn(&Path) -> Result<(), dvda_core::app::ProfileSaveError>,
 ) -> Result<PathBuf, String> {
     let primary = dvda_core::app::default_profile_path();
     save_with_fallback(primary, dvda_core::app::local_profile_path(), save)
@@ -509,15 +479,19 @@ pub(crate) fn save_default_profile(
 fn save_with_fallback(
     primary: PathBuf,
     local: Option<PathBuf>,
-    save: impl Fn(&Path) -> Result<(), String>,
+    save: impl Fn(&Path) -> Result<(), dvda_core::app::ProfileSaveError>,
 ) -> Result<PathBuf, String> {
     let Err(first) = save(&primary) else {
         return Ok(primary);
     };
+    if !first.is_permission() {
+        return Err(first.into_message());
+    }
     let Some(fallback) = local.filter(|path| *path != primary) else {
-        return Err(first);
+        return Err(first.into_message());
     };
-    save(&fallback).map_err(|second| format!("{first}\n{second}"))?;
+    save(&fallback)
+        .map_err(|second| format!("{}\n{}", first.into_message(), second.into_message()))?;
     Ok(fallback)
 }
 
@@ -526,17 +500,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_profile_retries_the_user_path_only_on_failure() {
+    fn default_profile_retries_the_user_path_only_on_permission_failure() {
         let adjacent = PathBuf::from("program/settings.json");
         let local = PathBuf::from("user/settings.json");
         let saved = save_with_fallback(adjacent.clone(), Some(local.clone()), |path| {
             if path == adjacent {
-                Err("read-only".into())
+                Err(dvda_core::app::ProfileSaveError::Permission(
+                    "read-only".into(),
+                ))
             } else {
                 Ok(())
             }
         });
         assert_eq!(saved.unwrap(), local);
+        let transient = save_with_fallback(adjacent.clone(), Some(local.clone()), |path| {
+            if path == adjacent {
+                Err(dvda_core::app::ProfileSaveError::Other(
+                    "sharing violation".into(),
+                ))
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(transient.unwrap_err(), "sharing violation");
         assert_eq!(
             save_with_fallback(adjacent.clone(), Some(local), |_| Ok(())).unwrap(),
             adjacent
@@ -555,10 +541,10 @@ mod tests {
 
     #[test]
     fn numeric_validation_and_stepping_handle_64bit_bounds() {
-        assert!(valid_integer(" 12 ", 1, 32));
-        assert!(!valid_integer("0", 1, 32));
-        assert!(!valid_integer("12.5", 1, 32));
-        assert!(!valid_integer("", 0, 100));
+        assert!(valid_field_number(" 12 ", 1));
+        assert!(!valid_field_number("0", 1));
+        assert!(!valid_field_number("12.5", 1));
+        assert!(!valid_field_number("", 0));
 
         assert!(valid_field_number("99", 0));
         assert!(!valid_field_number("100", 0));
@@ -584,6 +570,35 @@ mod tests {
         assert_eq!(theme_mode_code(0), "system");
         assert_eq!(theme_mode_code(1), "light");
         assert_eq!(theme_mode_code(2), "dark");
+    }
+
+    #[test]
+    fn imported_profile_preserves_invalid_fields_and_independent_retention_flags() {
+        let legacy = AppOptions::load(None)
+            .unwrap()
+            .with_profile_values(Map::from_iter([
+                ("DVDA_KEEP_INTERMEDIATE".into(), json!("on")),
+                ("DVDA_KEEP_TMP".into(), json!("off")),
+                ("DVDA_RESUME".into(), json!("off")),
+                ("DVDA_DISC_BYTES".into(), json!("broken")),
+                ("DVDA_GROUP_TRACK_LIMIT".into(), json!("101")),
+            ]))
+            .unwrap();
+        let mut imported = ProfileForm::from_options(&legacy);
+        assert_eq!(imported.group_limit, "101");
+        assert!(imported.keep_files);
+        assert!(imported.validate(Lang::En, false).is_err());
+        imported.group_limit = "99".into();
+        assert_eq!(imported.custom_bytes, "broken");
+        assert!(imported.validate(Lang::En, false).is_err());
+        imported.custom_bytes = "0".into();
+        assert!(imported.validate(Lang::En, false).is_err());
+        imported.custom_bytes = "1234".into();
+        assert!(imported.validate(Lang::En, false).is_ok());
+        let values = imported.edited_values(Some(&legacy));
+        assert_eq!(values["DVDA_KEEP_TMP"], "off");
+        assert_eq!(values["DVDA_KEEP_INTERMEDIATE"], "on");
+        assert_eq!(values["DVDA_RESUME"], "off");
     }
 
     #[test]

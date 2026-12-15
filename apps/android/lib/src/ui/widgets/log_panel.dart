@@ -6,12 +6,73 @@ import 'common.dart';
 import 'expressive_navigation.dart';
 import 'motion.dart';
 
+/// Rows grow only by appending. A snapshot holds its length so a fading
+/// view keeps the same visible prefix while newer messages arrive.
+class LogViewData {
+  LogViewData(this.rows) : rowCount = rows.length;
+
+  final List<String> rows;
+  final int rowCount;
+
+  bool get isEmpty => rowCount == 0;
+  String get text => rows.take(rowCount).join('\n');
+}
+
+LogViewData resolveLogView(
+  AppController controller, {
+  required bool issuesOnly,
+  required String query,
+}) => LogViewData(
+  controller.logRows(issuesOnly: issuesOnly, query: query.trim()),
+);
+
+/// Search field shared by the inline task log and its full-screen viewer.
+class LogSearchField extends StatelessWidget {
+  const LogSearchField({
+    super.key,
+    required this.query,
+    required this.placeholder,
+    required this.clearLabel,
+    required this.onChanged,
+    this.fieldKey,
+  });
+
+  final String query;
+  final String placeholder;
+  final String clearLabel;
+  final ValueChanged<String> onChanged;
+  final Key? fieldKey;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      label: placeholder,
+      child: SettingTextField(
+        key: fieldKey,
+        value: query,
+        hint: placeholder,
+        prefixIcon: const Icon(Icons.search_rounded),
+        suffixIcon: query.isEmpty
+            ? null
+            : IconButton(
+                tooltip: clearLabel,
+                onPressed: () => onChanged(''),
+                icon: const Icon(Icons.close_rounded),
+              ),
+        dense: true,
+        textInputAction: TextInputAction.search,
+        onChanged: onChanged,
+      ),
+    );
+  }
+}
+
 /// Scrollable monospace log that follows the newest line unless the reader
 /// has scrolled up.
 class LogPanel extends StatelessWidget {
   const LogPanel({
     super.key,
-    required this.text,
+    required this.view,
     required this.emptyLabel,
     this.issuesOnly = false,
     this.maxHeight = 320,
@@ -19,7 +80,7 @@ class LogPanel extends StatelessWidget {
     this.contentPadding = const EdgeInsets.all(14),
   });
 
-  final String text;
+  final LogViewData view;
   final String emptyLabel;
   final bool issuesOnly;
   final double maxHeight;
@@ -32,7 +93,7 @@ class LogPanel extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final empty = text.trim().isEmpty;
+    final empty = view.isEmpty;
     final bounds = expand
         ? const BoxConstraints()
         : BoxConstraints(maxHeight: maxHeight, minHeight: 120);
@@ -78,7 +139,7 @@ class LogPanel extends StatelessWidget {
                   ),
                 )
               : _LogLines(
-                  text: text,
+                  view: view,
                   expand: expand,
                   contentPadding: contentPadding,
                 ),
@@ -88,16 +149,16 @@ class LogPanel extends StatelessWidget {
   }
 }
 
-/// The old filter can still be fading out while the new list is measured.
-/// Each mounted list owns its controller, selection and current snapshot.
+/// Virtualized list over a stable controller-owned row list and snapshot
+/// length. Appends keep the same list identity; resets replace it.
 class _LogLines extends StatefulWidget {
   const _LogLines({
-    required this.text,
+    required this.view,
     required this.expand,
     required this.contentPadding,
   });
 
-  final String text;
+  final LogViewData view;
   final bool expand;
   final EdgeInsetsGeometry contentPadding;
 
@@ -107,7 +168,6 @@ class _LogLines extends StatefulWidget {
 
 class _LogLinesState extends State<_LogLines> {
   final _scroll = ScrollController(keepScrollOffset: false);
-  late List<String> _lines = widget.text.trim().split('\n');
 
   @override
   void initState() {
@@ -130,22 +190,13 @@ class _LogLinesState extends State<_LogLines> {
   @override
   void didUpdateWidget(covariant _LogLines oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.text != oldWidget.text) {
-      final previous = oldWidget.text;
-      if (widget.text.length > previous.length &&
-          widget.text.startsWith('\n', previous.length) &&
-          widget.text.startsWith(previous) &&
-          previous.trimRight().length == previous.length) {
-        final appended = widget.text.substring(previous.length + 1).trimRight();
-        if (appended.isNotEmpty) {
-          _lines.addAll(appended.split('\n'));
-        }
-      } else {
-        _lines = widget.text.trim().split('\n');
-      }
-      if (!_scroll.hasClients || _scroll.position.extentAfter <= 120) {
-        _jumpToEnd();
-      }
+    final previous = oldWidget.view;
+    final changed =
+        previous.rowCount != widget.view.rowCount ||
+        !identical(previous.rows, widget.view.rows);
+    if (changed &&
+        (!_scroll.hasClients || _scroll.position.extentAfter <= 120)) {
+      _jumpToEnd();
     }
   }
 
@@ -158,16 +209,16 @@ class _LogLinesState extends State<_LogLines> {
   @override
   Widget build(BuildContext context) {
     final style = logTextStyle(context);
-    final lines = _lines;
+    final rows = widget.view.rows;
     return Scrollbar(
       controller: _scroll,
       child: SelectionArea(
         child: ListView.builder(
           controller: _scroll,
-          shrinkWrap: !widget.expand && lines.length <= 16,
+          shrinkWrap: !widget.expand && widget.view.rowCount <= 16,
           padding: widget.contentPadding,
-          itemCount: lines.length,
-          itemBuilder: (context, index) => Text(lines[index], style: style),
+          itemCount: widget.view.rowCount,
+          itemBuilder: (context, index) => Text(rows[index], style: style),
         ),
       ),
     );
@@ -180,12 +231,16 @@ class LogViewerPage extends StatefulWidget {
     super.key,
     required this.controller,
     this.issuesOnly = false,
+    this.query = '',
     this.onIssuesOnlyChanged,
+    this.onQueryChanged,
   });
 
   final AppController controller;
   final bool issuesOnly;
+  final String query;
   final ValueChanged<bool>? onIssuesOnlyChanged;
+  final ValueChanged<String>? onQueryChanged;
 
   @override
   State<LogViewerPage> createState() => _LogViewerPageState();
@@ -193,6 +248,25 @@ class LogViewerPage extends StatefulWidget {
 
 class _LogViewerPageState extends State<LogViewerPage> {
   late bool _issuesOnly = widget.issuesOnly;
+  late String _query = widget.query;
+
+  @override
+  void didUpdateWidget(covariant LogViewerPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.issuesOnly != oldWidget.issuesOnly &&
+        widget.issuesOnly != _issuesOnly) {
+      _issuesOnly = widget.issuesOnly;
+    }
+    if (widget.query != oldWidget.query && widget.query != _query) {
+      _query = widget.query;
+    }
+  }
+
+  void _setQuery(String value) {
+    if (_query == value) return;
+    setState(() => _query = value);
+    widget.onQueryChanged?.call(value);
+  }
 
   void _showSnackBar(BuildContext context, String message) {
     final bottomInset = MediaQuery.paddingOf(context).bottom;
@@ -207,7 +281,7 @@ class _LogViewerPageState extends State<LogViewerPage> {
     );
   }
 
-  Widget _toolbar(BuildContext context, String text) {
+  Widget _toolbar(BuildContext context, LogViewData view) {
     final controller = widget.controller;
     final strings = controller.strings;
     return ExpressiveFloatingToolbar(
@@ -227,10 +301,10 @@ class _LogViewerPageState extends State<LogViewerPage> {
         ExpressiveToolbarAction(
           icon: Icons.copy_rounded,
           label: strings.copyLog,
-          onPressed: text.isEmpty
+          onPressed: view.isEmpty
               ? null
               : () async {
-                  await Clipboard.setData(ClipboardData(text: text));
+                  await Clipboard.setData(ClipboardData(text: view.text));
                   if (context.mounted) {
                     _showSnackBar(context, strings.logCopied);
                   }
@@ -239,7 +313,7 @@ class _LogViewerPageState extends State<LogViewerPage> {
         ExpressiveToolbarAction(
           icon: Icons.download_rounded,
           label: strings.exportLog,
-          onPressed: controller.logText.isEmpty
+          onPressed: !controller.hasLog
               ? null
               : () async {
                   try {
@@ -267,9 +341,16 @@ class _LogViewerPageState extends State<LogViewerPage> {
       builder: (context, _) {
         final strings = controller.strings;
         final scheme = Theme.of(context).colorScheme;
-        final text = _issuesOnly
-            ? controller.problemLogText
-            : controller.logText;
+        final view = resolveLogView(
+          controller,
+          issuesOnly: _issuesOnly,
+          query: _query,
+        );
+        final emptyLabel = _query.trim().isNotEmpty
+            ? strings.logEmptySearch
+            : _issuesOnly
+            ? strings.logEmptyIssues
+            : strings.logEmpty;
         return Scaffold(
           backgroundColor: scheme.surfaceContainer,
           appBar: AppBar(
@@ -279,42 +360,58 @@ class _LogViewerPageState extends State<LogViewerPage> {
           body: SafeArea(
             top: false,
             bottom: false,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-              child: SizedBox.expand(
-                child: Stack(
-                  alignment: Alignment.bottomCenter,
-                  children: <Widget>[
-                    Positioned.fill(
-                      child: LogPanel(
-                        text: text,
-                        emptyLabel: strings.logEmpty,
-                        issuesOnly: _issuesOnly,
-                        expand: true,
-                        contentPadding: EdgeInsets.fromLTRB(
-                          14,
-                          14,
-                          14,
-                          96 + bottomInset,
-                        ),
+            child: Column(
+              children: <Widget>[
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 6, 12, 8),
+                  child: LogSearchField(
+                    fieldKey: const ValueKey<String>('fullscreen-log-search'),
+                    query: _query,
+                    placeholder: strings.logSearchPlaceholder,
+                    clearLabel: strings.clearSearch,
+                    onChanged: _setQuery,
+                  ),
+                ),
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                    child: SizedBox.expand(
+                      child: Stack(
+                        alignment: Alignment.bottomCenter,
+                        children: <Widget>[
+                          Positioned.fill(
+                            child: LogPanel(
+                              view: view,
+                              emptyLabel: emptyLabel,
+                              issuesOnly: _issuesOnly,
+                              expand: true,
+                              contentPadding: EdgeInsets.fromLTRB(
+                                14,
+                                14,
+                                14,
+                                96 + bottomInset,
+                              ),
+                            ),
+                          ),
+                          StaggeredEntrance(
+                            distance: 28,
+                            layoutBuilder: (items) => items.single,
+                            children: <Widget>[
+                              SafeArea(
+                                top: false,
+                                child: Padding(
+                                  padding: const EdgeInsets.only(bottom: 12),
+                                  child: _toolbar(context, view),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
                       ),
                     ),
-                    StaggeredEntrance(
-                      distance: 28,
-                      layoutBuilder: (items) => items.single,
-                      children: <Widget>[
-                        SafeArea(
-                          top: false,
-                          child: Padding(
-                            padding: const EdgeInsets.only(bottom: 12),
-                            child: _toolbar(context, text),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
+                  ),
                 ),
-              ),
+              ],
             ),
           ),
         );

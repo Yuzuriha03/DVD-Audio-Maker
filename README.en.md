@@ -127,11 +127,11 @@ Save the detailed log and keep the working folder. Check free disk space, write 
 
 **Where are settings stored?**
 
-Windows saves everyday settings in `settings.json`. Android uses app-private storage. Both builds can save and open JSON profiles. On Android, grant access to folders through the system picker even after importing a profile.
+Windows saves everyday settings in `settings.json` beside the EXE (or `%LOCALAPPDATA%\DVD-Audio-Maker\settings.json` when the app folder is read-only). Android uses app-private storage. Both builds can save and open JSON profiles. On Android, grant access to folders through the system picker even after importing a profile.
 
 **How do I uninstall it?**
 
-On Windows, delete the application folder after moving any ISOs, profiles and logs you want to keep. On Android, uninstall from system settings. This removes private app data, not files already exported to your folders.
+On Windows, delete the application folder (and `%LOCALAPPDATA%\DVD-Audio-Maker` if present) after moving any ISOs, profiles and logs you want to keep. On Android, uninstall from system settings. This removes private app data, not files already exported to your folders.
 
 ## Interface languages
 

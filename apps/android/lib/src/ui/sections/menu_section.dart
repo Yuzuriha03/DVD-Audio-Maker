@@ -162,8 +162,8 @@ class _MenuSectionState extends State<MenuSection> {
                             420 + 60 * (textScale - 1).clamp(0.0, 1.0);
                         final stepper = NumberStepper(
                           value: settings.tracksPerPage,
-                          min: 1,
-                          max: 32,
+                          min: settings.catalog.tracksPerPageRange.min,
+                          max: settings.catalog.tracksPerPageRange.max,
                           decreaseTooltip: strings.decrease,
                           increaseTooltip: strings.increase,
                           onChanged: (value) => controller.update(
@@ -214,9 +214,11 @@ class _MenuSectionState extends State<MenuSection> {
                       ),
                       below: Slider(
                         value: settings.coverDimValue.toDouble(),
-                        min: 0,
-                        max: 100,
-                        divisions: 100,
+                        min: settings.catalog.coverDimRange.min.toDouble(),
+                        max: settings.catalog.coverDimRange.max.toDouble(),
+                        divisions:
+                            settings.catalog.coverDimRange.max -
+                            settings.catalog.coverDimRange.min,
                         label: '${settings.coverDimValue}%',
                         semanticFormatterCallback: (value) =>
                             '${value.round()}%',

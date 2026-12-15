@@ -216,7 +216,7 @@ fn sdk_resource_compiler(directory: &Path) -> Option<(usize, PathBuf)> {
     // process architecture. x64 cannot run ARM64 resource tools; it can run
     // x86 tools, while ARM64 can run x64 tools under emulation.
     let architectures: &[&str] = if cfg!(target_arch = "aarch64") {
-        &["arm64", "x64"]
+        &["arm64", "x64", "x86"]
     } else if cfg!(target_arch = "x86") {
         &["x86"]
     } else {

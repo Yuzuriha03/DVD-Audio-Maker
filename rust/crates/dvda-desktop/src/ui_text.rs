@@ -47,7 +47,7 @@ pub(crate) fn ui_text(lang: Lang, key: &str) -> Option<&'static str> {
             "選擇淺色、深色，或跟隨系統預設應用程式模式。",
             "Choose Light, Dark, or follow the system app mode.",
             "ライト、ダーク、またはシステムの既定モードに従います。",
-            "라이트, 다크 또는 시스템 기본 앱 모드를 따릅니다.",
+            "라이트 또는 다크를 선택하거나 시스템 기본 앱 모드를 따릅니다.",
         ],
         "language_desc" => &[
             "界面、日志与提示所用的语言。",
@@ -151,7 +151,7 @@ pub(crate) fn ui_text(lang: Lang, key: &str) -> Option<&'static str> {
         ],
         "mode_mlp_desc" => &[
             "无损压缩，占用空间较小",
-            "無損壓縮，占用空間較小",
+            "無損壓縮，佔用空間較小",
             "Lossless compression, smaller size",
             "ロスレス圧縮でサイズが小さい",
             "무손실 압축, 작은 용량",
@@ -377,13 +377,6 @@ pub(crate) fn ui_text(lang: Lang, key: &str) -> Option<&'static str> {
             "進行状況を削除しました",
             "진행 상태 삭제됨",
         ],
-        "files_kept" => &[
-            "已保留工作文件",
-            "已保留工作檔案",
-            "Work files kept",
-            "作業ファイルを保存しました",
-            "작업 파일 보관됨",
-        ],
         "archive_failed" => &[
             "工作文件归档失败",
             "工作檔案封存失敗",
@@ -424,7 +417,35 @@ pub(crate) fn ui_text(lang: Lang, key: &str) -> Option<&'static str> {
             "已將不支援的位元深度調整為 24 位元。",
             "Unsupported bit depth was reset to 24 bit.",
             "未対応のビット深度を 24 ビットに変更しました。",
-            "지원하지 않는 비트 심도를 24비트로 설정했습니다.",
+            "지원하지 않는 비트 깊이를 24비트로 설정했습니다.",
+        ],
+        "log_exported_partial" => &[
+            "已导出内存中的日志（可能缺少原始磁盘明细）",
+            "已匯出記憶體中的日誌（可能缺少原始磁碟明細）",
+            "Log exported from memory (original disk details may be missing)",
+            "メモリ内のログを出力しました（元のディスク記録の詳細が欠けている可能性があります）",
+            "메모리에 보관된 로그를 내보냈습니다(원본 디스크 세부 정보가 누락될 수 있음)",
+        ],
+        "advice_permission" => &[
+            "请选择有写入权限的输出与工作目录，然后重试。",
+            "請選擇有寫入權限的輸出與工作目錄，然後重試。",
+            "Choose writable output and work folders, then retry.",
+            "書き込み可能な出力フォルダーと作業フォルダーを選択して再試行してください。",
+            "쓰기 권한이 있는 출력 폴더와 작업 폴더를 선택한 후 다시 시도하세요.",
+        ],
+        "advice_timeout" => &[
+            "处理超时。请检查音源状态；需要排查时可导出详细日志。",
+            "處理逾時。請檢查音源狀態；需要排查時可匯出詳細日誌。",
+            "The operation timed out. Check the audio sources and export the full log if needed.",
+            "処理がタイムアウトしました。音源を確認し、必要なら詳細ログを保存してください。",
+            "작업 시간이 초과되었습니다. 음원을 확인하고 필요하면 전체 로그를 남겨 주세요.",
+        ],
+        "advice_general" => &[
+            "查看任务日志，调整设置后重试；需要排查时可导出详细日志。",
+            "查看任務日誌，調整設定後重試；需要排查時可匯出詳細日誌。",
+            "Review the task log and retry after adjusting settings. Export the full log for troubleshooting.",
+            "タスクログを確認して設定を調整してください。調査には詳細ログを保存できます。",
+            "작업 로그를 확인하고 설정을 조정한 후 다시 시도하세요. 문제 해결을 위해 전체 로그를 남길 수 있습니다.",
         ],
         _ => return None,
     };
@@ -507,13 +528,16 @@ mod tests {
         "cleanup_failed",
         "cleaning",
         "progress_deleted",
-        "files_kept",
         "archive_failed",
         "active_log",
         "clipboard_failed",
         "open_failed",
         "log_exported",
         "bits_reset",
+        "log_exported_partial",
+        "advice_permission",
+        "advice_timeout",
+        "advice_general",
     ];
 
     #[test]

@@ -11,6 +11,7 @@ pub mod cache;
 pub mod config;
 pub mod config_files;
 pub mod conversion;
+pub mod diagnostic;
 pub mod disc;
 pub mod disk_space;
 pub mod encoder;

@@ -11,7 +11,7 @@ FLAC 및 ALAC/M4A 음악으로 DVD-Audio ISO 이미지를 만드는 프로그램
 1. [GitHub Releases](https://github.com/Yuzuriha03/DVD-Audio-Maker/releases/latest)에서 PC에 맞는 단일 EXE를 내려받습니다(파일 이름의 `<version>`은 실제 릴리스에 맞게 읽으세요).
    - Intel / AMD PC: `DVD-Audio-Maker-<version>-win-x64.exe`
    - Windows on ARM 기기: `DVD-Audio-Maker-<version>-win-arm64.exe`
-2. 내려받은 EXE를 쓰기 가능한 폴더에 두고 더블 클릭해 실행합니다. 압축 해제나 설치가 필요 없습니다. 첫 실행은 내장 구성 요소를 준비하므로 조금 느릴 수 있습니다.
+2. 내려받은 EXE를 바로 더블 클릭해 실행합니다. 압축 해제나 설치가 필요 없습니다. 첫 실행은 내장 구성 요소를 준비하므로 조금 느릴 수 있습니다.
 3. 라이선스, FFmpeg·libsoxr, 타사·이미지·메뉴 고지는 프로그램의 "정보" 창에 내장되어 있습니다.
 
 **시스템 요구 사항:** Windows 10 / 11(x64 또는 ARM64). 필요한 구성 요소가 모두 내장되어 있어 별도 런타임을 설치할 필요가 없습니다. ISO와 임시 파일을 위해 완성품과 비슷한 크기의 여유 공간을 준비하세요.
@@ -112,8 +112,7 @@ Music/                            ← 음원 라이브러리 루트
 
 ### Windows 전용
 
-- 설정은 기본적으로 EXE 옆의 `settings.json`에 저장됩니다. 설치 폴더가 읽기 전용이면 설정은 `%LOCALAPPDATA%\DVD-Audio-Maker\settings.json`에, 로그는 같은 폴더의 `logs` 하위 폴더에 저장됩니다.
-- 세션 로그는 EXE 옆에 `gui-시간-프로세스ID-순번.log` 형식으로 저장되며 최근 3회만 보관됩니다.
+- 기본으로 EXE 옆에 `settings.json`과 최근 3회 세션 로그(`gui-시간-프로세스ID-순번.log`)를 저장합니다. 설치 폴더가 읽기 전용이면 설정은 `%LOCALAPPDATA%\DVD-Audio-Maker\settings.json`에, 로그는 같은 폴더의 `logs` 하위 폴더에 저장됩니다.
 - 상세 로그 보기와 "상세 로그 저장"을 지원합니다.
 
 ### Android 전용
@@ -144,6 +143,14 @@ Music/                            ← 음원 라이브러리 루트
 **저장 공간이 부족합니다.**
 
 Android는 앱 내부 작업 공간과 출력 폴더에, Windows는 ISO와 임시 파일에 완성품과 비슷한 크기의 여유 공간이 필요합니다. 공간을 확보한 뒤 다시 실행하세요.
+
+**설정은 어디에 저장되나요?**
+
+Windows는 기본으로 EXE 옆의 `settings.json`(설치 폴더가 읽기 전용이면 `%LOCALAPPDATA%\DVD-Audio-Maker\settings.json`)에, Android는 앱 내부 저장소에 저장합니다. 두 플랫폼 모두 JSON 프로필을 별도로 저장하거나 열 수 있습니다.
+
+**어떻게 제거하나요?**
+
+Windows에서는 보관할 ISO·프로필·로그를 먼저 옮긴 뒤 프로그램 폴더를 삭제하세요(존재한다면 `%LOCALAPPDATA%\DVD-Audio-Maker`도 함께 정리할 수 있습니다). Android는 시스템 설정에서 앱을 제거하면 되며, 이미 내보낸 파일은 유지됩니다.
 
 ## 인터페이스 언어
 

@@ -826,6 +826,8 @@ class _HomeScreenState extends State<HomeScreen> {
             : _controller.strings.profileSaveFailed,
         error: !saved,
       );
+    } on FormatException catch (error) {
+      if (mounted) _showMessage(error.message, error: true);
     } catch (_) {
       if (!mounted) {
         return;

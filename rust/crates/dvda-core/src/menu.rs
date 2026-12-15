@@ -1,4 +1,4 @@
-use crate::{build::Job, disc::Disc};
+use crate::{build::Job, diagnostic, disc::Disc};
 use dvda_native::media::Callbacks;
 use std::{
     collections::{HashMap, HashSet},
@@ -273,7 +273,7 @@ pub fn build_assets(
     diagnostics: &mut Vec<Value>,
 ) -> Result<Vec<String>, String> {
     preflight(job, diagnostics);
-    if diagnostics.iter().any(|d| d["Severity"] == 2) {
+    if diagnostics.iter().any(diagnostic::is_error) {
         return Ok(Vec::new());
     }
     let request = json!({
@@ -301,7 +301,7 @@ pub fn build_assets(
         callbacks,
     )?;
     diagnostics.extend(fonts.diagnostics);
-    if diagnostics.iter().any(|d| d["Severity"] == 2) {
+    if diagnostics.iter().any(diagnostic::is_error) {
         return Ok(Vec::new());
     }
     let blank = directory.join("blankscreen.png");

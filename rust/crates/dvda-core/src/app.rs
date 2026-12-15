@@ -1,4 +1,4 @@
-//! User-facing Rust application orchestration shared by the CLI and desktop UI.
+//! User-facing Rust application orchestration shared by all hosts.
 //! Settings are stored as a versioned JSON profile. Environment variables are
 //! retained only as explicit developer/automation overrides; `config.env` is
 //! never discovered or parsed.
@@ -18,7 +18,8 @@ pub struct AppOptions {
     pub stored_profile_values: Map<String, Value>,
     pub config_path: Option<PathBuf>,
     pub executable_directory: PathBuf,
-    workspace: Option<std::sync::Arc<crate::workspace::Workspace>>,
+    workspace: Option<Arc<crate::workspace::Workspace>>,
+    validation_issue: Option<crate::profile::ProfileIssue>,
 }
 
 fn default_menu_font<'a>(language: &str, configured: &'a str) -> &'a str {
@@ -70,7 +71,7 @@ impl AppOptions {
             .filter(|(key, _)| key.starts_with("DVDA_"))
             .map(|(key, value)| (key, Value::String(value)))
             .collect();
-        let defaults = options::defaults(&local_app_data);
+        let defaults = crate::profile::application_defaults(&local_app_data);
         // Keep a complete baseline when the user saves a profile for the first
         // time. An existing profile remains sparse so unknown plugin keys and
         // the user's original representation are preserved verbatim.
@@ -79,21 +80,8 @@ impl AppOptions {
         } else {
             file_values.clone()
         };
-        let evaluated = evaluate(selected.as_deref(), file_values, environment, defaults);
-        let properties = evaluated
-            .get("Properties")
-            .and_then(Value::as_object)
-            .ok_or("Rust option evaluator returned no properties")?;
-        let mut values = Map::new();
-        for (name, item) in properties {
-            if let Some(error) = item.get("Error").and_then(Value::as_str) {
-                return Err(error.to_owned());
-            }
-            values.insert(
-                name.clone(),
-                item.get("Value").cloned().unwrap_or(Value::Null),
-            );
-        }
+        let (values, validation_issue) =
+            evaluate(selected.as_deref(), file_values, environment, defaults)?;
         let language = selected
             .as_deref()
             .and_then(|p| preparation::state::read_json(p).ok())
@@ -106,6 +94,7 @@ impl AppOptions {
             config_path: selected,
             executable_directory,
             workspace: None,
+            validation_issue,
         })
     }
 
@@ -124,25 +113,12 @@ impl AppOptions {
             .collect();
         overrides.extend(edits);
         let local = env::var("LOCALAPPDATA").unwrap_or_default();
-        let evaluated = evaluate(
+        (copy.values, copy.validation_issue) = evaluate(
             self.config_path.as_deref(),
             copy.stored_profile_values.clone(),
             overrides,
-            options::defaults(&local),
-        );
-        copy.values.clear();
-        for (name, item) in evaluated["Properties"]
-            .as_object()
-            .ok_or("Rust option evaluator returned no properties")?
-        {
-            if let Some(error) = item.get("Error").and_then(Value::as_str) {
-                return Err(error.to_owned());
-            }
-            copy.values.insert(
-                name.clone(),
-                item.get("Value").cloned().unwrap_or(Value::Null),
-            );
-        }
+            crate::profile::application_defaults(&local),
+        )?;
         if let Some(workspace) = copy.workspace.take() {
             return Ok(copy.bind_workspace(workspace));
         }
@@ -196,88 +172,134 @@ impl AppOptions {
     /// options cannot be read or parsed, the saved values/profile are not
     /// objects, or the current task options cannot be saved.
     pub fn recover_task(&self, restart: bool) -> Result<Self, String> {
-        let workspace = std::sync::Arc::new(crate::workspace::Workspace::create_task(
-            &self.path("BuildDirectory"),
-            true,
-            Some(restart),
-        )?);
-        let saved = workspace.path().join("task-options.json");
-        let original = if !restart && saved.is_file() {
-            let value: Value =
-                serde_json::from_slice(&std::fs::read(&saved).map_err(|e| e.to_string())?)
-                    .map_err(|e| format!("Cannot read original task parameters: {e}"))?;
-            let mut original = self.clone();
-            original.values = value["values"]
-                .as_object()
-                .cloned()
-                .ok_or("Invalid task parameters")?;
-            original.stored_profile_values = value["profile"]
-                .as_object()
-                .cloned()
-                .ok_or("Invalid task profile")?;
-            let saved_source = original.text("SourceDirectoryDisplay");
-            let current_source = self.text("SourceDirectoryDisplay");
-            if !saved_source.is_empty()
-                && !current_source.is_empty()
-                && saved_source != current_source
-            {
-                return Err(format!(
-                    "Saved unfinished task belongs to a different source folder ({saved_source}); restart or discard progress to build {current_source}."
-                ));
-            }
-            // Refresh session-scoped SAF file descriptor mappings from the
-            // active invocation so continuing the same folder never reuses
-            // descriptors closed when the earlier run exited.
-            if let Some(current_docs) = self.values.get("SourceDocuments")
-                && current_docs.as_str().is_some_and(|docs| !docs.is_empty())
-            {
-                original
-                    .values
-                    .insert("SourceDocuments".into(), current_docs.clone());
-                if let Some(current_dir) = self.values.get("SourceDirectory")
-                    && current_dir.as_str().is_some_and(|dir| !dir.is_empty())
-                {
-                    original
-                        .values
-                        .insert("SourceDirectory".into(), current_dir.clone());
-                }
-            }
-            if let Some(current_docs) = self.stored_profile_values.get("DVDA_SOURCE_DOCUMENTS")
-                && current_docs.as_str().is_some_and(|docs| !docs.is_empty())
-            {
-                original
-                    .stored_profile_values
-                    .insert("DVDA_SOURCE_DOCUMENTS".into(), current_docs.clone());
-            }
-            original
-        } else {
-            self.save_task_parameters(&saved)?;
-            self.clone()
-        };
-        let mut copy = original.bind_workspace(workspace);
-        // Reuse saved progress only within this unfinished task, including crash recovery.
-        copy.values.insert("ResumeEnabled".into(), json!(true));
-        copy.values
-            .insert("PrepareCacheEnabled".into(), json!(true));
-        Ok(copy)
+        self.begin_task(Some(restart), false)
     }
 
     /// Share one owned workspace across preparation, production and verification.
     /// # Errors
-    /// Returns an error if a new task workspace cannot be created or its
-    /// options cannot be serialized and written. An already bound task is reused.
+    /// Returns an error if a new workspace or its task parameters cannot be created.
     pub fn task_options(&self) -> Result<Self, String> {
+        self.begin_task(None, false)
+    }
+
+    /// Validate effective input before any task directory is changed.
+    /// # Errors
+    /// Returns the first invalid setting in the active language.
+    pub fn validate_profile(&self) -> Result<(), String> {
+        if let Some(issue) = self.validation_issue {
+            return Err(crate::profile::issue_message(&self.language, issue.code));
+        }
+        Ok(())
+    }
+
+    /// Apply recovery and explicit CLI overrides before recording the effective job.
+    /// # Errors
+    /// Reports invalid settings, conflicting tasks and workspace I/O failures.
+    pub fn begin_task(&self, restart: Option<bool>, no_resume: bool) -> Result<Self, String> {
         if self.workspace.is_some() {
             return Ok(self.clone());
         }
         let build = self.path("BuildDirectory");
-        let stale_other_source = crate::workspace::Workspace::unfinished(&build)
-            && !self.unfinished_task_matches_source();
-        let restart = stale_other_source.then_some(true);
-        let workspace = crate::workspace::Workspace::create_task(&build, true, restart)?;
-        let workspace = std::sync::Arc::new(workspace);
-        self.save_task_parameters(&workspace.path().join("task-options.json"))?;
-        Ok(self.clone().bind_workspace(workspace))
+        let continuing = restart == Some(false)
+            && crate::workspace::Workspace::unfinished(&build)
+            && build.join("unfinished-task/task-options.json").is_file();
+        if !continuing {
+            self.validate_profile()?;
+        }
+        let restart = restart.or_else(|| {
+            (crate::workspace::Workspace::unfinished(&build)
+                && !self.unfinished_task_matches_source())
+            .then_some(true)
+        });
+        let workspace = Arc::new(crate::workspace::Workspace::create_task(
+            &build, true, restart,
+        )?);
+        let saved = workspace.path().join("task-options.json");
+        let mut task = if continuing {
+            self.restore_task(&saved)?
+        } else {
+            self.clone()
+        };
+        if no_resume {
+            task.values.insert("ResumeEnabled".into(), json!(false));
+            task.values
+                .insert("PrepareCacheEnabled".into(), json!(false));
+            task.stored_profile_values
+                .insert("DVDA_RESUME".into(), json!("off"));
+        }
+        let task = task.bind_workspace(workspace);
+        if !continuing || no_resume {
+            task.save_task_parameters(&saved)?;
+        }
+        Ok(task)
+    }
+
+    fn restore_task(&self, saved: &Path) -> Result<Self, String> {
+        let value: Value =
+            serde_json::from_slice(&std::fs::read(saved).map_err(|e| e.to_string())?)
+                .map_err(|e| format!("Cannot read original task parameters: {e}"))?;
+        let mut original = self.clone();
+        original.values = value["values"]
+            .as_object()
+            .cloned()
+            .ok_or("Invalid task parameters")?;
+        original.stored_profile_values = value["profile"]
+            .as_object()
+            .cloned()
+            .ok_or("Invalid task profile")?;
+        let saved_source = original.text("SourceDirectoryDisplay");
+        let current_source = self.text("SourceDirectoryDisplay");
+        if !saved_source.is_empty() && !current_source.is_empty() && saved_source != current_source
+        {
+            return Err(format!(
+                "Saved unfinished task belongs to a different source folder ({saved_source}); restart or discard progress to build {current_source}."
+            ));
+        }
+        // Refresh session-scoped SAF file descriptor mappings from the
+        // active invocation so continuing the same folder never reuses
+        // descriptors closed when the earlier run exited.
+        if let Some(current_docs) = self.values.get("SourceDocuments")
+            && current_docs.as_str().is_some_and(|docs| !docs.is_empty())
+        {
+            original
+                .values
+                .insert("SourceDocuments".into(), current_docs.clone());
+            if let Some(current_dir) = self.values.get("SourceDirectory")
+                && current_dir.as_str().is_some_and(|dir| !dir.is_empty())
+            {
+                original
+                    .values
+                    .insert("SourceDirectory".into(), current_dir.clone());
+            }
+        }
+        if let Some(current_docs) = self.stored_profile_values.get("DVDA_SOURCE_DOCUMENTS")
+            && current_docs.as_str().is_some_and(|docs| !docs.is_empty())
+        {
+            original
+                .stored_profile_values
+                .insert("DVDA_SOURCE_DOCUMENTS".into(), current_docs.clone());
+        }
+        original.validation_issue = None;
+        Ok(original)
+    }
+
+    /// A lost acknowledgement may leave no task, an interrupted archive, or
+    /// only the marker from a partial deletion. Reopen under the existing lease.
+    pub(crate) fn complete_delivery(&self) -> Result<Option<PathBuf>, String> {
+        let Some(workspace) =
+            crate::workspace::Workspace::for_delivery(&self.path("BuildDirectory"))?
+        else {
+            return Ok(None);
+        };
+        let saved = workspace.path().join("task-options.json");
+        // Legacy jobs without a settings record used unconditional cleanup.
+        let keep = workspace.path().join(".keep").is_file()
+            || (saved.try_exists().map_err(|e| e.to_string())?
+                && self.restore_task(&saved)?.keep_task_files());
+        if keep {
+            workspace.remove_delivery_copy()?;
+        }
+        workspace.complete(keep)
     }
 
     fn save_task_parameters(&self, path: &Path) -> Result<(), String> {
@@ -285,10 +307,10 @@ impl AppOptions {
             &json!({"values": self.values, "profile": self.stored_profile_values}),
         )
         .map_err(|e| e.to_string())?;
-        std::fs::write(path, data).map_err(|e| e.to_string())
+        preparation::state::write_bytes(path, &data).map_err(|e| e.message)
     }
 
-    fn bind_workspace(mut self, workspace: std::sync::Arc<crate::workspace::Workspace>) -> Self {
+    fn bind_workspace(mut self, workspace: Arc<crate::workspace::Workspace>) -> Self {
         let copy = &mut self;
         let root = workspace.path();
         for (name, file) in [
@@ -314,11 +336,6 @@ impl AppOptions {
             copy.values
                 .insert("MlpExternalDirectory".into(), json!(root.join("mlp")));
         }
-        copy.values.insert("ResumeEnabled".into(), json!(true));
-        copy.values
-            .insert("PrepareCacheEnabled".into(), json!(true));
-        copy.values.insert("KeepTemporary".into(), json!(false));
-        copy.values.insert("KeepIntermediate".into(), json!(false));
         copy.workspace = Some(workspace);
         self
     }
@@ -345,14 +362,35 @@ impl AppOptions {
     /// # Errors
     /// Returns an error if the temporary task workspace cannot be created.
     pub fn scratch_options(&self) -> Result<Self, String> {
-        let workspace = std::sync::Arc::new(crate::workspace::Workspace::create(
+        self.validate_profile()?;
+        let workspace = Arc::new(crate::workspace::Workspace::create(
             &self.path("BuildDirectory"),
             false,
         )?);
-        Ok(self.clone().bind_workspace(workspace))
+        let mut scratch = self.clone().bind_workspace(workspace);
+        scratch.values.insert("KeepTemporary".into(), json!(false));
+        scratch
+            .values
+            .insert("KeepIntermediate".into(), json!(false));
+        Ok(scratch)
     }
 
-    /// Keep a completed production workspace for desktop diagnostics.
+    #[must_use]
+    pub fn keep_task_files(&self) -> bool {
+        self.boolean("KeepTemporary") || self.boolean("KeepIntermediate")
+    }
+
+    /// Complete a verified, delivered task under its workspace lease.
+    /// # Errors
+    /// Reports failures to archive or clean up the task.
+    pub fn complete_task(&self) -> Result<Option<PathBuf>, String> {
+        self.workspace
+            .as_ref()
+            .ok_or("No task workspace")?
+            .complete(self.keep_task_files())
+    }
+
+    /// Keep a completed production workspace for diagnostics.
     /// # Errors
     /// Returns an error for an unbound or unfinished task, or if the directory
     /// could not be moved out of the resumable task slot.
@@ -602,7 +640,7 @@ impl AppOptions {
             loss_warning_seconds: f64::from_bits(
                 self.integer("LossWarningSeconds").cast_unsigned(),
             ),
-            force_revalidation,
+            force_revalidation: force_revalidation || !self.boolean("PrepareCacheEnabled"),
             production: None,
         })
     }
@@ -676,16 +714,38 @@ pub fn run_build(
     dry_run: bool,
     callbacks: &mut dyn Callbacks,
 ) -> Result<build::Outcome, String> {
+    run_build_inner(options, dry_run, false, callbacks)
+}
+
+/// The GUI has just prepared this source. Its fresh snapshot can be used even
+/// when reusing preparation from a previous invocation has been disabled.
+pub(crate) fn run_prepared_build(
+    options: &AppOptions,
+    callbacks: &mut dyn Callbacks,
+) -> Result<build::Outcome, String> {
+    run_build_inner(options, false, true, callbacks)
+}
+
+fn run_build_inner(
+    options: &AppOptions,
+    dry_run: bool,
+    prepared: bool,
+    callbacks: &mut dyn Callbacks,
+) -> Result<build::Outcome, String> {
     let _identity_scope = crate::signature::TaskIdentityScope::new();
     let standalone = options.workspace.is_none();
-    let options = options.task_options()?;
+    let options = if standalone && dry_run {
+        options.scratch_options()?
+    } else {
+        options.task_options()?
+    };
     let log = if dry_run {
         options.path("BuildDirectory").join("build-dryrun.log")
     } else {
         options.path("BuildLogPath")
     };
-    let mut callbacks = crate::buildlog::Writer::open(&log, callbacks)?;
-    callbacks.emit(
+    let mut writer = crate::buildlog::Writer::open(&log, callbacks)?;
+    writer.emit(
         1,
         &format!(
             "[Rust build]{} {}",
@@ -697,6 +757,9 @@ pub fn run_build(
         ),
     );
     let mut preparation = options.prepare_job(false)?;
+    if prepared {
+        preparation.force_revalidation = false;
+    }
     if !dry_run && matches!(options.text("MlpSource").as_str(), "mlp-batch" | "lpcm") {
         let rate = options.integer32("MlpSampleRate");
         let bits = options.integer32("MlpBits");
@@ -718,24 +781,39 @@ pub fn run_build(
     }
     let (prepare_end, build_end) = build_progress_splits(standalone, dry_run);
     {
-        let mut prepare_progress = ProgressScope::new(&mut callbacks, 0, prepare_end);
+        let mut prepare_progress = ProgressScope::new(&mut writer, 0, prepare_end);
         preparation::pipeline::ensure_ready(&preparation, &mut prepare_progress)
             .map_err(|failure| failure.message)?;
     }
     let mut result = {
-        let mut build_progress = ProgressScope::new(&mut callbacks, prepare_end, build_end);
+        let mut build_progress = ProgressScope::new(&mut writer, prepare_end, build_end);
         build::execute(options.build_job(dry_run)?, &mut build_progress)
     };
+    // Verification consumes the audit log, including the last author event.
+    writer.finish()?;
     if standalone && result.succeeded && !dry_run {
-        let mut verify_progress = ProgressScope::new(&mut callbacks, build_end, 100);
-        let verification = verify::execute(options.verify_job()?, &mut verify_progress);
-        result.succeeded = verification.succeeded;
-        result.diagnostics.extend(verification.diagnostics);
+        let mut verify_progress = ProgressScope::new(callbacks, build_end, 100);
+        verify_build(&options, &mut result, &mut verify_progress)?;
         if result.succeeded {
-            options.finish_task();
+            options.complete_task()?;
         }
     }
     Ok(result)
+}
+
+/// Verify the product and preserve both the author and verifier diagnostics.
+///
+/// # Errors
+/// Returns failures setting up the verifier or reconstructing its references.
+pub fn verify_build(
+    options: &AppOptions,
+    result: &mut build::Outcome,
+    callbacks: &mut dyn Callbacks,
+) -> Result<(), String> {
+    let verified = run_verify(options, callbacks)?;
+    result.succeeded = verified.succeeded;
+    result.diagnostics.extend(verified.diagnostics);
+    Ok(())
 }
 
 /// # Errors
@@ -761,7 +839,7 @@ pub fn run_verify_mode(
     if options.workspace.is_some() {
         return Ok(verify::execute_mode(options.verify_job()?, mode, callbacks));
     }
-    let workspace = std::sync::Arc::new(crate::workspace::Workspace::create(
+    let workspace = Arc::new(crate::workspace::Workspace::create(
         &options.path("BuildDirectory"),
         false,
     )?);
@@ -823,23 +901,40 @@ pub fn local_profile_path() -> Option<PathBuf> {
 }
 
 fn can_replace_profile(path: &Path) -> bool {
-    if std::fs::OpenOptions::new().write(true).open(path).is_err() {
-        return false;
-    }
-    // Saving replaces the file atomically, which also requires permission to
-    // create a temporary sibling. Query the directory without creating files.
     #[cfg(windows)]
-    if let Some(parent) = path.parent() {
+    {
         use std::os::windows::fs::OpenOptionsExt;
+        const DELETE: u32 = 0x0001_0000;
         const FILE_ADD_FILE: u32 = 2;
         const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-        return std::fs::OpenOptions::new()
-            .access_mode(FILE_ADD_FILE)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-            .open(parent)
-            .is_ok();
+        if std::fs::metadata(path).map_or(true, |metadata| metadata.permissions().readonly()) {
+            return false;
+        }
+        if std::fs::OpenOptions::new()
+            .access_mode(DELETE)
+            .open(path)
+            .is_err()
+        {
+            return false;
+        }
+        // Saving replaces the file atomically, which also requires permission to
+        // create a temporary sibling. Query the directory without creating files.
+        if let Some(parent) = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
+            return std::fs::OpenOptions::new()
+                .access_mode(FILE_ADD_FILE)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(parent)
+                .is_ok();
+        }
+        true
     }
-    true
+    #[cfg(not(windows))]
+    {
+        std::fs::OpenOptions::new().write(true).open(path).is_ok()
+    }
 }
 
 fn read_values(path: &Path, local_app_data: &str) -> Result<Map<String, Value>, String> {
@@ -849,7 +944,7 @@ fn read_values(path: &Path, local_app_data: &str) -> Result<Map<String, Value>, 
     {
         return Err("Only JSON profiles are supported".into());
     }
-    let defaults = options::defaults(local_app_data);
+    let defaults = crate::profile::application_defaults(local_app_data);
     let result = config_files::dispatch("profile.load", json!({"Path":path,"Defaults":defaults}))?;
     if let Some(failure) = result.get("Failure").filter(|failure| !failure.is_null()) {
         let detail = failure
@@ -905,16 +1000,51 @@ fn evaluate(
     file_values: Map<String, Value>,
     environment: Map<String, Value>,
     defaults: Map<String, Value>,
-) -> Value {
-    options::evaluate(options::Request {
+) -> Result<(Map<String, Value>, Option<crate::profile::ProfileIssue>), String> {
+    let request = options::Request {
         config_path: selected.map(|path| path.to_string_lossy().into_owned()),
         file_values,
         environment,
         defaults,
         positive_sign: "+".into(),
         negative_sign: "-".into(),
-    })
+    };
+    // Check the effective inputs before the evaluator clamps or defaults them.
+    // Keep invalid profiles editable, and allow cleanup of older tasks.
+    let raw = [
+        "DVDA_MLP_SOURCE",
+        "DVDA_MLP_SAMPLE_RATE",
+        "DVDA_MLP_BITS",
+        "DVDA_GROUP_TRACK_LIMIT",
+        "DVDA_DISC_BYTES",
+        "DVDA_MENU",
+        "DVDA_MENU_TRACKS_PER_PAGE",
+        "DVDA_MENU_COVER_DIM",
+        "DVDA_MENU_NORM",
+    ]
+    .into_iter()
+    .map(|key| (key.to_owned(), json!(request.get(key))))
+    .collect();
+    let issue = crate::profile::validate_values(&raw, true)
+        .into_iter()
+        .next();
+    let evaluated = options::evaluate(request);
+    let mut values = Map::new();
+    for (name, item) in evaluated["Properties"]
+        .as_object()
+        .ok_or("Rust option evaluator returned no properties")?
+    {
+        if let Some(error) = item.get("Error").and_then(Value::as_str) {
+            return Err(error.to_owned());
+        }
+        values.insert(
+            name.clone(),
+            item.get("Value").cloned().unwrap_or(Value::Null),
+        );
+    }
+    Ok((values, issue))
 }
+
 fn resolve_path(base: &Path, value: &str) -> PathBuf {
     let path = PathBuf::from(value);
     if path.is_absolute() || value.is_empty() {
@@ -951,25 +1081,69 @@ fn menu_runtime_directory(
     ))
 }
 
+/// Classified error returned by [`save_profile_checked`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProfileSaveError {
+    /// Filesystem denied write/replace access or the volume is read-only.
+    Permission(String),
+    /// Any other validation or transient I/O failure.
+    Other(String),
+}
+
+impl ProfileSaveError {
+    #[must_use]
+    pub const fn is_permission(&self) -> bool {
+        matches!(self, Self::Permission(_))
+    }
+
+    #[must_use]
+    pub fn into_message(self) -> String {
+        match self {
+            Self::Permission(message) | Self::Other(message) => message,
+        }
+    }
+}
+
+fn is_permission_os_error(code: i32) -> bool {
+    let error = std::io::Error::from_raw_os_error(code);
+    if matches!(
+        error.kind(),
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
+    ) {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        // ERROR_ACCESS_DENIED (5), ERROR_WRITE_PROTECT (19)
+        matches!(code, 5 | 19)
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 /// # Errors
-/// Returns an error if the path has no `.json` extension, profile dispatch
-/// fails, or the profile writer reports a filesystem failure.
-pub fn save_profile(
+/// Returns [`ProfileSaveError::Permission`] when the target path or directory
+/// refuses writes/replacement due to permissions or read-only media, and
+/// [`ProfileSaveError::Other`] for extension, dispatch, or transient I/O errors.
+pub fn save_profile_checked(
     path: &Path,
     values: &Map<String, Value>,
     language: &str,
-) -> Result<(), String> {
+) -> Result<(), ProfileSaveError> {
     write_profile(path, values, language, false)
 }
 
-/// Save changed session values.
+/// Save session settings only when the serialized contents differ on disk.
+///
 /// # Errors
-/// Returns validation and I/O errors from the profile writer.
+/// Returns the same validation and I/O failures as [`save_profile_checked`].
 pub fn autosave_profile(
     path: &Path,
     values: &Map<String, Value>,
     language: &str,
-) -> Result<(), String> {
+) -> Result<(), ProfileSaveError> {
     write_profile(path, values, language, true)
 }
 
@@ -978,34 +1152,50 @@ fn write_profile(
     values: &Map<String, Value>,
     language: &str,
     skip_unchanged: bool,
-) -> Result<(), String> {
+) -> Result<(), ProfileSaveError> {
     if !path
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
     {
-        return Err("Profiles must use a .json extension".into());
+        return Err(ProfileSaveError::Other(
+            "Profiles must use a .json extension".into(),
+        ));
     }
     let profile = json!({"Version":1,"Language":language,"Values":values});
     let result = config_files::dispatch(
         "profile.save",
         json!({"Path":path.to_string_lossy(),"Profile":profile,"SkipUnchanged":skip_unchanged}),
-    )?;
+    )
+    .map_err(ProfileSaveError::Other)?;
     if let Some(failure) = result.get("Failure").filter(|f| !f.is_null()) {
+        let os_code = failure
+            .get("Code")
+            .and_then(Value::as_i64)
+            .and_then(|code| i32::try_from(code).ok());
         let detail = failure
             .get("Message")
             .and_then(Value::as_str)
             .map(str::to_owned)
-            .or_else(|| {
-                failure
-                    .get("Code")
-                    .and_then(Value::as_i64)
-                    .and_then(|code| i32::try_from(code).ok())
-                    .map(|code| std::io::Error::from_raw_os_error(code).to_string())
-            })
+            .or_else(|| os_code.map(|code| std::io::Error::from_raw_os_error(code).to_string()))
             .unwrap_or_else(|| "Cannot write profile".into());
-        return Err(format!("Cannot save profile {}: {detail}", path.display()));
+        let message = format!("Cannot save profile {}: {detail}", path.display());
+        if os_code.is_some_and(is_permission_os_error) {
+            return Err(ProfileSaveError::Permission(message));
+        }
+        return Err(ProfileSaveError::Other(message));
     }
     Ok(())
+}
+
+/// # Errors
+/// Returns an error if the path has no `.json` extension, profile dispatch
+/// fails, or the profile writer reports a filesystem failure.
+pub fn save_profile(
+    path: &Path,
+    values: &Map<String, Value>,
+    language: &str,
+) -> Result<(), String> {
+    save_profile_checked(path, values, language).map_err(ProfileSaveError::into_message)
 }
 
 #[cfg(test)]
@@ -1306,6 +1496,7 @@ mod tests {
             config_path: None,
             executable_directory: PathBuf::new(),
             workspace: None,
+            validation_issue: None,
         };
         assert_eq!(
             options.profile_values(),
@@ -1323,6 +1514,7 @@ mod tests {
             config_path: None,
             executable_directory: PathBuf::new(),
             workspace: None,
+            validation_issue: None,
         };
         options
             .values
@@ -1358,6 +1550,7 @@ mod tests {
                 config_path: None,
                 executable_directory: PathBuf::new(),
                 workspace: None,
+                validation_issue: None,
             }
         };
 

@@ -9,7 +9,8 @@ export enum Severity { info, success, warning, error }
 // keyboard navigation so mouse users do not see a lingering ring.
 export component FocusRing inherits Rectangle {
     in property <length> radius: Theme.radius-control;
-    border-radius: self.radius + 2px;
+    in property <length> radius-offset: 2px;
+    border-radius: max(0px, self.radius + self.radius-offset);
     border-width: 2px;
     border-color: Theme.focus-ring;
 }
@@ -54,15 +55,17 @@ export component Button inherits Rectangle {
     min-height: 32px;
     border-radius: Theme.radius-control;
     border-width: 1px;
-    border-color: root.primary
+    border-color: !root.enabled
         ? (Theme.high-contrast
-            ? (touch.pressed
-                ? Theme.hc-highlight
-                : (touch.has-hover ? Theme.hc-highlight : Theme.hc-text))
-            : (!root.enabled ? Theme.control-stroke : transparent))
-        : (Theme.high-contrast && root.enabled && (touch.has-hover || touch.pressed)
-            ? (touch.pressed ? Theme.hc-highlight : Theme.hc-hotlight)
-            : Theme.control-elevation-stroke);
+            ? Theme.hc-disabled
+            : (root.primary ? Theme.control-stroke : Theme.control-elevation-stroke))
+        : root.primary
+            ? (Theme.high-contrast
+                ? ((touch.pressed || touch.has-hover) ? Theme.hc-highlight : Theme.hc-text)
+                : transparent)
+            : (Theme.high-contrast && (touch.has-hover || touch.pressed)
+                ? (touch.pressed ? Theme.hc-highlight : Theme.hc-hotlight)
+                : Theme.control-elevation-stroke);
     background: !root.enabled
         ? (Theme.high-contrast ? Theme.hc-window : Theme.card-secondary)
         : root.primary
@@ -184,19 +187,19 @@ export component Switch inherits Rectangle {
                 height: 20px;
                 border-radius: 10px;
                 border-width: root.checked ? (Theme.high-contrast ? 1px : 0px) : 1px;
-                border-color: root.checked
-                    ? (root.enabled
-                        ? (Theme.high-contrast ? Theme.hc-highlight : Theme.hc-highlight-text)
-                        : Theme.text-disabled)
-                    : (!root.enabled ? Theme.text-disabled : Theme.text-secondary);
+                border-color: !root.enabled
+                    ? Theme.text-disabled
+                    : root.checked
+                        ? (Theme.high-contrast ? Theme.hc-highlight : transparent)
+                        : Theme.text-secondary;
                 background: !root.enabled
                     ? Theme.switch-track-disabled
                     : root.checked
                         ? (Theme.high-contrast
-                            ? (touch.pressed ? Theme.hc-highlight-text : touch.has-hover ? Theme.hc-highlight : Theme.hc-highlight)
+                            ? (touch.pressed ? Theme.hc-highlight-text : Theme.hc-highlight)
                             : (touch.pressed ? Theme.accent-pressed : touch.has-hover ? Theme.accent-hover : Theme.accent))
                         : (Theme.high-contrast
-                            ? (touch.pressed ? Theme.hc-highlight : touch.has-hover ? Theme.hc-highlight : Theme.hc-window)
+                            ? ((touch.pressed || touch.has-hover) ? Theme.hc-highlight : Theme.hc-window)
                             : (touch.pressed ? Theme.subtle-pressed : touch.has-hover ? Theme.subtle-hover : transparent));
                 animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
 
@@ -269,7 +272,7 @@ export component LineEdit inherits Rectangle {
         }
         root.text-offset-x = clamp(
             root.text-offset-x,
-            min(0px, viewport.width - text-input.preferred-width - cursor-width - 2px),
+            min(0px, viewport.width - text-input.preferred-width - cursor-width - 4px),
             0px
         );
     }
@@ -289,7 +292,7 @@ export component LineEdit inherits Rectangle {
     border-radius: Theme.radius-control;
     border-width: 1px;
     border-color: !root.enabled
-        ? Theme.control-stroke
+        ? (Theme.high-contrast ? Theme.hc-disabled : Theme.control-stroke)
         : (Theme.high-contrast && (root.has-focus || touch.has-hover)
             ? (root.has-focus ? Theme.hc-highlight : Theme.hc-hotlight)
             : Theme.control-stroke);
@@ -449,6 +452,13 @@ export component ComboBox inherits Rectangle {
         }
     }
 
+    function close-menu() {
+        if popup.is-open {
+            root.closing-internally = true;
+            popup.close();
+        }
+    }
+
     function move-highlight(delta: int) {
         if root.model.length > 0 {
             root.popup-highlighted-index = clamp(
@@ -472,7 +482,7 @@ export component ComboBox inherits Rectangle {
         root.menu-height,
         root.open-upward ? max(40px, root.space-above) : max(40px, root.space-below)
     );
-    private property <length> popup-view-height: max(34px, root.effective-menu-height - 10px);
+    private property <length> popup-view-height: max(34px, root.effective-menu-height - 8px);
     private property <length> popup-content-height: max(root.popup-view-height, root.model.length * 34px);
     private property <length> popup-scroll-y: -clamp(
         root.popup-highlighted-index * 34px - root.popup-view-height / 2 + 17px,
@@ -489,6 +499,7 @@ export component ComboBox inherits Rectangle {
         : touch.has-hover || root.popup-open ? Theme.hc-highlight-text : Theme.hc-button-text;
     private property <int> popup-highlighted-index: 0;
     private property <bool> suppress-trigger-open: false;
+    private property <bool> closing-internally: false;
     private property <bool> keyboard-focus: false;
     private property <int> scroll-request: 0;
 
@@ -496,12 +507,16 @@ export component ComboBox inherits Rectangle {
         root.popup-highlighted-index = clamp(root.popup-highlighted-index, 0, max(0, root.model.length - 1));
     }
     changed enabled => {
-        if !root.enabled && popup.is-open {
-            popup.close();
+        if !root.enabled {
+            root.close-menu();
         }
     }
     changed popup-open => {
         if (root.popup-open) {
+            root.suppress-trigger-open = false;
+            root.closing-internally = false;
+        } else if (root.closing-internally) {
+            root.closing-internally = false;
             root.suppress-trigger-open = false;
         } else {
             // Clicking the trigger also counts as an outside click for the popup.
@@ -523,7 +538,7 @@ export component ComboBox inherits Rectangle {
     accessible-expanded: root.popup-open;
     accessible-action-expand => { if !popup.is-open { root.open-menu(); } }
     accessible-action-default => {
-        if popup.is-open { popup.close(); } else { root.open-menu(); }
+        if popup.is-open { root.close-menu(); } else { root.open-menu(); }
     }
 
     min-height: 32px;
@@ -531,7 +546,7 @@ export component ComboBox inherits Rectangle {
     border-radius: Theme.radius-control;
     border-width: 1px;
     border-color: !root.enabled
-        ? Theme.control-stroke
+        ? (Theme.high-contrast ? Theme.hc-disabled : Theme.control-stroke)
         : (Theme.high-contrast && (root.has-focus || root.popup-open || touch.has-hover || touch.pressed)
             ? (touch.pressed ? Theme.hc-highlight : Theme.hc-hotlight)
             : Theme.control-elevation-stroke);
@@ -554,13 +569,13 @@ export component ComboBox inherits Rectangle {
     focus := FocusScope {
         enabled: root.enabled;
         focus-on-click: false;
-        focus-gained(reason) => { root.keyboard-focus = reason != FocusReason.pointer-click; }
+        focus-gained(reason) => { root.keyboard-focus = reason == FocusReason.tab-navigation; }
         focus-lost(_) => { root.keyboard-focus = false; }
         key-pressed(event) => {
             if (!self.enabled) { return reject; }
             root.keyboard-focus = true;
             if (!event.repeat && (event.text == Key.Return || event.text == " ")) {
-                if (popup.is-open) { popup.close(); } else { root.open-menu(); }
+                if (popup.is-open) { root.close-menu(); } else { root.open-menu(); }
                 return accept;
             }
             if (event.text == Key.DownArrow) {
@@ -572,7 +587,7 @@ export component ComboBox inherits Rectangle {
                 return accept;
             }
             if (event.text == Key.Escape && popup.is-open) {
-                popup.close();
+                root.close-menu();
                 return accept;
             }
             reject
@@ -588,7 +603,7 @@ export component ComboBox inherits Rectangle {
             }
             clicked => {
                 if (popup.is-open) {
-                    popup.close();
+                    root.close-menu();
                 } else if (root.suppress-trigger-open) {
                     root.suppress-trigger-open = false;
                 } else {
@@ -693,15 +708,19 @@ export component ComboBox inherits Rectangle {
                     }
                     if (!event.repeat && (event.text == Key.Return || event.text == " ")) {
                         focus.focus();
+                        root.keyboard-focus = true;
                         root.select-item(root.popup-highlighted-index);
-                        popup.close();
+                        root.close-menu();
                         return accept;
                     }
                     if (!event.repeat && (event.text == Key.Escape || event.text == Key.Tab || event.text == Key.Backtab)) {
-                        popup.close();
+                        root.close-menu();
                         focus.focus();
                         // Leave Tab to the normal focus traversal after dismissing.
-                        if event.text == Key.Escape { return accept; }
+                        if event.text == Key.Escape {
+                            root.keyboard-focus = true;
+                            return accept;
+                        }
                     }
                     reject
                 }
@@ -746,7 +765,7 @@ export component ComboBox inherits Rectangle {
                             accessible-item-selected: index == root.current-index;
                             accessible-action-default => {
                                 root.select-item(index);
-                                popup.close();
+                                root.close-menu();
                                 focus.focus();
                                 root.keyboard-focus = true;
                             }
@@ -758,7 +777,7 @@ export component ComboBox inherits Rectangle {
                                     focus.focus();
                                     root.keyboard-focus = false;
                                     root.select-item(index);
-                                    popup.close();
+                                    root.close-menu();
                                 }
                             }
                             if index == root.popup-highlighted-index : Rectangle {
@@ -1224,6 +1243,7 @@ export component Expander inherits Rectangle {
     private property <length> expanded-height: content.preferred-height;
     private property <float> expanded-progress: root.expanded ? 1.0 : 0.0;
     private property <bool> in-motion: root.expanded-progress > 0.001 && root.expanded-progress < 0.999;
+    private property <bool> keyboard-focus: false;
     animate expanded-progress { duration: root.animated ? Theme.motion-slow : 0ms; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
     private property <color> ink: !root.enabled
         ? Theme.text-disabled
@@ -1241,9 +1261,11 @@ export component Expander inherits Rectangle {
             : Theme.text-secondary);
     border-radius: Theme.radius-card;
     border-width: 1px;
-    border-color: Theme.high-contrast && root.enabled && (header-touch.has-hover || header-touch.pressed)
-        ? (header-touch.pressed ? Theme.hc-highlight : Theme.hc-hotlight)
-        : Theme.card-elevation-stroke;
+    border-color: !root.enabled
+        ? (Theme.high-contrast ? Theme.hc-disabled : Theme.card-elevation-stroke)
+        : (Theme.high-contrast && (header-touch.has-hover || header-touch.pressed)
+            ? (header-touch.pressed ? Theme.hc-highlight : Theme.hc-hotlight)
+            : Theme.card-elevation-stroke);
     background: Theme.high-contrast ? Theme.hc-window : Theme.card;
 
     VerticalLayout {
@@ -1265,25 +1287,44 @@ export component Expander inherits Rectangle {
                     : (header-touch.pressed ? Theme.subtle-pressed : header-touch.has-hover ? Theme.subtle-hover : transparent));
             border-top-left-radius: max(0px, Theme.radius-card - 1px);
             border-top-right-radius: max(0px, Theme.radius-card - 1px);
+            border-bottom-left-radius: root.expanded-progress > 0.001 ? 0px : max(0px, Theme.radius-card - 1px);
+            border-bottom-right-radius: root.expanded-progress > 0.001 ? 0px : max(0px, Theme.radius-card - 1px);
             animate background { duration: Theme.motion-fast; easing: ease-out; }
             header-touch := TouchArea {
                 enabled: root.enabled;
                 mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
-                clicked => { root.expanded = !root.expanded; }
+                clicked => {
+                    let next = !root.expanded;
+                    if !next {
+                        header-focus.focus();
+                        root.keyboard-focus = false;
+                    }
+                    root.expanded = next;
+                }
             }
             header-focus := FocusScope {
                 enabled: root.enabled;
                 focus-on-click: false;
                 focus-on-tab-navigation: root.enabled;
+                focus-gained(reason) => { root.keyboard-focus = reason == FocusReason.tab-navigation; }
+                focus-lost(_) => { root.keyboard-focus = false; }
                 key-pressed(event) => {
                     if !event.repeat && (event.text == Key.Return || event.text == " ") {
+                        root.keyboard-focus = true;
                         root.expanded = !root.expanded;
                         return accept;
                     }
                     reject
                 }
             }
-            if header-focus.has-focus : FocusRing { x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px; radius: Theme.radius-card; }
+            if header-focus.has-focus && root.keyboard-focus : FocusRing {
+                x: 1px;
+                y: 1px;
+                width: max(0px, parent.width - 2px);
+                height: max(0px, parent.height - 2px);
+                radius: Theme.radius-card;
+                radius-offset: -2px;
+            }
             HorizontalLayout {
                 padding-left: Theme.card-padding;
                 padding-right: Theme.card-padding;
@@ -1333,9 +1374,10 @@ export component Expander inherits Rectangle {
             }
         }
         Rectangle {
-            visible: root.expanded || root.expanded-progress > 0.001;
-            height: root.expanded ? 1px : 0px;
-            background: root.expanded ? Theme.divider : transparent;
+            visible: root.expanded-progress > 0.001;
+            height: self.visible ? 1px : 0px;
+            background: Theme.divider;
+            opacity: root.expanded-progress;
         }
         body := Rectangle {
             visible: root.expanded-progress > 0.001;
@@ -1392,7 +1434,7 @@ export component Segmented inherits Rectangle {
     height: 32px;
     border-radius: Theme.radius-control;
     border-width: Theme.high-contrast ? 1px : 0px;
-    border-color: Theme.control-stroke;
+    border-color: !root.enabled && Theme.high-contrast ? Theme.hc-disabled : Theme.control-stroke;
     background: root.enabled
         ? (Theme.high-contrast ? Theme.hc-window : Theme.control-track)
         : Theme.segmented-track-disabled;
@@ -1427,13 +1469,15 @@ export component Segmented inherits Rectangle {
         x: 2px + root.current-index * root.segment-width;
         y: 2px;
         width: max(0px, root.segment-width);
-        height: root.height - 4px;
+        height: max(0px, root.height - 4px);
         border-radius: Theme.radius-control;
         background: root.enabled
             ? Theme.control-thumb
             : Theme.segmented-thumb-disabled;
         border-width: 1px;
-        border-color: root.enabled ? Theme.control-elevation-stroke : Theme.control-stroke;
+        border-color: root.enabled
+            ? Theme.control-elevation-stroke
+            : (Theme.high-contrast ? Theme.hc-disabled : Theme.control-stroke);
         animate x { duration: Theme.motion-pane; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
         animate width { duration: Theme.motion-pane; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
         animate background { duration: Theme.motion-normal; easing: ease-out; }
@@ -1452,7 +1496,7 @@ export component Segmented inherits Rectangle {
         x: 2px + index * root.segment-width;
         y: 2px;
         width: root.segment-width;
-        height: root.height - 4px;
+        height: max(0px, root.height - 4px);
         border-radius: Theme.radius-control;
         background: root.enabled && index == root.current-index && Theme.high-contrast && segment-touch.pressed
             ? Theme.hc-highlight-text
@@ -1483,7 +1527,7 @@ export component Segmented inherits Rectangle {
         Text {
             x: 4px;
             width: max(0px, parent.width - 8px);
-            height: parent.height - (Theme.high-contrast ? 0px : 2px);
+            height: max(0px, parent.height - (Theme.high-contrast ? 0px : 2px));
             text: item;
             color: !root.enabled
                 ? Theme.text-disabled
@@ -1556,17 +1600,23 @@ export component FluentSlider inherits HorizontalLayout {
         accessible-role: slider;
         accessible-label: root.label;
         accessible-enabled: root.enabled;
-        accessible-value: root.value + root.suffix;
+        accessible-value: "\{root.value}";
+        accessible-description: "\{root.value}" + root.suffix;
         accessible-value-minimum: root.minimum;
         accessible-value-maximum: root.maximum;
         accessible-value-step: 1;
         accessible-action-increment => { root.set-clamped(root.value + 1); }
         accessible-action-decrement => { root.set-clamped(root.value - 1); }
+        accessible-action-set-value(value) => {
+            if value.is-float() {
+                root.set-clamped(round(value.to-float()));
+            }
+        }
 
         focus := FocusScope {
             enabled: root.enabled;
             focus-on-click: false;
-            focus-gained(reason) => { root.keyboard-focus = reason != FocusReason.pointer-click; }
+            focus-gained(reason) => { root.keyboard-focus = reason == FocusReason.tab-navigation; }
             focus-lost(_) => { root.keyboard-focus = false; }
             key-pressed(event) => {
                 root.keyboard-focus = true;
@@ -1606,7 +1656,7 @@ export component FluentSlider inherits HorizontalLayout {
             width: max(0px, parent.width - 20px);
             height: Theme.high-contrast ? 6px : 4px;
             border-radius: 2px;
-            background: root.enabled ? Theme.control-track : Theme.control-track-disabled;
+            background: root.enabled ? Theme.slider-track : Theme.control-track-disabled;
         }
 
         // Active filled track
@@ -1710,7 +1760,24 @@ export component NumberBox inherits HorizontalLayout {
     // Fired on Enter and focus loss so the host can clamp and canonicalize.
     callback committed();
     out property <bool> has-focus: input.has-focus;
-    private property <bool> skip-next-commit: false;
+    private property <bool> up-focused: false;
+    private property <bool> down-focused: false;
+    private property <bool> stepper-pressed: false;
+    private property <bool> engaged: input.has-focus
+        || root.stepper-pressed
+        || (root.show-spinners && (root.up-focused || root.down-focused));
+
+    changed engaged => {
+        if !root.engaged && root.enabled {
+            root.committed();
+        }
+    }
+
+    public function commit() {
+        if root.enabled && root.engaged {
+            root.committed();
+        }
+    }
 
     spacing: 8px;
     alignment: end;
@@ -1751,24 +1818,8 @@ export component NumberBox inherits HorizontalLayout {
                 copy-label: root.copy-label;
                 paste-label: root.paste-label;
                 select-all-label: root.select-all-label;
-                focus-changed(focused) => {
-                    // Tab or click into a stepper must not canonicalize the old
-                    // text first, which would make one click advance twice.
-                    if !focused && root.enabled {
-                        if root.skip-next-commit {
-                            root.skip-next-commit = false;
-                        } else {
-                            root.committed();
-                        }
-                    }
-                }
                 key-pressed(event) => {
                     if (!root.enabled || event.modifiers.shift) { return reject; }
-                    if (root.show-spinners && event.text == Key.Tab
-                        && !event.modifiers.control && !event.modifiers.meta && !event.modifiers.alt) {
-                        root.skip-next-commit = true;
-                        return reject;
-                    }
                     if (event.text == Key.UpArrow) {
                         root.step(1);
                         return accept;
@@ -1787,9 +1838,11 @@ export component NumberBox inherits HorizontalLayout {
                 height: 32px;
                 border-radius: Theme.radius-control;
                 border-width: 1px;
-                border-color: root.enabled && Theme.high-contrast && (up-touch.has-hover || up-touch.pressed)
-                    ? (up-touch.pressed ? Theme.hc-highlight : Theme.hc-hotlight)
-                    : Theme.control-elevation-stroke;
+                border-color: !root.enabled
+                    ? (Theme.high-contrast ? Theme.hc-disabled : Theme.control-elevation-stroke)
+                    : (Theme.high-contrast && (up-touch.has-hover || up-touch.pressed)
+                        ? (up-touch.pressed ? Theme.hc-highlight : Theme.hc-hotlight)
+                        : Theme.control-elevation-stroke);
                 background: !root.enabled
                     ? (Theme.high-contrast ? Theme.hc-window : Theme.card-secondary)
                     : (Theme.high-contrast
@@ -1804,23 +1857,18 @@ export component NumberBox inherits HorizontalLayout {
                     enabled: root.enabled;
                     mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
                     changed pressed => {
-                        root.skip-next-commit = self.pressed;
+                        root.stepper-pressed = self.pressed;
                     }
                     clicked => {
                         root.step(1);
-                        root.skip-next-commit = false;
                     }
                 }
                 up-focus := FocusScope {
                     enabled: root.enabled;
                     focus-on-click: false;
                     focus-on-tab-navigation: root.enabled;
-                    focus-lost(_) => {
-                        if root.enabled {
-                            root.skip-next-commit = false;
-                            root.committed();
-                        }
-                    }
+                    focus-gained(_) => { root.up-focused = true; }
+                    focus-lost(_) => { root.up-focused = false; }
                     key-pressed(event) => {
                         if (!event.repeat && (event.text == Key.Return || event.text == " ")) {
                             root.step(1);
@@ -1835,6 +1883,7 @@ export component NumberBox inherits HorizontalLayout {
                     width: parent.width;
                     height: parent.height;
                     radius: Theme.radius-control;
+                    radius-offset: 0px;
                 }
                 Icon {
                     source: @image-url("icons/chevron-up.svg");
@@ -1852,9 +1901,11 @@ export component NumberBox inherits HorizontalLayout {
                 height: 32px;
                 border-radius: Theme.radius-control;
                 border-width: 1px;
-                border-color: root.enabled && Theme.high-contrast && (down-touch.has-hover || down-touch.pressed)
-                    ? (down-touch.pressed ? Theme.hc-highlight : Theme.hc-hotlight)
-                    : Theme.control-elevation-stroke;
+                border-color: !root.enabled
+                    ? (Theme.high-contrast ? Theme.hc-disabled : Theme.control-elevation-stroke)
+                    : (Theme.high-contrast && (down-touch.has-hover || down-touch.pressed)
+                        ? (down-touch.pressed ? Theme.hc-highlight : Theme.hc-hotlight)
+                        : Theme.control-elevation-stroke);
                 background: !root.enabled
                     ? (Theme.high-contrast ? Theme.hc-window : Theme.card-secondary)
                     : (Theme.high-contrast
@@ -1869,23 +1920,18 @@ export component NumberBox inherits HorizontalLayout {
                     enabled: root.enabled;
                     mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
                     changed pressed => {
-                        root.skip-next-commit = self.pressed;
+                        root.stepper-pressed = self.pressed;
                     }
                     clicked => {
                         root.step(-1);
-                        root.skip-next-commit = false;
                     }
                 }
                 down-focus := FocusScope {
                     enabled: root.enabled;
                     focus-on-click: false;
                     focus-on-tab-navigation: root.enabled;
-                    focus-lost(_) => {
-                        if root.enabled {
-                            root.skip-next-commit = false;
-                            root.committed();
-                        }
-                    }
+                    focus-gained(_) => { root.down-focused = true; }
+                    focus-lost(_) => { root.down-focused = false; }
                     key-pressed(event) => {
                         if (!event.repeat && (event.text == Key.Return || event.text == " ")) {
                             root.step(-1);
@@ -1900,6 +1946,7 @@ export component NumberBox inherits HorizontalLayout {
                     width: parent.width;
                     height: parent.height;
                     radius: Theme.radius-control;
+                    radius-offset: 0px;
                 }
                 Icon {
                     source: @image-url("icons/chevron-down.svg");
@@ -1959,11 +2006,17 @@ export component ChoiceCard inherits Rectangle {
 
     border-radius: Theme.radius-card;
     border-width: root.selected ? 2px : 1px;
-    border-color: root.selected
-        ? (root.enabled ? Theme.accent : Theme.text-disabled)
-        : (Theme.high-contrast && root.enabled && (touch.has-hover || touch.pressed)
-            ? (touch.pressed ? Theme.hc-highlight : Theme.hc-hotlight)
-            : (touch.has-hover && root.enabled ? Theme.control-elevation-stroke : Theme.card-elevation-stroke));
+    border-color: !root.enabled
+        ? (Theme.high-contrast
+            ? Theme.hc-disabled
+            : (root.selected ? Theme.text-disabled : Theme.card-elevation-stroke))
+        : root.selected
+            ? (Theme.high-contrast
+                ? (touch.pressed ? Theme.hc-highlight : (touch.has-hover ? Theme.hc-hotlight : Theme.accent))
+                : Theme.accent)
+            : (Theme.high-contrast && (touch.has-hover || touch.pressed)
+                ? (touch.pressed ? Theme.hc-highlight : Theme.hc-hotlight)
+                : (touch.has-hover ? Theme.control-elevation-stroke : Theme.card-elevation-stroke));
     background: !root.enabled
         ? (Theme.high-contrast ? Theme.hc-window : Theme.card-secondary)
         : (Theme.high-contrast
@@ -1987,7 +2040,7 @@ export component ChoiceCard inherits Rectangle {
     focus := FocusScope {
         enabled: root.enabled;
         focus-on-click: false;
-        focus-gained(reason) => { root.keyboard-focus = reason != FocusReason.pointer-click; }
+        focus-gained(reason) => { root.keyboard-focus = reason == FocusReason.tab-navigation; }
         focus-lost(_) => { root.keyboard-focus = false; }
         key-pressed(event) => {
             if !event.repeat && (event.text == Key.Return || event.text == " ") {
@@ -2008,8 +2061,8 @@ export component ChoiceCard inherits Rectangle {
                 width: 36px;
                 height: 36px;
                 border-radius: 18px;
-                border-width: !root.enabled ? 1px : 0px;
-                border-color: Theme.text-disabled;
+                border-width: !root.enabled || (Theme.high-contrast && !root.hc-active) ? 1px : 0px;
+                border-color: !root.enabled ? Theme.text-disabled : Theme.hc-text;
                 background: root.icon-badge-bg;
                 animate background { duration: Theme.motion-normal; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
                 Icon {
@@ -2082,6 +2135,8 @@ export component IconButton inherits Rectangle {
     out property <bool> has-focus: focus.has-focus;
     callback clicked();
 
+    private property <bool> keyboard-focus: false;
+
     accessible-role: button;
     accessible-label: root.label;
     accessible-enabled: root.enabled;
@@ -2107,8 +2162,11 @@ export component IconButton inherits Rectangle {
         enabled: root.enabled;
         focus-on-click: false;
         focus-on-tab-navigation: root.enabled;
+        focus-gained(reason) => { root.keyboard-focus = reason == FocusReason.tab-navigation; }
+        focus-lost(_) => { root.keyboard-focus = false; }
         key-pressed(event) => {
             if !event.repeat && (event.text == Key.Return || event.text == " ") {
+                root.keyboard-focus = true;
                 root.clicked();
                 return accept;
             }
@@ -2116,7 +2174,7 @@ export component IconButton inherits Rectangle {
         }
     }
     forward-focus: focus;
-    if focus.has-focus : FocusRing { x: -2px; y: -2px; width: parent.width + 4px; height: parent.height + 4px; radius: Theme.radius-control; }
+    if focus.has-focus && root.keyboard-focus : FocusRing { x: -2px; y: -2px; width: parent.width + 4px; height: parent.height + 4px; radius: Theme.radius-control; }
 
     Icon {
         source: root.icon;
@@ -2243,14 +2301,18 @@ export component NavItem inherits Rectangle {
     callback activated();
 
     property <brush> badge-fill: Theme.high-contrast
-        ? ((root.selected || touch.has-hover) && !touch.pressed ? Theme.hc-highlight-text : Theme.hc-highlight)
+        ? (!root.enabled
+            ? Theme.hc-disabled
+            : ((root.selected || touch.has-hover) && !touch.pressed ? Theme.hc-highlight-text : Theme.hc-highlight))
         : (root.badge-severity == Severity.warning
             ? Theme.caution
             : root.badge-severity == Severity.error
                 ? Theme.critical
                 : root.badge-severity == Severity.success ? Theme.success : Theme.accent);
     property <color> badge-fg: Theme.high-contrast
-        ? ((root.selected || touch.has-hover) && !touch.pressed ? Theme.hc-highlight : Theme.hc-highlight-text)
+        ? (!root.enabled
+            ? Theme.hc-window
+            : ((root.selected || touch.has-hover) && !touch.pressed ? Theme.hc-highlight : Theme.hc-highlight-text))
         : (root.badge-severity == Severity.info
             ? Theme.text-on-accent
             : (Theme.dark ? #000000 : #ffffff));
@@ -2299,7 +2361,14 @@ export component NavItem inherits Rectangle {
         }
     }
     forward-focus: focus;
-    if focus.has-focus : FocusRing { x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px; radius: Theme.radius-control; }
+    if focus.has-focus : FocusRing {
+        x: 1px;
+        y: 1px;
+        width: max(0px, parent.width - 2px);
+        height: max(0px, parent.height - 2px);
+        radius: Theme.radius-control;
+        radius-offset: -1px;
+    }
 
     Rectangle {
         x: 0px;
@@ -2367,10 +2436,18 @@ export component NavItem inherits Rectangle {
         height: 8px;
         border-radius: 4px;
         border-width: 1px;
-        border-color: Theme.window-background;
-        background: root.active ? Theme.accent : root.badge-fill;
+        border-color: Theme.high-contrast && root.enabled && (root.selected || touch.has-hover) && !touch.pressed
+            ? Theme.hc-highlight
+            : Theme.window-background;
+        background: root.active
+            ? (Theme.high-contrast
+                ? (!root.enabled
+                    ? Theme.hc-disabled
+                    : ((root.selected || touch.has-hover) && !touch.pressed ? Theme.hc-highlight-text : Theme.hc-highlight))
+                : Theme.accent)
+            : root.badge-fill;
         opacity: root.active && Theme.animations-enabled
-            ? (0.55 + 0.45 * sin(mod(animation-tick(), 1400ms) / 1400ms * 360deg))
+            ? (0.70 + 0.30 * sin(mod(animation-tick(), 1400ms) / 1400ms * 360deg))
             : 1;
     }
 }
@@ -2382,7 +2459,8 @@ export component StatTile inherits Rectangle {
     in property <string> value;
     in property <brush> tint: Theme.text-secondary;
     in property <brush> value-color: Theme.text;
-    private property <bool> compact-value: root.value.character-count > 10;
+    in property <bool> compact: false;
+    private property <bool> compact-value: root.compact || root.value.character-count > 10;
 
     accessible-role: text;
     accessible-label: root.label;

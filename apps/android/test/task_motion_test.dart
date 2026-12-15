@@ -41,6 +41,15 @@ class _Task extends AppController {
   String logText = 'All tracks';
   @override
   String problemLogText = 'Bad track';
+
+  @override
+  bool get hasLog => logText.isNotEmpty;
+
+  @override
+  List<String> logRows({required bool issuesOnly, String query = ''}) {
+    final text = issuesOnly ? problemLogText : logText;
+    return text.isEmpty ? [] : text.split('\n');
+  }
 }
 
 Future<_Task> _task() async {
@@ -68,7 +77,9 @@ Widget _panel(String text, {bool issuesOnly = false, bool reduced = false}) =>
           child: Align(
             alignment: Alignment.topCenter,
             child: LogPanel(
-              text: text,
+              view: LogViewData(
+                text.trim().isEmpty ? [] : text.trim().split('\n'),
+              ),
               emptyLabel: 'Empty',
               issuesOnly: issuesOnly,
             ),

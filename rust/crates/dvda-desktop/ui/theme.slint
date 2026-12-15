@@ -69,12 +69,12 @@ export global Theme {
             : @linear-gradient(180deg, #0000000f 0%, #0000002b 100%));
     out property <color> control-track: high-contrast ? hc-window : (dark ? #00000033 : #0000000d);
     out property <color> control-track-disabled: high-contrast ? hc-window : (dark ? #ffffff1f : #0000001f);
+    out property <color> slider-track: high-contrast ? hc-window : (dark ? #ffffff66 : #0000005c);
     out property <color> control-thumb: high-contrast ? hc-highlight : (dark ? #ffffff1f : #ffffff);
     // Segmented thumbs and Switch thumbs need separate disabled fills to stay
     // visible against their tracks without washing out the selected label.
-    out property <color> control-thumb-disabled: high-contrast ? hc-window : (dark ? #3c3c3c : #ffffff);
-    out property <color> segmented-track-disabled: high-contrast ? hc-window : (dark ? #ffffff12 : #0000000d);
-    out property <color> segmented-thumb-disabled: high-contrast ? hc-window : (dark ? #3c3c3c : #ffffff);
+    out property <color> segmented-track-disabled: high-contrast ? hc-window : (dark ? #00000026 : #0000000d);
+    out property <color> segmented-thumb-disabled: high-contrast ? hc-window : (dark ? #424242 : #ffffff);
     out property <color> switch-track-disabled: high-contrast ? hc-window : (dark ? #ffffff1f : #0000001f);
     out property <color> switch-thumb-disabled: high-contrast ? hc-disabled : (dark ? #b3b3b3 : #6b6b6b);
 
@@ -82,7 +82,7 @@ export global Theme {
     out property <color> text: high-contrast ? hc-text : (dark ? #ffffff : #000000e4);
     out property <color> text-secondary: high-contrast ? hc-text : (dark ? #ffffffc8 : #0000009e);
     out property <color> text-tertiary: high-contrast ? hc-text : (dark ? #ffffff8b : #00000072);
-    out property <color> text-disabled: high-contrast ? hc-disabled : (dark ? #ffffff9e : #0000005c);
+    out property <color> text-disabled: high-contrast ? hc-disabled : (dark ? #ffffff75 : #0000005c);
     out property <color> text-on-accent: high-contrast ? hc-highlight-text : (dark ? accent-on-dark : accent-on-light);
 
     // Accent (follows the live Windows accent color, or Highlight in High Contrast)

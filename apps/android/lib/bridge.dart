@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+
 import 'src/rust/api.dart' as rust_api;
 import 'src/rust/frb_generated.dart';
 
@@ -17,6 +18,8 @@ class BridgeProgress {
     required this.text,
     required this.log,
     this.logRevision = 0,
+    this.logReset = true,
+    this.logSession = 0,
   });
 
   final int done;
@@ -24,6 +27,8 @@ class BridgeProgress {
   final String text;
   final String log;
   final int logRevision;
+  final bool logReset;
+  final int logSession;
 }
 
 abstract final class AppBridge {
@@ -85,8 +90,16 @@ abstract final class AppBridge {
       text: value.text,
       log: value.log,
       logRevision: value.logRevision.toInt(),
+      logReset: value.logReset,
+      logSession: value.logSession,
     );
   }
+
+  static Future<String> exportLog(int session) =>
+      rust_api.exportLog(session: session);
+
+  static String filterLog(String text, String query) =>
+      rust_api.filterLog(text: text, query: query);
 
   static void cancel() => rust_api.cancel();
 

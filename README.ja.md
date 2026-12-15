@@ -11,7 +11,7 @@ Windows（x64 / ARM64）の単一 EXE と Android（ARM64）の APK で、FLAC /
 1. [GitHub Releases](https://github.com/Yuzuriha03/DVD-Audio-Maker/releases/latest) を開き、お使いの PC に合う単一 EXE をダウンロードします（ファイル名の `<バージョン>` は実際のリリースに合わせて読み替えてください）。
    - Intel / AMD の PC：`DVD-Audio-Maker-<バージョン>-win-x64.exe`
    - Windows on ARM デバイス：`DVD-Audio-Maker-<バージョン>-win-arm64.exe`
-2. EXE を書き込み可能なフォルダーに置き、そのままダブルクリックして起動します。解凍やインストールは不要です。初回起動時は内蔵コンポーネントの準備のため少し時間がかかります。
+2. ダウンロードした EXE をそのままダブルクリックして起動します。解凍やインストールは不要です。初回起動時は内蔵コンポーネントの準備のため少し時間がかかります。
 3. ライセンス、FFmpeg・libsoxr のライセンス表示、第三者・画像・メニューの各声明はプログラムの「情報」画面に内蔵されています。
 
 **動作環境（Windows）：** Windows 10 / 11（x64 または ARM64）。必要なコンポーネントは内蔵されているため、別途ランタイムをインストールする必要はありません。ISO と一時ファイル用に、完成品と同程度の空き容量を用意してください。
@@ -105,8 +105,7 @@ Music/                            ← DVDA_SRC
 
 ### Windows 版
 
-- セッションログは EXE と同じフォルダーに `gui-日時-プロセスID-連番.log` として保存され、直近 3 回分のみ保持されます。問題を調べるときは詳細ログに切り替えるか、「詳細ログを保存」を実行してください。
-- 設定は通常、EXE と同じフォルダーの `settings.json` に保存され、起動時に読み込まれます。フォルダーが読み取り専用の場合は、`%LOCALAPPDATA%\DVD-Audio-Maker\settings.json` に設定を、その下の `logs` フォルダーにログを保存します。
+- 既定では EXE と同じフォルダーに `settings.json` と直近 3 回分のセッションログ（`gui-日時-プロセスID-連番.log`）を保存します。フォルダーが読み取り専用の場合は、`%LOCALAPPDATA%\DVD-Audio-Maker\settings.json` に設定を、その下の `logs` フォルダーにログを保存します。問題を調べるときは詳細ログに切り替えるか、「詳細ログを保存」を実行してください。
 - GUI の「プロファイルを保存」「プロファイルを開く」から JSON 形式の設定を保存・読み込みできます。
 
 ### Android 版
@@ -133,11 +132,11 @@ Music/                            ← DVDA_SRC
 
 **設定はどこに保存されますか？**
 
-Windows 版は `settings.json`、Android 版はアプリ内部に保存します。両方の版で JSON プロファイルを別途保存・読み込みできます。
+Windows 版は既定で EXE と同じフォルダーの `settings.json`（読み取り専用フォルダーの場合は `%LOCALAPPDATA%\DVD-Audio-Maker\settings.json`）、Android 版はアプリ内部に保存します。両方の版で JSON プロファイルを別途保存・読み込みできます。
 
 **アンインストールするには？**
 
-Windows 版はアプリのフォルダーを削除してください。Android 版は通常のアプリの削除操作を行ってください。必要な ISO やログは先に別の場所へ移動してください。
+Windows 版はアプリのフォルダーを削除してください（存在する場合は `%LOCALAPPDATA%\DVD-Audio-Maker` も削除できます）。Android 版は通常のアプリの削除操作を行ってください。必要な ISO やログは先に別の場所へ移動してください。
 
 ## 表示言語
 

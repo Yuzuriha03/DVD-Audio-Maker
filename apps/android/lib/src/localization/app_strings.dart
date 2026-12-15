@@ -144,6 +144,8 @@ class AppStrings {
     'retentionFailedTitle': 'Production failed',
     'retentionFailedBody': "Production failed: {error}. Keep progress to continue next time? Deleting progress removes only this task's intermediate files, not the sources or already exported ISOs.",
     'copyLog': 'Copy current view',
+    'logSearchPlaceholder': 'Search all logs',
+    'clearSearch': 'Clear search',
     'exportLog': 'Export full log...',
     'logCopied': 'Log copied',
     'logExported': 'Log exported',
@@ -173,6 +175,8 @@ class AppStrings {
     'progressLabel': 'Progress',
     'logLabel': 'Log',
     'logEmpty': 'No log yet.',
+    'logEmptyIssues': 'Nothing needs your attention',
+    'logEmptySearch': 'No matching entries',
     'diagnosticsLabel': 'Diagnostics',
     'unfinishedTitle': 'Unfinished build found',
     'unfinishedBody': 'Resume validates and reuses saved progress. Restart deletes this task intermediate files and starts over. Source audio and finished ISO files are never deleted.',
@@ -376,6 +380,8 @@ class AppStrings {
     'retentionFailedBody':
         '本次制作失败：{error}。是否保留进度以便下次继续制作？删除进度只会删除此任务的中间文件，不会删除音源或已输出的 ISO。',
     'copyLog': '复制当前内容',
+    'logSearchPlaceholder': '搜索全部日志',
+    'clearSearch': '清除搜索',
     'exportLog': '导出详细日志...',
     'logCopied': '已复制日志',
     'logExported': '日志已导出',
@@ -401,6 +407,8 @@ class AppStrings {
     'progressLabel': '进度',
     'logLabel': '运行日志',
     'logEmpty': '尚无日志。',
+    'logEmptyIssues': '没有需要关注的提醒',
+    'logEmptySearch': '没有匹配的日志',
     'diagnosticsLabel': '诊断信息',
     'unfinishedTitle': '发现未完成的制作',
     'unfinishedBody':
@@ -602,6 +610,8 @@ class AppStrings {
     'retentionFailedBody':
         '本次製作失敗：{error}。是否保留進度以便下次繼續製作？刪除進度只會刪除此任務的中間檔案，不會刪除音源或已輸出的 ISO。',
     'copyLog': '複製目前內容',
+    'logSearchPlaceholder': '搜尋全部日誌',
+    'clearSearch': '清除搜尋',
     'exportLog': '匯出詳細日誌...',
     'logCopied': '已複製日誌',
     'logExported': '日誌已匯出',
@@ -627,6 +637,8 @@ class AppStrings {
     'progressLabel': '進度',
     'logLabel': '執行日誌',
     'logEmpty': '尚無日誌。',
+    'logEmptyIssues': '沒有需要關注的提醒',
+    'logEmptySearch': '沒有符合的日誌',
     'diagnosticsLabel': '診斷資訊',
     'unfinishedTitle': '發現未完成的製作',
     'unfinishedBody':
@@ -829,6 +841,8 @@ class AppStrings {
     'retentionFailedTitle': '作成に失敗しました',
     'retentionFailedBody': '今回の作成に失敗しました：{error}。次回再開するため進捗を保存しますか？削除するのはタスクの一時ファイルのみで、音源や出力済み ISO は削除しません。',
     'copyLog': '表示をコピー',
+    'logSearchPlaceholder': 'すべてのログを検索',
+    'clearSearch': '検索をクリア',
     'exportLog': 'ログを保存...',
     'logCopied': 'ログをコピーしました',
     'logExported': 'ログを保存しました',
@@ -854,6 +868,8 @@ class AppStrings {
     'progressLabel': '進捗',
     'logLabel': '実行ログ',
     'logEmpty': 'ログはまだありません。',
+    'logEmptyIssues': '注意が必要な項目はありません',
+    'logEmptySearch': '一致するログはありません',
     'diagnosticsLabel': '診断情報',
     'unfinishedTitle': '未完了の制作があります',
     'unfinishedBody': '制作を再開すると保存済みの進捗を検証して使用します。作り直すとこのタスクの中間ファイルを削除して最初からやり直します。音源と出力済み ISO は削除されません。',
@@ -1058,6 +1074,8 @@ class AppStrings {
     'retentionFailedTitle': '제작 실패',
     'retentionFailedBody': '이번 제작에 실패했습니다: {error}. 다음에 계속할 수 있도록 진행 상황을 보관할까요? 삭제 시 이 작업의 중간 파일만 삭제하며 음원과 출력된 ISO는 삭제하지 않습니다.',
     'copyLog': '현재 보기 복사',
+    'logSearchPlaceholder': '전체 로그 검색',
+    'clearSearch': '검색 지우기',
     'exportLog': '전체 로그 남겨두기...',
     'logCopied': '로그를 복사했습니다',
     'logExported': '로그를 남겼습니다',
@@ -1083,6 +1101,8 @@ class AppStrings {
     'progressLabel': '진행률',
     'logLabel': '실행 로그',
     'logEmpty': '아직 로그가 없습니다.',
+    'logEmptyIssues': '확인이 필요한 알림이 없습니다',
+    'logEmptySearch': '일치하는 로그 없음',
     'diagnosticsLabel': '진단 정보',
     'unfinishedTitle': '미완료 빌드 발견',
     'unfinishedBody': '이어서 빌드하면 저장된 진행 상황을 검증해 사용합니다. 다시 만들면 이 작업의 중간 파일을 삭제하고 처음부터 시작합니다. 소스와 출력된 ISO는 삭제되지 않습니다.',
@@ -1360,6 +1380,8 @@ class AppStrings {
   String retentionFailedBody(String error) =>
       _text('retentionFailedBody').replaceAll('{error}', error);
   String get copyLog => _text('copyLog');
+  String get logSearchPlaceholder => _text('logSearchPlaceholder');
+  String get clearSearch => _text('clearSearch');
   String get exportLog => _text('exportLog');
   String get logCopied => _text('logCopied');
   String get logExported => _text('logExported');
@@ -1415,6 +1437,8 @@ class AppStrings {
   String get progressLabel => _text('progressLabel');
   String get logLabel => _text('logLabel');
   String get logEmpty => _text('logEmpty');
+  String get logEmptyIssues => _text('logEmptyIssues');
+  String get logEmptySearch => _text('logEmptySearch');
   String get diagnosticsLabel => _text('diagnosticsLabel');
   String get unfinishedTitle => _text('unfinishedTitle');
   String get unfinishedBody => _text('unfinishedBody');

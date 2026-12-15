@@ -163,6 +163,48 @@ impl Workspace {
         }
     }
     fn open(path: PathBuf, retain_unfinished: bool, newly_created: bool) -> Result<Self, String> {
+        let task = Self::lock(path, retain_unfinished, newly_created)?;
+        let path = task.path();
+        if !newly_created && path.join(".keep").is_file() {
+            archive_directory(path)?;
+        }
+        if !newly_created && path.join(".finished").exists() {
+            remove_task_directory(path, true)?;
+        }
+        create_directories(path)?;
+        fs::write(path.join(".owner"), b"dvda-task-v1").map_err(|e| e.to_string())?;
+        Ok(task)
+    }
+
+    /// Reopen only the task that was exported, without initializing a new task
+    /// after a lost acknowledgement or a partially completed cleanup.
+    pub(crate) fn for_delivery(build: &Path) -> Result<Option<Self>, String> {
+        let path = build.join("unfinished-task");
+        if !path.try_exists().map_err(|e| e.to_string())? {
+            return Ok(None);
+        }
+        reject_reparse(build)?;
+        let task = Self::lock(path, true, false)?;
+        if !task.path.try_exists().map_err(|e| e.to_string())? {
+            return Ok(None);
+        }
+        if task.path.join(".finished").exists() && !task.path.join(".keep").is_file() {
+            task.finish_and_remove()?;
+            return Ok(None);
+        }
+        Ok(Some(task))
+    }
+
+    pub(crate) fn remove_delivery_copy(&self) -> Result<(), String> {
+        let transport = self.path.join("deliver");
+        if transport.try_exists().map_err(|e| e.to_string())? {
+            reject_reparse(&transport)?;
+            remove_task_directory(&transport, false)?;
+        }
+        Ok(())
+    }
+
+    fn lock(path: PathBuf, retain_unfinished: bool, newly_created: bool) -> Result<Self, String> {
         let lease_path = if path
             .file_name()
             .is_some_and(|name| name == "unfinished-task")
@@ -187,15 +229,6 @@ impl Workspace {
                 ));
             }
         }
-        // Retry an interrupted move under the lease before starting a new job.
-        if !newly_created && path.join(".keep").is_file() {
-            archive_directory(&path)?;
-        }
-        if !newly_created && path.join(".finished").exists() {
-            remove_task_directory(&path, true)?;
-        }
-        create_directories(&path)?;
-        fs::write(path.join(".owner"), b"dvda-task-v1").map_err(|e| e.to_string())?;
         Ok(Self {
             path,
             _lease: lease,
@@ -223,18 +256,31 @@ impl Workspace {
         }
     }
 
-    /// Preserve a verified desktop job under a unique sibling name while
+    pub(crate) fn complete(&self, keep: bool) -> Result<Option<PathBuf>, String> {
+        if keep {
+            self.finish();
+            self.archive_finished().map(Some)
+        } else {
+            self.finish_and_remove()?;
+            Ok(None)
+        }
+    }
+
+    /// Preserve a verified job under a unique sibling name while
     /// holding the lease. On failure leave the original directory recoverable.
     pub(crate) fn archive_finished(&self) -> Result<PathBuf, String> {
         let mut state = self.state();
         if !self.retain_unfinished || *state != TaskState::Finished {
             return Err("Expected a completed task".into());
         }
-        // Once retention is requested, even a failed move must survive drop.
-        *state = TaskState::Released;
+        // A failed marker write stays resumable. Once marked, the next open
+        // can retry the move without treating the directory as disposable.
+        *state = TaskState::Active;
         fs::write(self.path.join(".keep"), b"verified")
             .map_err(|e| format!("{}: {e}", self.path.display()))?;
-        archive_directory(&self.path)
+        let archive = archive_directory(&self.path)?;
+        *state = TaskState::Released;
+        Ok(archive)
     }
 
     /// Best-effort completed marker so a partially failed delete is recognized
@@ -330,12 +376,16 @@ fn archive_directory_with_stamp(path: &Path, stamp: u128) -> Result<PathBuf, Str
             )
         };
         let target = path.with_file_name(format!("kept-task-{suffix}"));
-        if target.try_exists().map_err(|err| err.to_string())? {
-            continue;
+        match fs::symlink_metadata(&target) {
+            Ok(_) => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("{}: {error}", target.display())),
         }
         match fs::rename(path, &target) {
             Ok(()) => return Ok(target),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error)
+                if error.kind() == std::io::ErrorKind::AlreadyExists
+                    || fs::symlink_metadata(&target).is_ok() => {}
             Err(error) => return Err(format!("{}: {error}", path.display())),
         }
     }

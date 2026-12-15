@@ -7,16 +7,14 @@ use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
 use dvda_core::app::AppOptions;
 use dvda_core::gui;
 use dvda_native::media::Callbacks;
 use flutter_rust_bridge::frb;
 
-static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
-/// Monotonic counter starting at 1 so `last_revision == 0` always fetches the initial log.
-static LOG_REVISION: AtomicU64 = AtomicU64::new(1);
+static LOG: LazyLock<Mutex<LogHistory>> = LazyLock::new(|| Mutex::new(LogHistory::default()));
 // Admission and cancellation share one atomic so starting a task cannot erase a
 // cancellation delivered before the asynchronous FRB worker was scheduled.
 static TASK_STATE: AtomicU8 = AtomicU8::new(0);
@@ -118,48 +116,103 @@ pub struct ProgressSnapshot {
     pub text: String,
     pub log: String,
     pub log_revision: u64,
+    pub log_reset: bool,
+    pub log_session: u64,
 }
 
+#[derive(Default)]
+struct LogHistory {
+    // Each reset reserves one revision, even if the next task has no messages.
+    base: u64,
+    visible: Vec<Arc<str>>,
+    raw_session: u64,
+    raw: Vec<Arc<str>>,
+}
+
+impl LogHistory {
+    fn revision(&self) -> u64 {
+        self.base + self.visible.len() as u64
+    }
+
+    fn since(&self, last: u64) -> (u64, u64, bool, Vec<Arc<str>>) {
+        let revision = self.revision();
+        let reset = last < self.base || last > revision;
+        let from = if reset {
+            0
+        } else {
+            usize::try_from(last - self.base).unwrap_or_default()
+        };
+        (revision, self.base, reset, self.visible[from..].to_vec())
+    }
+}
+
+fn history() -> MutexGuard<'static, LogHistory> {
+    LOG.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn begin_log(build: bool) {
+    let mut log = history();
+    log.base = log.revision() + 1;
+    let old = std::mem::take(&mut log.visible);
+    // A separate finish/discard action must not destroy the export snapshot.
+    let raw = build.then(|| {
+        log.raw_session = log.base;
+        std::mem::take(&mut log.raw)
+    });
+    drop(log);
+    drop((old, raw));
+}
+
+#[cfg(test)]
 fn clear_log() {
-    if let Ok(mut log) = LOG.lock() {
-        log.clear();
-        LOG_REVISION.fetch_add(1, Ordering::Release);
-    }
-}
-
-fn join_log(log: &[String]) -> String {
-    if log.is_empty() {
-        return String::new();
-    }
-    let total_len: usize = log.iter().map(String::len).sum::<usize>() + log.len().saturating_sub(1);
-    let mut out = String::with_capacity(total_len);
-    for (index, line) in log.iter().enumerate() {
-        if index > 0 {
-            out.push('\n');
-        }
-        out.push_str(line);
-    }
-    out
+    begin_log(true);
 }
 
 fn push_log(text: &str) {
-    // Raw lines only: classification, hiding and localization are shared in
-    // `dvda_core::log_view` and applied by the GUI through `format_log`.
-    // Skip diagnostic noise, high-frequency activity-only progress lines, and
-    // unrendered structured payloads so the full task log stays visible from
-    // start to finish without dropping early entries.
-    if dvda_core::log_view::should_skip_log_buffer(text) {
-        return;
+    let raw: Arc<str> = text.into();
+    let mut entry = None;
+    let mut multiline = String::new();
+    let _ = dvda_core::log_view::classify_message(text, false, false, |line| {
+        if line.update_activity {
+            set_text(line.raw);
+        }
+        if line.retain {
+            if line.raw.len() == text.len() {
+                entry = Some(Arc::clone(&raw));
+            } else {
+                if !multiline.is_empty() {
+                    multiline.push('\n');
+                }
+                multiline.push_str(line.raw);
+            }
+        }
+    });
+    if !multiline.is_empty() {
+        entry = Some(Arc::from(multiline));
     }
-    if let Ok(mut log) = LOG.lock() {
-        log.push(text.to_owned());
-        LOG_REVISION.fetch_add(1, Ordering::Release);
+    let mut log = history();
+    if log.raw_session == log.base {
+        log.raw.push(raw);
+    }
+    if let Some(entry) = entry {
+        log.visible.push(entry);
     }
 }
 
 fn task_log() -> String {
-    LOG.lock()
-        .map_or_else(|_| String::new(), |log| join_log(&log))
+    let entries = history().visible.clone();
+    entries.join("\n")
+}
+
+fn raw_task_log(session: u64) -> Result<String, String> {
+    let log = history();
+    if session == 0 || session != log.raw_session {
+        return Err("The selected task log is unavailable".into());
+    }
+    let entries = log.raw.clone();
+    drop(log);
+    Ok(entries.join("\n"))
 }
 
 fn set_text(text: &str) {
@@ -204,24 +257,18 @@ impl Forward {
 
 impl Callbacks for Forward {
     fn emit(&mut self, _stream: i32, text: &str) {
-        let mapped = match &self.source_display {
-            Some((actual, display)) => {
-                dvda_core::gui::display_product_message(actual, Some(display), text)
-            }
-            None => text.to_owned(),
-        };
-        let trimmed = mapped.trim();
-        if trimmed.is_empty() {
+        if text.trim().is_empty() {
             return;
         }
-        // Share the exact activity filter with the desktop shell so the live
-        // single-line summary stays synchronized with rendered log stages.
-        if dvda_core::log_view::should_update_activity(trimmed) {
-            set_text(trimmed);
+        if let Some((actual, display)) = &self.source_display {
+            push_log(&dvda_core::gui::display_product_message(
+                actual,
+                Some(display),
+                text,
+            ));
+        } else {
+            push_log(text);
         }
-        // Structured events also belong to the detailed log; the GUI renders
-        // them through the shared formatter, never as raw JSON.
-        push_log(trimmed);
     }
 
     fn cancelled(&mut self) -> bool {
@@ -319,6 +366,7 @@ fn serialize_outcome(
         "Message": message,
         "Diagnostics": diagnostics,
         "Log": log,
+        "LogSession": if log.is_empty() { 0 } else { history().base },
         "ProgressDone": progress_done,
         "ProgressTotal": progress_total,
         // Present only while the platform still has to export the product;
@@ -610,11 +658,7 @@ fn execute_admitted_action(
             ))
         }
         "finish_delivery" => {
-            // Called only after the SAF adapter exported the task-local
-            // product successfully. The shared tail adopts the unfinished
-            // task and runs the same finish lifecycle as Windows, so the
-            // exported transport copy is removed by the workspace drop
-            // instead of any Android-specific cleanup pass.
+            // The shared lifecycle owns the transport copy and retained files.
             let outcome = gui::finish_after_delivery(&options, true);
             // Only a successful shared finish may show 100%; a failed finish
             // keeps the pending-delivery value and the workspace for retry.
@@ -626,7 +670,11 @@ fn execute_admitted_action(
                 },
                 Ordering::Relaxed,
             );
-            let message = if outcome.finished {
+            let message = if let Some(archive) = outcome.archived_directory {
+                let message = gui::retained_files_message(&options.language, &archive);
+                push_log(&message);
+                message
+            } else if outcome.finished {
                 gui::status_text(&options.language, true).to_owned()
             } else {
                 outcome.failure.unwrap_or_default()
@@ -640,11 +688,12 @@ fn execute_admitted_action(
             }
             // Recovery policy stays a GUI decision; the shared sequence owns
             // the prepare -> build -> verify -> finish stages and percentages.
-            let options = match action {
-                "build_continue" => options.recover_task(false)?,
-                "build_restart" => options.recover_task(true)?,
-                _ => options,
+            let restart = match action {
+                "build_continue" => Some(false),
+                "build_restart" => Some(true),
+                _ => None,
             };
+            let options = options.begin_task(restart, false)?;
             let mut forward = Forward::stage(0, PROGRESS_TOTAL).with_source_display(&options);
             let outcome = gui::run_command(&options, &mut forward);
             *cancelled = outcome.cancelled;
@@ -659,13 +708,17 @@ fn execute_admitted_action(
                     Ordering::Relaxed,
                 );
             }
-            let diagnostics =
-                serde_json::to_value(&outcome.diagnostics).unwrap_or(serde_json::Value::Null);
+            let mut diagnostics = outcome.diagnostics;
+            for item in &mut diagnostics {
+                if item.is_object() {
+                    item["Severity"] = dvda_core::diagnostic::severity(item).into();
+                }
+            }
             let message = outcome.failure.unwrap_or_else(|| {
                 gui::status_text(&options.language, outcome.succeeded).to_owned()
             });
             *delivery_directory = outcome.delivery_directory;
-            Ok((outcome.succeeded, message, diagnostics))
+            Ok((outcome.succeeded, message, diagnostics.into()))
         }
         _ => unreachable!("profile action was validated during admission"),
     }
@@ -675,7 +728,7 @@ fn run_admitted_profile(profile_json: String, action: &str, is_build: bool) -> S
     // Start from empty bridge state. Clearing after the profile is loaded let the
     // GUI poller read the previous run's errors for a moment, which showed a
     // short-lived error flash at task start.
-    clear_log();
+    begin_log(is_build);
     if let Ok(mut text) = TEXT.lock() {
         text.clear();
     }
@@ -777,7 +830,7 @@ pub fn profile_options() -> String {
 #[frb(sync)]
 #[must_use]
 pub fn profile_disc_bytes(capacity: i64, custom_bytes: String) -> i64 {
-    let custom = custom_bytes.trim().parse::<i64>().ok();
+    let custom = dvda_core::profile::parse_integer(&custom_bytes);
     dvda_core::profile::disc_bytes(capacity, custom)
 }
 
@@ -824,24 +877,36 @@ pub fn format_log(language: String, log: String) -> FormattedLog {
 #[frb(sync)]
 #[must_use]
 pub fn progress_snapshot(last_revision: u64) -> ProgressSnapshot {
-    let current_revision = LOG_REVISION.load(Ordering::Acquire);
-    let (log_revision, log) = if current_revision == last_revision {
-        (current_revision, String::new())
-    } else {
-        LOG.lock().map_or_else(
-            |_| (current_revision, String::new()),
-            |log| (LOG_REVISION.load(Ordering::Relaxed), join_log(&log)),
-        )
-    };
+    // Clone just the new event handles under the lock. Joining and FRB
+    // serialization run after the producer can already append again.
+    let (log_revision, log_session, log_reset, entries) = history().since(last_revision);
     ProgressSnapshot {
         done: DONE.load(Ordering::Relaxed),
         total: TOTAL.load(Ordering::Relaxed),
         text: TEXT
             .lock()
             .map_or_else(|_| String::new(), |slot| slot.clone()),
-        log,
+        log: entries.join("\n"),
         log_revision,
+        log_reset,
+        log_session,
     }
+}
+
+/// Read raw messages only on explicit export, including progress and encoder output.
+///
+/// # Errors
+/// Returns an error when this task's history is no longer available.
+#[frb]
+pub fn export_log(session: u64) -> Result<String, String> {
+    raw_task_log(session)
+}
+
+/// Match an already localized block of text using shared log search rules.
+#[frb(sync)]
+#[must_use]
+pub fn filter_log(text: String, query: String) -> String {
+    dvda_core::log_view::filter_log(&text, &query)
 }
 
 /// An available package for the installed Android edition.
@@ -988,13 +1053,78 @@ mod tests {
         push_log("[error] third line");
         let updated = progress_snapshot(first.log_revision);
         assert!(updated.log_revision > first.log_revision);
-        assert!(updated.log.contains("third line"));
+        assert_eq!(updated.log, "[error] third line");
+        assert!(!updated.log_reset);
+        assert!(first.log_reset);
+        assert_eq!(updated.log_session, first.log_session);
 
         // Starting a new profile run clears the ring and still advances the revision monotonically.
         let _ = run_profile("not-a-profile".into(), "discard".into());
         let reset = progress_snapshot(updated.log_revision);
         assert!(reset.log_revision > updated.log_revision);
         assert!(!reset.log.contains("third line"));
+        assert!(reset.log_reset);
+        assert_ne!(reset.log_session, first.log_session);
+    }
+
+    #[test]
+    fn concurrent_deltas_preserve_long_unicode_history_in_order() {
+        let _guard = API_TEST_LOCK.lock().unwrap();
+        clear_log();
+        let writer = std::thread::spawn(|| {
+            for i in 0..10_000 {
+                push_log(&format!("[build] 音轨 🎵 {i}"));
+            }
+        });
+        let mut revision = 0;
+        let mut rows = Vec::new();
+        loop {
+            let done = writer.is_finished();
+            let packet = progress_snapshot(revision);
+            assert_eq!(packet.log_reset, revision == 0);
+            revision = packet.log_revision;
+            rows.extend(packet.log.lines().map(str::to_owned));
+            if done {
+                break;
+            }
+            std::thread::yield_now();
+        }
+        writer.join().unwrap();
+        assert_eq!(rows.len(), 10_000);
+        for (i, line) in rows.iter().enumerate() {
+            assert_eq!(line, &format!("[build] 音轨 🎵 {i}"));
+        }
+        let unchanged = progress_snapshot(revision);
+        assert_eq!(unchanged.log, "");
+        assert_eq!(export_log(unchanged.log_session).unwrap(), rows.join("\n"));
+        assert_eq!(
+            filter_log(rows.join("\n"), " 音轨 🎵 9999 ".into()),
+            rows[9999]
+        );
+    }
+
+    #[test]
+    fn log_delta_preserves_whole_events_and_export_survives_delivery() {
+        let _guard = API_TEST_LOCK.lock().unwrap();
+        clear_log();
+        push_log("[bridge] start");
+        let first = progress_snapshot(0);
+        push_log("out_time_us=12");
+        assert_eq!(progress_snapshot(first.log_revision).log, "");
+        let issue = "[FAIL] test\n    音轨 🎵\n    rest";
+        push_log(issue);
+        let next = progress_snapshot(first.log_revision);
+        assert_eq!(next.log, issue);
+        let full = format!("[bridge] start\nout_time_us=12\n{issue}");
+        assert_eq!(export_log(next.log_session).unwrap(), full);
+        begin_log(false);
+        push_log("[bridge] finish_delivery");
+        assert_eq!(export_log(next.log_session).unwrap(), full);
+        clear_log();
+        let reset = progress_snapshot(next.log_revision);
+        assert!(reset.log_reset);
+        assert_eq!(reset.log, "");
+        assert!(export_log(next.log_session).is_err());
     }
 
     #[test]
@@ -1054,9 +1184,7 @@ mod tests {
     #[test]
     fn bridge_log_ring_filters_noise_but_keeps_errors_and_structured_events() {
         let _guard = API_TEST_LOCK.lock().unwrap();
-        if let Ok(mut log) = LOG.lock() {
-            log.clear();
-        }
+        clear_log();
         let mut forward = Forward::stage(0, PROGRESS_TOTAL);
         forward.emit(1, "out_time_us=123");
         forward.emit(1, "[space] C:/tmp");
@@ -1280,7 +1408,7 @@ mod tests {
             serde_json::from_str(value["Message"].as_str().unwrap()).unwrap();
         assert_eq!(status["Ok"], true);
         assert_eq!(status["Unfinished"], false);
-        assert!(log.iter().any(|line| line == SENTINEL));
+        assert!(log.visible.iter().any(|line| line.as_ref() == SENTINEL));
         assert_eq!(done, PROGRESS_DONE);
     }
 
@@ -1415,9 +1543,7 @@ mod tests {
     #[test]
     fn source_mirror_paths_are_replaced_by_the_user_display() {
         let _guard = API_TEST_LOCK.lock().unwrap();
-        if let Ok(mut log) = LOG.lock() {
-            log.clear();
-        }
+        clear_log();
         let root = std::env::temp_dir().join(format!(
             "dvda-android-source-display-{}-{}",
             std::process::id(),
@@ -1450,9 +1576,7 @@ mod tests {
         let mut forward = Forward::stage(0, PROGRESS_TOTAL).with_source_display(&options);
         let source_path = mirror.join("a.flac");
         forward.emit(1, &format!("源文件不存在: {}", source_path.display()));
-        let log = LOG
-            .lock()
-            .map_or_else(|_| String::new(), |log| join_log(&log));
+        let log = task_log();
         // Host Windows uses backslashes in the remaining relative component.
         assert!(log.contains("/sdcard/Music"), "{log}");
         assert!(log.contains("a.flac"), "{log}");
@@ -1463,9 +1587,7 @@ mod tests {
     #[test]
     fn empty_source_root_never_rewrites_log_text() {
         let _guard = API_TEST_LOCK.lock().unwrap();
-        if let Ok(mut log) = LOG.lock() {
-            log.clear();
-        }
+        clear_log();
         let root = std::env::temp_dir().join(format!(
             "dvda-android-empty-source-{}-{}",
             std::process::id(),
@@ -1496,9 +1618,7 @@ mod tests {
         let mut forward = Forward::stage(0, PROGRESS_TOTAL).with_source_display(&options);
         let message = "SOURCE_MISSING: relative/path.flac";
         forward.emit(1, message);
-        let log = LOG
-            .lock()
-            .map_or_else(|_| String::new(), |log| join_log(&log));
+        let log = task_log();
         assert_eq!(log, message);
         std::fs::remove_dir_all(root).unwrap();
     }

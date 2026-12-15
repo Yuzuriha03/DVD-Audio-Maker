@@ -14,6 +14,17 @@ import 'profile_catalog_fixture.dart';
 
 class _TrackingPlatform extends PlatformService {
   int statusNotifications = 0;
+  String? savedText;
+
+  @override
+  Future<bool> saveTextFile(
+    String content, {
+    String suggestedName = 'dvda-log.txt',
+    String mimeType = 'text/plain',
+  }) async {
+    savedText = content;
+    return true;
+  }
 
   @override
   bool get supportsSafDescriptors => false;
@@ -101,6 +112,170 @@ void main() {
       expect(controller.progressPercent, isNull);
     });
   });
+
+  test('the diagnostic card accepts normalized and legacy levels', () {
+    final diagnostics = TaskOutcome.fromJson({
+      'Diagnostics': [
+        for (final level in [0, 1, 2, ' Warn ', 'Warning', 'error'])
+          {'Severity': level, 'Message': 'example'},
+      ],
+    }).diagnostics;
+    expect(diagnostics.map((d) => d.isWarning), [
+      false,
+      true,
+      false,
+      true,
+      true,
+      false,
+    ]);
+    expect(diagnostics.map((d) => d.isInfo), [
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+    ]);
+  });
+
+  test(
+    'saving validates the raw custom capacity before opening a picker',
+    () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      final controller = AppController(
+        settings: AppSettings()
+          ..capacity = 2
+          ..customBytes = '0',
+        store: await SettingsStore.open(),
+        platform: _TrackingPlatform(),
+        bridgeValidateProfile: (raw, forTask) {
+          expect(forTask, isFalse);
+          expect(jsonDecode(raw)['DVDA_DISC_BYTES_RAW'], '0');
+          return const [
+            ProfileIssueView(
+              key: 'DVDA_DISC_BYTES_RAW',
+              code: 'invalid_custom_bytes',
+            ),
+          ];
+        },
+        bridgeIssueMessage: (_, _) => 'Invalid capacity',
+      );
+      addTearDown(controller.dispose);
+      await expectLater(
+        controller.saveProfileToDevice(),
+        throwsFormatException,
+      );
+    },
+  );
+
+  testWidgets(
+    'native deltas preserve the first line, filter additions and reset by session',
+    (tester) async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      final settings = AppSettings()
+        ..language = 'en'
+        ..appFilesDir = '/data/user/0/com.dvda.maker/files'
+        ..appWorkDir = '/data/user/0/com.dvda.maker/files/build'
+        ..sourceStagingPath = '/data/user/0/com.dvda.maker/files/saf-mirror/src'
+        ..finalTreeUri = 'content://output/tree';
+      final platform = _TrackingPlatform();
+      final filtered = <String>[];
+      final requested = <int>[];
+      final running = Completer<String>();
+      var packet = const BridgeProgress(
+        done: 1,
+        total: 100,
+        text: '',
+        log: 'first 🎵',
+        logRevision: 11,
+        logSession: 10,
+      );
+      final controller = AppController(
+        settings: settings,
+        store: await SettingsStore.open(),
+        platform: platform,
+        bridgeValidateProfile: (_, _) => const [],
+        bridgeRunProfile: (_, _) => running.future,
+        bridgeProgress: ({required int lastRevision}) => packet,
+        logFormatter: (_, raw) =>
+            FormattedLogView(text: raw, problemText: '', problems: 0),
+        logFilter: (text, query) {
+          filtered.add(text);
+          return text
+              .split('\n')
+              .where((line) => line.contains(query))
+              .join('\n');
+        },
+        readExport: (session) async {
+          requested.add(session);
+          return 'first 🎵\nout_time_us=1\nsecond\nthird 🎵';
+        },
+      );
+      addTearDown(controller.dispose);
+      final task = controller.runAction('build');
+      await tester.pump();
+      const tick = Duration(milliseconds: 250);
+      await tester.pump(tick);
+      expect(controller.logRows(issuesOnly: false, query: '🎵'), ['first 🎵']);
+      packet = const BridgeProgress(
+        done: 2,
+        total: 100,
+        text: '',
+        log: 'second\nthird 🎵',
+        logRevision: 13,
+        logSession: 10,
+        logReset: false,
+      );
+      await tester.pump(tick);
+      expect(
+        controller.filteredLog(issuesOnly: false, query: '🎵'),
+        'first 🎵\nthird 🎵',
+      );
+      final original = controller.logRows(issuesOnly: false);
+      expect(original, ['first 🎵', 'second', 'third 🎵']);
+      await tester.pump(tick);
+      expect(
+        controller.filteredLog(issuesOnly: false, query: '🎵'),
+        'first 🎵\nthird 🎵',
+      );
+      expect(filtered, ['first 🎵', 'second\nthird 🎵']);
+      expect(requested, isEmpty);
+      expect(await controller.exportLog(), isTrue);
+      expect(requested, [10]);
+      expect(platform.savedText, 'first 🎵\nout_time_us=1\nsecond\nthird 🎵');
+      packet = const BridgeProgress(
+        done: 0,
+        total: 100,
+        text: '',
+        log: '',
+        logRevision: 14,
+        logSession: 14,
+      );
+      await tester.pump(tick);
+      expect(controller.logText, isEmpty);
+      expect(original.first, 'first 🎵');
+      packet = const BridgeProgress(
+        done: 1,
+        total: 100,
+        text: '',
+        log: 'new start',
+        logRevision: 15,
+        logSession: 14,
+        logReset: false,
+      );
+      await tester.pump(tick);
+      expect(controller.logText, 'new start');
+      running.complete(
+        jsonEncode({
+          'Ok': true,
+          'LogSession': 14,
+          'Log': 'new start\nlast line',
+        }),
+      );
+      await task;
+      expect(controller.logText, 'new start\nlast line');
+    },
+  );
 
   group(
     '250ms incremental polling avoids duplicate work and log corruption',

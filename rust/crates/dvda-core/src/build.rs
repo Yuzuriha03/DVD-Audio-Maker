@@ -3,8 +3,8 @@
 //! Authoring runs through the Rust library in process, including audio
 //! packetization, management tables, menus and ISO generation.
 use crate::{
-    author, author_runtime, disc, index, lpcm, manifest, menu, mlp_import, mlp_workflow,
-    publication,
+    author, author_runtime, diagnostic, disc, index, lpcm, manifest, menu, mlp_import,
+    mlp_workflow, publication,
 };
 use dvda_native::media::Callbacks;
 use serde::{Deserialize, Serialize};
@@ -194,7 +194,7 @@ fn run(job: &Job, caller: &mut dyn Callbacks) -> Result<Outcome, String> {
     let mut diagnostics = Vec::new();
     if job.menu_enabled {
         menu::preflight(job, &mut diagnostics);
-        if diagnostics.iter().any(is_error) {
+        if diagnostics.iter().any(diagnostic::is_error) {
             return Ok(Outcome {
                 succeeded: false,
                 plan: None,
@@ -258,7 +258,7 @@ fn run(job: &Job, caller: &mut dyn Callbacks) -> Result<Outcome, String> {
     // remove it. A successfully published index has already been moved away.
     let _pending_cleanup = (!job.dry_run).then(|| PendingIndexCleanup(index_target.clone()));
     write_index(job, &index_target, &plan_value, job.dry_run)?;
-    if plan.has_errors || diagnostics.iter().any(is_error) {
+    if plan.has_errors || diagnostics.iter().any(diagnostic::is_error) {
         remove_if_file(&index_target);
         return Ok(Outcome {
             succeeded: false,
@@ -414,7 +414,7 @@ fn run(job: &Job, caller: &mut dyn Callbacks) -> Result<Outcome, String> {
             } else {
                 Vec::new()
             };
-            if diagnostics.iter().any(is_error) {
+            if diagnostics.iter().any(diagnostic::is_error) {
                 break;
             }
             reset_directory(&output)?;
@@ -578,7 +578,7 @@ fn run(job: &Job, caller: &mut dyn Callbacks) -> Result<Outcome, String> {
                     &arguments_for_menu,
                     caller,
                 )?);
-                if diagnostics.iter().any(is_error) {
+                if diagnostics.iter().any(diagnostic::is_error) {
                     break;
                 }
             }
@@ -625,7 +625,7 @@ fn run(job: &Job, caller: &mut dyn Callbacks) -> Result<Outcome, String> {
         Ok(())
     });
     author_loop?;
-    if diagnostics.iter().any(is_error) || staged.len() != plan.discs.len() {
+    if diagnostics.iter().any(diagnostic::is_error) || staged.len() != plan.discs.len() {
         remove_if_file(&pending_index);
         return Ok(Outcome {
             succeeded: false,
@@ -716,7 +716,8 @@ fn run(job: &Job, caller: &mut dyn Callbacks) -> Result<Outcome, String> {
         .into_iter()
         .filter_map(|value| value.as_str().map(str::to_owned))
         .collect();
-    let succeeded = !diagnostics.iter().any(is_error) && published.len() == staged.len();
+    let succeeded =
+        !diagnostics.iter().any(diagnostic::is_error) && published.len() == staged.len();
     if succeeded {
         for (index, path) in published.iter().enumerate() {
             let display_path = crate::gui::display_product_path(
@@ -1044,10 +1045,6 @@ fn error(code: &str, message: impl Into<String>) -> Value {
 fn warning(code: &str, message: impl Into<String>) -> Value {
     json!({"Severity":1,"Code":code,"Message":message.into()})
 }
-fn is_error(value: &Value) -> bool {
-    value.get("Severity").and_then(Value::as_i64) == Some(2)
-}
-
 trait DefaultArray {
     fn unwrap_or_default_array(self) -> Vec<Value>;
 }

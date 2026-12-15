@@ -75,18 +75,12 @@ pub fn defaults(local_app_data: &str) -> Map<String, Value> {
         ("DVDA_FINAL_DIR", ""),
         ("DVDA_TITLE", "DVD-Audio"),
         ("DVDA_ISO_PREFIX", ""),
-        ("DVDA_GROUP_TRACK_LIMIT", "99"),
         ("DVDA_DISC_BYTES", ""),
         ("DVDA_MLP_SOURCE", "mlp-batch"),
         ("DVDA_MLP_EXTERNAL_DIR", ""),
         ("DVDA_MLP_METADATA_CONTEXT", ""),
-        ("DVDA_MLP_SAMPLE_RATE", "48000"),
-        ("DVDA_MLP_BITS", "24"),
         ("DVDA_MENU", "off"),
-        ("DVDA_MENU_TRACKS_PER_PAGE", "12"),
-        ("DVDA_MENU_INDEX_MIN_ALBUMS", "4"),
         ("DVDA_MENU_STILLPICS", "on"),
-        ("DVDA_MENU_COVER_DIM", "35"),
         ("DVDA_MENU_NORM", "pal"),
         ("DVDA_MENU_FONT", ""),
         ("DVDA_MENU_FONT_JP", ""),
@@ -97,6 +91,9 @@ pub fn defaults(local_app_data: &str) -> Map<String, Value> {
         ("DVDA_LOSS_WARN_S", "0.005"),
     ] {
         result.insert(key.into(), json!(value));
+    }
+    for &(_, key, range) in NUMBER_OPTIONS {
+        result.insert(key.into(), json!(range.default.to_string()));
     }
     result.insert(
         "DVDA_BUILD_DIR".into(),
@@ -171,12 +168,10 @@ impl Request {
             .unwrap_or(fallback)
     }
     fn flag(&self, key: &str, default_on: bool) -> bool {
-        let value = trim(self.get_or(key, if default_on { "on" } else { "" })).to_ascii_lowercase();
-        if default_on {
-            !matches!(value.as_str(), "off" | "0" | "false" | "no")
-        } else {
-            matches!(value.as_str(), "on" | "1" | "true" | "yes")
-        }
+        crate::profile::parse_flag_text(
+            self.get_or(key, if default_on { "on" } else { "" }),
+            default_on,
+        )
     }
     fn source(&self, key: &str) -> &str {
         if self
@@ -334,6 +329,42 @@ fn put_paths(r: &Request, properties: &mut Map<String, Value>) {
     );
 }
 
+const NUMBER_OPTIONS: &[(&str, &str, crate::profile::NumberRange)] = &[
+    (
+        "GroupTrackLimit",
+        "DVDA_GROUP_TRACK_LIMIT",
+        crate::profile::GROUP_TRACK_LIMIT_RANGE,
+    ),
+    (
+        "MlpSampleRate",
+        "DVDA_MLP_SAMPLE_RATE",
+        crate::profile::NumberRange::integer(48_000),
+    ),
+    (
+        "MlpBits",
+        "DVDA_MLP_BITS",
+        crate::profile::NumberRange::integer(24),
+    ),
+    (
+        "MenuTracksPerPage",
+        "DVDA_MENU_TRACKS_PER_PAGE",
+        crate::profile::MENU_TRACKS_PER_PAGE_RANGE,
+    ),
+    (
+        "MenuIndexMinimumAlbums",
+        "DVDA_MENU_INDEX_MIN_ALBUMS",
+        crate::profile::NumberRange {
+            min: 0,
+            ..crate::profile::NumberRange::integer(4)
+        },
+    ),
+    (
+        "MenuCoverDim",
+        "DVDA_MENU_COVER_DIM",
+        crate::profile::MENU_COVER_DIM_RANGE,
+    ),
+];
+
 fn put_common_options(r: &Request, properties: &mut Map<String, Value>) {
     let mut put = |name: &str, value: OptionValue| {
         properties.insert(name.into(), json!(value));
@@ -349,39 +380,17 @@ fn put_common_options(r: &Request, properties: &mut Map<String, Value>) {
     ] {
         put(name, OptionValue::new(r.flag(key, default_on)));
     }
-    for (name, key, fallback, low, high) in [
-        ("GroupTrackLimit", "DVDA_GROUP_TRACK_LIMIT", 99, 1, 99),
-        (
-            "MlpSampleRate",
-            "DVDA_MLP_SAMPLE_RATE",
-            48000,
-            i32::MIN,
-            i32::MAX,
-        ),
-        ("MlpBits", "DVDA_MLP_BITS", 24, i32::MIN, i32::MAX),
-        ("MenuTracksPerPage", "DVDA_MENU_TRACKS_PER_PAGE", 12, 1, 32),
-        (
-            "MenuIndexMinimumAlbums",
-            "DVDA_MENU_INDEX_MIN_ALBUMS",
-            4,
-            0,
-            i32::MAX,
-        ),
-        ("MenuCoverDim", "DVDA_MENU_COVER_DIM", 35, 0, 100),
-    ] {
-        put(
-            name,
-            OptionValue::new(r.int(key, fallback).clamp(low, high)),
-        );
+    for &(name, key, range) in NUMBER_OPTIONS {
+        let fallback = i32::try_from(range.default).unwrap_or_default();
+        let value = range.clamped(Some(i64::from(r.int(key, fallback))));
+        put(name, OptionValue::new(value));
     }
     // Menu video standard, passed to the author as --norm; empty means PAL.
-    let norm = trim(r.get_or("DVDA_MENU_NORM", "pal")).to_ascii_lowercase();
     put(
         "MenuNorm",
-        if matches!(norm.as_str(), "pal" | "secam" | "ntsc") {
-            OptionValue::new(norm)
-        } else {
-            OptionValue::failure("DVDA_MENU_NORM 仅支持 pal、secam 或 ntsc。")
+        match crate::profile::parse_menu_norm(r.get_or("DVDA_MENU_NORM", "pal")) {
+            Some(norm) => OptionValue::new(norm),
+            None => OptionValue::failure("DVDA_MENU_NORM 仅支持 pal、secam 或 ntsc。"),
         },
     );
 }
@@ -399,7 +408,7 @@ fn evaluate_properties(r: &Request) -> Map<String, Value> {
         OptionValue::new(
             r.integer("DVDA_DISC_BYTES")
                 .filter(|v| *v != 0)
-                .unwrap_or(4_707_319_808),
+                .unwrap_or(crate::profile::DVD5_BYTES),
         ),
     );
     put(
@@ -442,15 +451,13 @@ fn evaluate_properties(r: &Request) -> Map<String, Value> {
             }),
         );
     }
-    let source = trim(r.get("DVDA_MLP_SOURCE")).to_ascii_lowercase();
-    let source = match source.as_str() {
-        "external" => Ok("external"),
-        "mlp-batch" | "batch-mlp" => Ok("mlp-batch"),
-        "lpcm" => Ok("lpcm"),
-        "ffmpeg" => Err(
+    let raw_source = trim(r.get("DVDA_MLP_SOURCE"));
+    let source = match crate::profile::parse_audio_mode(raw_source) {
+        Some(mode) => Ok(mode),
+        None if raw_source.eq_ignore_ascii_case("ffmpeg") => Err(
             "FFmpeg MLP 编码分支已移除，请将 DVDA_MLP_SOURCE 改为 mlp-batch、lpcm 或 external。",
         ),
-        _ => Err("DVDA_MLP_SOURCE 仅支持 mlp-batch、lpcm 或 external（外部文件）。"),
+        None => Err("DVDA_MLP_SOURCE 仅支持 mlp-batch、lpcm 或 external（外部文件）。"),
     };
     put(
         "MlpSource",
