@@ -266,7 +266,10 @@ export component AppWindow inherits Window {
     // A narrow window keeps the compact rail's 56px column. Expanding the
     // pane overlays the content as a WinUI NavigationView overlay instead of
     // squeezing editors and status controls into an unusably narrow column.
+    // Animate only the space reserved for navigation. Animating the actual
+    // page width would start at zero when the HWND receives its first size.
     property <length> reserved-pane-width: root.compact || root.auto-compact ? 56px : 280px;
+    animate reserved-pane-width { duration: Theme.motion-pane; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
     property <length> gutter: max(Theme.page-padding, (root.width - root.reserved-pane-width - Theme.content-max-width) / 2);
     property <length> content-width: root.width - root.reserved-pane-width - 2 * root.gutter;
     property <bool> form-enabled: !root.busy && !root.dialog-open;
@@ -547,7 +550,6 @@ export component AppWindow inherits Window {
             border-color: Theme.layer-stroke;
             clip: true;
             animate background, border-color { duration: Theme.motion-normal; easing: ease-out; }
-            animate x, width { duration: Theme.motion-pane; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
 
             VerticalLayout {
                 spacing: 0px;
