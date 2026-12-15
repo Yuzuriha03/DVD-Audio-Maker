@@ -1048,7 +1048,12 @@ fn schedule_native_window_setup<T: ComponentHandle + 'static>(
     };
     if !native::has_window_hwnd(strong.window()) {
         if attempt < 30 {
-            Timer::single_shot(Duration::from_millis(16), move || {
+            let retry = if attempt == 0 {
+                Duration::ZERO
+            } else {
+                Duration::from_millis(16)
+            };
+            Timer::single_shot(retry, move || {
                 schedule_native_window_setup(window, attempt + 1, visual_changed, apply_backdrop);
             });
         }
@@ -1267,6 +1272,7 @@ fn launch_task(
             TaskFinished {
                 status: TaskStatus::Failed,
                 text: error,
+                retained: None,
             },
         );
     }
@@ -1335,6 +1341,15 @@ fn finish_task(state: &SharedState, window: &AppWindow, finished: TaskFinished) 
     });
     refresh_logs(state, window);
     autosave(state, window);
+    if let Some((options, error)) = finished.retained {
+        show_retention(
+            state,
+            window,
+            options,
+            finished.status == TaskStatus::Cancelled,
+            &error,
+        );
+    }
     service_dialogs(state, window);
 }
 
@@ -1399,13 +1414,6 @@ fn poll_task(state: &SharedState, window: &AppWindow) {
                 if !window.get_cancelling() {
                     window.set_stage_text(tr(state.borrow().lang, key).into());
                 }
-            }
-            WorkerEvent::Retention {
-                options,
-                cancelled,
-                error,
-            } => {
-                show_retention(state, window, options, cancelled, &error);
             }
             WorkerEvent::Finished(finished) => {
                 finish = Some(finished);
@@ -2266,6 +2274,20 @@ mod tests {
         assert_eq!(format_elapsed(0), "00:00:00");
         assert_eq!(format_elapsed(3661), "01:01:01");
         assert_eq!(format_elapsed(360_000), "100:00:00");
+    }
+
+    #[test]
+    fn dismissing_an_update_check_signals_its_worker() {
+        let (_tx, receiver) = sync_channel(1);
+        let flag = Arc::new(AtomicBool::new(false));
+        let check = UpdateCheck {
+            receiver,
+            cancel: Arc::clone(&flag),
+            started: Instant::now(),
+            manual: true,
+        };
+        drop(check);
+        assert!(flag.load(Ordering::Relaxed));
     }
 
     #[test]

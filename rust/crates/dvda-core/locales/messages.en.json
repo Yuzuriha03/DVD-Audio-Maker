@@ -3745,10 +3745,10 @@
     "English": "Disc capacity"
   },
   {
-    "Source": "普通单层光盘选 DVD5；双层光盘选 DVD9。",
+    "Source": "单层光盘选 DVD5，双层光盘选 DVD9，也可按字节输入自定义容量。",
     "Parameters": 0,
     "Nested": [],
-    "English": "Choose DVD5 for a standard single-layer disc, or DVD9 for a dual-layer disc."
+    "English": "Choose DVD5 for single layer, DVD9 for dual layer, or enter a capacity in bytes."
   },
   {
     "Source": "工作文件夹",
@@ -3871,10 +3871,10 @@
     "English": "MLP folder"
   },
   {
-    "Source": "内置编码可留空；导入已有 MLP 时请选择与音源结构对应的目录。",
+    "Source": "请选择与音源文件夹结构一致的 MLP 目录。",
     "Parameters": 0,
     "Nested": [],
-    "English": "Leave empty for built-in encoding. For imported MLP files, select a folder that mirrors the source layout."
+    "English": "Choose an MLP folder that matches the source folder structure."
   },
   {
     "Source": "同时编码几首",
@@ -4063,10 +4063,10 @@
     "English": "Keep temporary files"
   },
   {
-    "Source": "仅在排查问题时启用。成功后保留临时文件；与“保留中间文件”任一启用时，任务会移至工作目录的 kept-task-* 文件夹，并停用制作结果复用。",
+    "Source": "保留临时文件会额外占用磁盘空间。",
     "Parameters": 0,
     "Nested": [],
-    "English": "Enable only for troubleshooting. Temporary files are kept after success. If either this or “Keep intermediate build files” is enabled, the task is moved to a kept-task-* folder in the work directory and build results will not be reused."
+    "English": "Keeping temporary files uses additional disk space."
   },
   {
     "Source": "保留制作中间文件",
@@ -4075,10 +4075,10 @@
     "English": "Keep intermediate build files"
   },
   {
-    "Source": "仅在排查问题时启用。成功后保留制作中间文件；与“保留临时文件”任一启用时，任务会移至工作目录的 kept-task-* 文件夹，并停用制作结果复用。",
+    "Source": "用于排查问题。成功后临时文件和中间文件会保存在工作目录的 kept-task-* 文件夹中。",
     "Parameters": 0,
     "Nested": [],
-    "English": "Enable only for troubleshooting. Intermediate build files are kept after success. If either this or “Keep temporary files” is enabled, the task is moved to a kept-task-* folder in the work directory and build results will not be reused."
+    "English": "For troubleshooting, save temporary and intermediate files in kept-task-* under the work folder after success."
   },
   {
     "Source": "时长差异提醒（秒）",
@@ -5991,10 +5991,10 @@
     "English": "  Disc {0}: {1} tracks, audio {2} GiB "
   },
   {
-    "Source": "勾选后创建导航菜单：专辑页达到门槛时生成一级专辑索引，并为每张专辑生成二级曲目页。",
+    "Source": "开启后为每张专辑生成曲目页。专辑页达到门槛时，还会生成专辑索引。",
     "Parameters": 0,
     "Nested": [],
-    "English": "Creates navigation menus: once enough album pages exist, a top-level album index is generated, with a track page for each album."
+    "English": "Create track pages for each album. An album index appears once there are enough album pages."
   },
   {
     "Source": "仅用于二级曲目页，控制每页曲目数量。",

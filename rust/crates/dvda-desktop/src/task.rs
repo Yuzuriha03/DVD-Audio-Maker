@@ -28,17 +28,15 @@ pub(crate) enum TaskStatus {
 pub(crate) struct TaskFinished {
     pub status: TaskStatus,
     pub text: String,
+    // Deliver the retention decision together with the terminal status. The
+    // UI must have released the running state before cleanup can be selected.
+    pub retained: Option<(Box<AppOptions>, String)>,
 }
 
 pub(crate) enum WorkerEvent {
     Log(LogBatch),
     Status(String, bool),
     Stage(&'static str),
-    Retention {
-        options: Box<AppOptions>,
-        cancelled: bool,
-        error: String,
-    },
     Finished(TaskFinished),
 }
 
@@ -170,6 +168,7 @@ pub(crate) fn spawn(
                 let _ = events.events.send(WorkerEvent::Finished(TaskFinished {
                     status: TaskStatus::Failed,
                     text,
+                    retained: None,
                 }));
             }
         })
@@ -239,7 +238,7 @@ fn run(
         .join()
         .map_err(|_| tr(lang, "worker_failed").to_owned())?;
 
-    if status == TaskStatus::Succeeded {
+    let retained = if status == TaskStatus::Succeeded {
         let keep = options.boolean("KeepTemporary") || options.boolean("KeepIntermediate");
         let cleanup = if keep {
             options.archive_finished_task().map(|path| {
@@ -265,17 +264,18 @@ fn run(
         }
         // Release the exclusive lease on this worker before enabling Restart.
         drop(options);
+        None
     } else {
-        let _ = callbacks.events.events.send(WorkerEvent::Retention {
-            options: Box::new(options),
-            cancelled: status == TaskStatus::Cancelled,
-            error: failure,
-        });
-    }
+        Some((Box::new(options), failure))
+    };
     let _ = callbacks
         .events
         .events
-        .send(WorkerEvent::Finished(TaskFinished { status, text }));
+        .send(WorkerEvent::Finished(TaskFinished {
+            status,
+            text,
+            retained,
+        }));
     Ok(())
 }
 
@@ -284,14 +284,15 @@ fn emit_preparation_issues(
     issues: &[dvda_core::preparation::models::Issue],
 ) {
     for issue in issues {
-        let mut text = format!("[{}] {}\n    {}", issue.level, issue.title, issue.reason);
-        if !issue.path.is_empty() {
-            text.push_str("\n    ");
-            text.push_str(&issue.path);
-        }
-        for detail in &issue.detail {
-            text.push_str("\n    ");
-            text.push_str(detail);
+        let mut text = format!("[{}] {}", issue.level, issue.title);
+        for part in [&issue.reason, &issue.path]
+            .into_iter()
+            .chain(&issue.detail)
+        {
+            for line in part.lines().filter(|line| !line.is_empty()) {
+                text.push_str("\n    ");
+                text.push_str(line);
+            }
         }
         callbacks.emit(if issue.level == "FAIL" { 2 } else { 1 }, &text);
     }

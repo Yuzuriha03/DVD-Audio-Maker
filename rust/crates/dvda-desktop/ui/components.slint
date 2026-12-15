@@ -669,10 +669,11 @@ export component ComboBox inherits Rectangle {
                         popup.close();
                         return accept;
                     }
-                    if (!event.repeat && (event.text == Key.Escape || event.text == Key.Tab)) {
-                        focus.focus();
+                    if (!event.repeat && (event.text == Key.Escape || event.text == Key.Tab || event.text == Key.Backtab)) {
                         popup.close();
-                        return accept;
+                        focus.focus();
+                        // Leave Tab to the normal focus traversal after dismissing.
+                        if event.text == Key.Escape { return accept; }
                     }
                     reject
                 }
