@@ -542,6 +542,15 @@ impl ResizeState {
         }
     }
 
+    fn queue_visual_change(&self, hwnd: *mut c_void) {
+        VISUAL_ENV_DIRTY.store(true, Ordering::Release);
+        if !self.visual_wake_pending.replace(true)
+            && unsafe { PostMessageW(hwnd, WM_APP_VISUAL_ENV_CHANGED, 0, 0) } == 0
+        {
+            self.visual_wake_pending.set(false);
+        }
+    }
+
     fn notify_visual_environment(&self) {
         if self.destroyed.get() || !self.visual_callback_enabled.get() {
             return;
@@ -672,13 +681,7 @@ unsafe extern "system" fn resize_subclass_proc(
             unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
         }
         WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED => {
-            VISUAL_ENV_DIRTY.store(true, Ordering::Release);
-            if !state.visual_wake_pending.replace(true) {
-                let posted = unsafe { PostMessageW(hwnd, WM_APP_VISUAL_ENV_CHANGED, 0, 0) };
-                if posted == 0 {
-                    state.visual_wake_pending.set(false);
-                }
-            }
+            state.queue_visual_change(hwnd);
             unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
         }
         WM_APP_VISUAL_ENV_CHANGED => {
@@ -873,10 +876,10 @@ fn create_hicon_from_rgba(rgba: &[u8], size: u16) -> Option<*mut c_void> {
             0,
         )
     };
+    let _color = OwnedBitmap(color_bitmap);
     if color_bitmap.is_null() || color_bits.is_null() {
         return None;
     }
-    let _color = OwnedBitmap(color_bitmap);
     let destination = unsafe { std::slice::from_raw_parts_mut(color_bits.cast::<u8>(), expected) };
     write_premultiplied_bgra(rgba, destination);
 
@@ -892,10 +895,10 @@ fn create_hicon_from_rgba(rgba: &[u8], size: u16) -> Option<*mut c_void> {
             0,
         )
     };
+    let _mask = OwnedBitmap(mask_bitmap);
     if mask_bitmap.is_null() || mask_bits.is_null() {
         return None;
     }
-    let _mask = OwnedBitmap(mask_bitmap);
     let mask_stride = (usize::try_from(width).ok()?.checked_add(31)? / 32) * 4;
     let mask_length = mask_stride.checked_mul(usize::try_from(height).ok()?)?;
     unsafe { ptr::write_bytes(mask_bits.cast::<u8>(), 0, mask_length) };

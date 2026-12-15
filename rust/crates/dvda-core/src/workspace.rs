@@ -59,7 +59,9 @@ impl Workspace {
     #[must_use]
     pub fn unfinished(build: &Path) -> bool {
         let path = build.join("unfinished-task");
-        path.join(".owner").is_file() && !path.join(".finished").exists()
+        path.join(".owner").is_file()
+            && !path.join(".finished").exists()
+            && !path.join(".keep").exists()
     }
 
     /// # Errors
@@ -185,6 +187,10 @@ impl Workspace {
                 ));
             }
         }
+        // Retry an interrupted move under the lease before starting a new job.
+        if !newly_created && path.join(".keep").is_file() {
+            archive_directory(&path)?;
+        }
         if !newly_created && path.join(".finished").exists() {
             remove_task_directory(&path, true)?;
         }
@@ -226,16 +232,9 @@ impl Workspace {
         }
         // Once retention is requested, even a failed move must survive drop.
         *state = TaskState::Released;
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis();
-        let target = self.path.with_file_name(format!("kept-task-{stamp}"));
-        if target.try_exists().map_err(|err| err.to_string())? {
-            return Err(format!("{} already exists", target.display()));
-        }
-        fs::rename(&self.path, &target).map_err(|err| format!("{}: {err}", self.path.display()))?;
-        Ok(target)
+        fs::write(self.path.join(".keep"), b"verified")
+            .map_err(|e| format!("{}: {e}", self.path.display()))?;
+        archive_directory(&self.path)
     }
 
     /// Best-effort completed marker so a partially failed delete is recognized
@@ -308,6 +307,19 @@ impl Drop for Workspace {
             );
         }
     }
+}
+
+fn archive_directory(path: &Path) -> Result<PathBuf, String> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let target = path.with_file_name(format!("kept-task-{stamp}"));
+    if target.try_exists().map_err(|err| err.to_string())? {
+        return Err(format!("{} already exists", target.display()));
+    }
+    fs::rename(path, &target).map_err(|err| format!("{}: {err}", path.display()))?;
+    Ok(target)
 }
 
 /// Writes the completed marker on a retained task directory.
@@ -430,6 +442,26 @@ mod tests {
         next.finish_and_remove().unwrap();
         drop(next);
         assert_eq!(fs::read(saved.join("debug")).unwrap(), b"kept");
+    }
+
+    #[test]
+    fn interrupted_archive_is_retried_instead_of_reusing_or_deleting_the_job() {
+        let container = Workspace::create(Path::new("unused"), false).unwrap();
+        let build = container.path().join("build");
+        let task = Workspace::create_task(&build, true, None).unwrap();
+        fs::write(task.path().join("debug"), b"trace").unwrap();
+        fs::write(task.path().join(".keep"), b"verified").unwrap();
+        drop(task);
+        assert!(!Workspace::unfinished(&build));
+        let next = Workspace::create_task(&build, true, None).unwrap();
+        assert!(!next.path().join("debug").exists());
+        assert!(
+            fs::read_dir(&build)
+                .unwrap()
+                .flatten()
+                .any(|e| e.path().join("debug").is_file())
+        );
+        next.finish_and_remove().unwrap();
     }
 
     #[test]

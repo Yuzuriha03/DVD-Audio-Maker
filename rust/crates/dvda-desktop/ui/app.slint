@@ -262,7 +262,7 @@ export component AppWindow inherits Window {
     property <bool> auto-compact: root.width < 960px;
     property <bool> compact: root.pane-override ? root.pane-manual-compact : root.auto-compact;
     property <length> pane-width: root.compact ? 56px : 280px;
-    private property <bool> pane-overlay: root.auto-compact && !root.compact;
+    private property <bool> pane-overlay: root.auto-compact && (!root.compact || nav-pane.width > 56px);
     // A narrow window keeps the compact rail's 56px column. Expanding the
     // pane overlays the content as a WinUI NavigationView overlay instead of
     // squeezing editors and status controls into an unusably narrow column.
@@ -1088,9 +1088,11 @@ export component AppWindow inherits Window {
                             FlexboxLayout {
                                 alignment: stretch;
                                 spacing: 8px;
+                                property <length> tile-width: self.width >= 640px
+                                    ? (self.width - 24px) / 4 : (self.width - 8px) / 2;
                                 StatTile {
                                     horizontal-stretch: 1;
-                                    min-width: root.content-width >= 640px ? (root.content-width - 24px) / 4 : (root.content-width - 8px) / 2;
+                                    min-width: parent.tile-width;
                                     icon: root.status-kind == 2 ? @image-url("icons/success.svg") : root.status-kind == 3 ? @image-url("icons/error.svg") : root.status-kind == 4 ? @image-url("icons/cancelled.svg") : @image-url("icons/task.svg");
                                     tint: root.status-kind == 2 ? Theme.success : root.status-kind == 3 ? Theme.critical : root.status-kind == 4 ? Theme.caution : Theme.accent;
                                     label: root.lookup("stat_status", root.language);
@@ -1098,7 +1100,7 @@ export component AppWindow inherits Window {
                                 }
                                 StatTile {
                                     horizontal-stretch: 1;
-                                    min-width: root.content-width >= 640px ? (root.content-width - 24px) / 4 : (root.content-width - 8px) / 2;
+                                    min-width: parent.tile-width;
                                     icon: @image-url("icons/waveform.svg");
                                     tint: Theme.accent;
                                     label: root.lookup("stat_progress", root.language);
@@ -1114,14 +1116,14 @@ export component AppWindow inherits Window {
                                 }
                                 StatTile {
                                     horizontal-stretch: 1;
-                                    min-width: root.content-width >= 640px ? (root.content-width - 24px) / 4 : (root.content-width - 8px) / 2;
+                                    min-width: parent.tile-width;
                                     icon: @image-url("icons/clock.svg");
                                     label: root.lookup("stat_elapsed", root.language);
                                     value: root.elapsed-text;
                                 }
                                 StatTile {
                                     horizontal-stretch: 1;
-                                    min-width: root.content-width >= 640px ? (root.content-width - 24px) / 4 : (root.content-width - 8px) / 2;
+                                    min-width: parent.tile-width;
                                     icon: @image-url("icons/warning.svg");
                                     tint: root.problem-count > 0 ? Theme.caution : Theme.text-secondary;
                                     label: root.lookup("stat_notices", root.language);
@@ -1920,6 +1922,7 @@ export component AppWindow inherits Window {
                                 primary-btn := Button {
                                     width: 100%;
                                     enabled: root.dialog-open;
+                                    keyboard-enabled: false;
                                     text: root.dialog-primary-label;
                                     primary: !root.dialog-destructive;
                                     clicked => { root.dialog-primary(); }
@@ -1938,7 +1941,9 @@ export component AppWindow inherits Window {
                                 secondary-btn := Button {
                                     width: 100%;
                                     enabled: root.dialog-open;
+                                    keyboard-enabled: false;
                                     text: root.dialog-secondary-label;
+                                    primary: root.dialog-destructive;
                                     clicked => { root.dialog-secondary(); }
                                 }
                                 if root.dialog-key-focus && root.dialog-focused-button == 1 : FocusRing {

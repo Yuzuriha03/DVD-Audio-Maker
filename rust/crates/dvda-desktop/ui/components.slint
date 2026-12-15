@@ -30,6 +30,7 @@ export component Button inherits Rectangle {
     in property <length> icon-size: 16px;
     in property <bool> colorize-icon: false;
     in property <bool> primary: false;
+    in property <bool> keyboard-enabled: true;
     in property <bool> enabled: true;
     callback clicked();
 
@@ -37,7 +38,7 @@ export component Button inherits Rectangle {
         ? Theme.text-disabled
         : Theme.high-contrast
             ? (touch.pressed
-                ? Theme.hc-button-text
+                ? Theme.hc-highlight
                 : touch.has-hover
                     ? Theme.hc-highlight-text
                     : (root.primary ? Theme.text-on-accent : Theme.hc-button-text))
@@ -66,10 +67,10 @@ export component Button inherits Rectangle {
         ? (Theme.high-contrast ? Theme.hc-window : Theme.card-secondary)
         : root.primary
             ? (Theme.high-contrast
-                ? (touch.pressed ? Theme.hc-highlight-text : touch.has-hover ? Theme.hc-hotlight : Theme.accent)
+                ? (touch.pressed ? Theme.hc-highlight-text : touch.has-hover ? Theme.hc-highlight : Theme.accent)
                 : (touch.pressed ? Theme.accent-pressed : touch.has-hover ? Theme.accent-hover : Theme.accent))
             : (Theme.high-contrast
-                ? (touch.pressed ? Theme.hc-highlight-text : touch.has-hover ? Theme.hc-hotlight : Theme.hc-window)
+                ? (touch.pressed ? Theme.hc-highlight-text : touch.has-hover ? Theme.hc-highlight : Theme.hc-window)
                 : (touch.pressed ? Theme.subtle-pressed : touch.has-hover ? Theme.control-hover : Theme.control));
     animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
 
@@ -79,7 +80,7 @@ export component Button inherits Rectangle {
         clicked => { root.clicked(); }
     }
     focus := FocusScope {
-        enabled: root.enabled;
+        enabled: root.enabled && root.keyboard-enabled;
         focus-on-click: false;
         key-pressed(event) => {
             if !event.repeat && (event.text == Key.Return || event.text == " ") {
@@ -194,10 +195,10 @@ export component Switch inherits Rectangle {
                         : (Theme.high-contrast ? Theme.hc-window : Theme.control-track-disabled))
                     : root.checked
                         ? (Theme.high-contrast
-                            ? (touch.pressed ? Theme.hc-highlight-text : touch.has-hover ? Theme.hc-hotlight : Theme.hc-highlight)
+                            ? (touch.pressed ? Theme.hc-highlight-text : touch.has-hover ? Theme.hc-highlight : Theme.hc-highlight)
                             : (touch.pressed ? Theme.accent-pressed : touch.has-hover ? Theme.accent-hover : Theme.accent))
                         : (Theme.high-contrast
-                            ? (touch.pressed ? Theme.hc-highlight : touch.has-hover ? Theme.hc-hotlight : Theme.hc-window)
+                            ? (touch.pressed ? Theme.hc-highlight : touch.has-hover ? Theme.hc-highlight : Theme.hc-window)
                             : (touch.pressed ? Theme.subtle-pressed : touch.has-hover ? Theme.subtle-hover : transparent));
                 animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
 
@@ -412,7 +413,7 @@ export component LineEdit inherits Rectangle {
             ? transparent
             : root.has-focus
                 ? Theme.accent
-                : (Theme.high-contrast && touch.has-hover ? Theme.hc-hotlight : Theme.control-stroke);
+                : (Theme.high-contrast && touch.has-hover ? Theme.hc-highlight : Theme.control-stroke);
         animate background { duration: Theme.motion-fast; easing: ease-out; }
     }
 }
@@ -475,6 +476,10 @@ export component ComboBox inherits Rectangle {
         ? -root.effective-menu-height - 4px
         : root.height + 4px;
     private property <bool> popup-open: popup.is-open;
+    private property <color> combo-ink: !root.enabled ? Theme.text-disabled
+        : !Theme.high-contrast ? Theme.text
+        : touch.pressed ? Theme.hc-highlight
+        : touch.has-hover || root.popup-open ? Theme.hc-highlight-text : Theme.hc-button-text;
     private property <int> popup-highlighted-index: 0;
     private property <bool> suppress-trigger-open: false;
 
@@ -521,7 +526,7 @@ export component ComboBox inherits Rectangle {
                 ? Theme.hc-highlight-text
                 : root.popup-open
                     ? Theme.hc-highlight
-                    : touch.has-hover ? Theme.hc-hotlight : Theme.hc-window)
+                    : touch.has-hover ? Theme.hc-highlight : Theme.hc-window)
             : (touch.pressed
                 ? Theme.subtle-pressed
                 : touch.has-hover
@@ -593,15 +598,7 @@ export component ComboBox inherits Rectangle {
         Text {
             horizontal-stretch: 1;
             text: root.current-value;
-            color: !root.enabled
-                ? Theme.text-disabled
-                : (Theme.high-contrast
-                    ? (touch.pressed
-                        ? Theme.hc-button-text
-                        : ((touch.has-hover && !root.popup-open) || root.popup-open
-                            ? Theme.hc-highlight-text
-                            : Theme.hc-button-text))
-                    : Theme.text);
+            color: root.combo-ink;
             font-size: Theme.body;
             vertical-alignment: center;
             overflow: elide;
@@ -611,7 +608,7 @@ export component ComboBox inherits Rectangle {
             Icon {
                 source: @image-url("icons/chevron-down.svg");
                 size: 12px;
-                colorize: root.enabled ? Theme.text-secondary : Theme.text-disabled;
+                colorize: Theme.high-contrast ? root.combo-ink : (root.enabled ? Theme.text-secondary : Theme.text-disabled);
                 transform-rotation: root.popup-open ? 180deg : 0deg;
                 animate transform-rotation { duration: Theme.motion-fast; easing: ease-out; }
             }
@@ -699,7 +696,7 @@ export component ComboBox inherits Rectangle {
                                 ? Theme.text-disabled
                                 : (Theme.high-contrast
                                     ? (item-touch.pressed
-                                        ? Theme.hc-button-text
+                                        ? Theme.hc-highlight
                                         : ((index == root.popup-highlighted-index || item-touch.has-hover)
                                             ? Theme.hc-highlight-text
                                             : Theme.hc-button-text))
@@ -711,7 +708,7 @@ export component ComboBox inherits Rectangle {
                                 : index == root.popup-highlighted-index
                                     ? (Theme.high-contrast ? Theme.hc-highlight : Theme.subtle-selected)
                                     : item-touch.has-hover
-                                        ? (Theme.high-contrast ? Theme.hc-hotlight : Theme.subtle-hover)
+                                        ? (Theme.high-contrast ? Theme.hc-highlight : Theme.subtle-hover)
                                         : transparent;
                             animate background { duration: Theme.motion-fast; easing: ease-out; }
                             accessible-role: list-item;
@@ -732,7 +729,7 @@ export component ComboBox inherits Rectangle {
                                 width: 3px;
                                 height: 16px;
                                 border-radius: 1.5px;
-                                background: Theme.high-contrast ? Theme.hc-highlight-text : Theme.accent;
+                                background: Theme.high-contrast ? parent.ink : Theme.accent;
                             }
                             Text {
                                 x: 12px;
@@ -1214,7 +1211,9 @@ export component Expander inherits Rectangle {
             accessible-expanded: root.expanded;
             accessible-action-default => { if root.enabled { root.expanded = !root.expanded; } }
             accessible-action-expand => { if root.enabled { root.expanded = !root.expanded; } }
-            background: header-touch.pressed ? Theme.subtle-pressed : header-touch.has-hover ? Theme.subtle-hover : transparent;
+            background: Theme.high-contrast && (header-touch.pressed || header-touch.has-hover)
+                ? Theme.hc-highlight
+                : header-touch.pressed ? Theme.subtle-pressed : header-touch.has-hover ? Theme.subtle-hover : transparent;
             border-top-left-radius: Theme.radius-card;
             border-top-right-radius: Theme.radius-card;
             animate background { duration: Theme.motion-fast; easing: ease-out; }
@@ -1410,7 +1409,7 @@ export component Segmented inherits Rectangle {
             ? Theme.hc-highlight-text
             : (index != root.current-index && root.enabled
                 ? (Theme.high-contrast
-                ? (segment-touch.pressed ? Theme.hc-highlight-text : segment-touch.has-hover ? Theme.hc-hotlight : transparent)
+                ? (segment-touch.pressed ? Theme.hc-highlight-text : segment-touch.has-hover ? Theme.hc-highlight : transparent)
                 : (segment-touch.pressed ? Theme.subtle-pressed : segment-touch.has-hover ? Theme.subtle-hover : transparent))
                 : transparent);
         animate background { duration: Theme.motion-fast; easing: ease-out; }
@@ -1441,11 +1440,11 @@ export component Segmented inherits Rectangle {
                 ? (Theme.high-contrast && index == root.current-index ? Theme.hc-window : Theme.text-disabled)
                 : index == root.current-index
                     ? (Theme.high-contrast
-                        ? (segment-touch.pressed ? Theme.hc-button-text : Theme.text-on-accent)
+                        ? (segment-touch.pressed ? Theme.hc-highlight : Theme.text-on-accent)
                         : Theme.text)
                     : (Theme.high-contrast
                         ? (segment-touch.pressed
-                            ? Theme.hc-button-text
+                            ? Theme.hc-highlight
                             : (segment-touch.has-hover ? Theme.hc-highlight-text : Theme.hc-button-text))
                         : Theme.text-secondary);
             font-size: 13px;
@@ -1673,7 +1672,7 @@ export component NumberBox inherits HorizontalLayout {
                     if (!focused && root.enabled) { root.committed(); }
                 }
                 key-pressed(event) => {
-                    if (!root.enabled) { return reject; }
+                    if (!root.enabled || event.modifiers.shift) { return reject; }
                     if (event.text == Key.UpArrow) {
                         root.step(1);
                         return accept;
@@ -1698,7 +1697,7 @@ export component NumberBox inherits HorizontalLayout {
                 background: !root.enabled
                     ? (Theme.high-contrast ? Theme.hc-window : Theme.card-secondary)
                     : (Theme.high-contrast
-                        ? (up-touch.pressed ? Theme.hc-highlight-text : up-touch.has-hover ? Theme.hc-hotlight : Theme.hc-window)
+                        ? (up-touch.pressed ? Theme.hc-highlight-text : up-touch.has-hover ? Theme.hc-highlight : Theme.hc-window)
                         : (up-touch.pressed ? Theme.subtle-pressed : up-touch.has-hover ? Theme.control-hover : Theme.control));
                 animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
                 accessible-role: button;
@@ -1736,7 +1735,7 @@ export component NumberBox inherits HorizontalLayout {
                     colorize: !root.enabled
                         ? Theme.text-disabled
                         : (Theme.high-contrast
-                            ? (up-touch.pressed ? Theme.hc-button-text : Theme.hc-highlight-text)
+                            ? (up-touch.pressed ? Theme.hc-highlight : (up-touch.has-hover ? Theme.hc-highlight-text : Theme.hc-button-text))
                             : Theme.text);
                 }
             }
@@ -1752,7 +1751,7 @@ export component NumberBox inherits HorizontalLayout {
                 background: !root.enabled
                     ? (Theme.high-contrast ? Theme.hc-window : Theme.card-secondary)
                     : (Theme.high-contrast
-                        ? (down-touch.pressed ? Theme.hc-highlight-text : down-touch.has-hover ? Theme.hc-hotlight : Theme.hc-window)
+                        ? (down-touch.pressed ? Theme.hc-highlight-text : down-touch.has-hover ? Theme.hc-highlight : Theme.hc-window)
                         : (down-touch.pressed ? Theme.subtle-pressed : down-touch.has-hover ? Theme.control-hover : Theme.control));
                 animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
                 accessible-role: button;
@@ -1790,7 +1789,7 @@ export component NumberBox inherits HorizontalLayout {
                     colorize: !root.enabled
                         ? Theme.text-disabled
                         : (Theme.high-contrast
-                            ? (down-touch.pressed ? Theme.hc-button-text : Theme.hc-highlight-text)
+                            ? (down-touch.pressed ? Theme.hc-highlight : (down-touch.has-hover ? Theme.hc-highlight-text : Theme.hc-button-text))
                             : Theme.text);
                 }
             }
@@ -1813,11 +1812,11 @@ export component ChoiceCard inherits Rectangle {
     private property <color> ink: !root.enabled
         ? Theme.text-disabled
         : (root.hc-active
-            ? (touch.pressed ? Theme.hc-button-text : Theme.hc-highlight-text)
+            ? (touch.pressed ? Theme.hc-highlight : Theme.hc-highlight-text)
             : (Theme.high-contrast ? Theme.hc-button-text : Theme.text));
     private property <color> secondary-ink: !root.enabled
         ? Theme.text-disabled
-        : (root.hc-active && !touch.pressed ? Theme.hc-highlight-text : Theme.text-secondary);
+        : (root.hc-active ? root.ink : Theme.text-secondary);
 
     accessible-role: radio-button;
     accessible-label: root.title;
@@ -1839,7 +1838,7 @@ export component ChoiceCard inherits Rectangle {
     background: !root.enabled
         ? (Theme.high-contrast ? Theme.hc-window : Theme.card-secondary)
         : (Theme.high-contrast
-            ? (touch.pressed ? Theme.hc-highlight-text : root.selected ? Theme.hc-highlight : touch.has-hover ? Theme.hc-hotlight : Theme.hc-window)
+            ? (touch.pressed ? Theme.hc-highlight-text : root.selected ? Theme.hc-highlight : touch.has-hover ? Theme.hc-highlight : Theme.hc-window)
             : (root.selected
                 ? Theme.accent-subtle
                 : (touch.pressed ? Theme.card-secondary : touch.has-hover ? Theme.control-hover : Theme.card)));
@@ -1951,7 +1950,7 @@ export component IconButton inherits Rectangle {
     background: !root.enabled
         ? transparent
         : (Theme.high-contrast
-            ? (touch.pressed ? Theme.hc-highlight-text : touch.has-hover ? Theme.hc-hotlight : transparent)
+            ? (touch.pressed ? Theme.hc-highlight-text : touch.has-hover ? Theme.hc-highlight : transparent)
             : (touch.pressed ? Theme.subtle-pressed : touch.has-hover ? Theme.subtle-hover : transparent));
     animate background { duration: Theme.motion-fast; easing: ease-out; }
 
@@ -1981,7 +1980,7 @@ export component IconButton inherits Rectangle {
             ? Theme.text-disabled
             : (Theme.high-contrast
                 ? (touch.pressed
-                    ? Theme.hc-button-text
+                    ? Theme.hc-highlight
                     : (touch.has-hover ? Theme.hc-highlight-text : Theme.hc-button-text))
                 : (touch.has-hover ? Theme.text : Theme.text-secondary));
         animate colorize { duration: Theme.motion-fast; easing: ease-out; }
@@ -2098,23 +2097,21 @@ export component NavItem inherits Rectangle {
     callback activated();
 
     property <brush> badge-fill: Theme.high-contrast
-        ? (root.selected && !touch.pressed ? Theme.hc-highlight-text : Theme.hc-highlight)
+        ? ((root.selected || touch.has-hover) && !touch.pressed ? Theme.hc-highlight-text : Theme.hc-highlight)
         : (root.badge-severity == Severity.warning
             ? Theme.caution
             : root.badge-severity == Severity.error
                 ? Theme.critical
                 : root.badge-severity == Severity.success ? Theme.success : Theme.accent);
     property <color> badge-fg: Theme.high-contrast
-        ? (root.selected && !touch.pressed ? Theme.hc-highlight : Theme.hc-highlight-text)
+        ? ((root.selected || touch.has-hover) && !touch.pressed ? Theme.hc-highlight : Theme.hc-highlight-text)
         : (root.badge-severity == Severity.info
             ? Theme.text-on-accent
             : (Theme.dark ? #000000 : #ffffff));
     private property <color> ink: !root.enabled
         ? Theme.text-disabled
         : (Theme.high-contrast
-            ? ((!touch.pressed && (root.selected || touch.has-hover))
-                ? Theme.hc-highlight-text
-                : Theme.hc-button-text)
+            ? (touch.pressed ? Theme.hc-highlight : root.selected || touch.has-hover ? Theme.hc-highlight-text : Theme.hc-button-text)
             : Theme.text);
 
     accessible-role: tab;
@@ -2131,7 +2128,7 @@ export component NavItem inherits Rectangle {
     background: !root.enabled
         ? (Theme.high-contrast ? Theme.hc-window : (root.selected ? Theme.subtle-selected : transparent))
         : Theme.high-contrast
-            ? (touch.pressed ? Theme.hc-highlight-text : root.selected ? Theme.hc-highlight : touch.has-hover ? Theme.hc-hotlight : Theme.hc-window)
+            ? (touch.pressed ? Theme.hc-highlight-text : root.selected ? Theme.hc-highlight : touch.has-hover ? Theme.hc-highlight : Theme.hc-window)
             : (touch.pressed
                 ? Theme.subtle-pressed
                 : (root.selected
