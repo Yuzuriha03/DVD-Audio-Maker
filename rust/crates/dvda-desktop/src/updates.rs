@@ -17,9 +17,8 @@ const WINHTTP_OPTION_DISABLE_FEATURE: u32 = 63;
 const WINHTTP_DISABLE_REDIRECTS: u32 = 2;
 const ERROR_WINHTTP_TIMEOUT: i32 = 12_002;
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
-const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
+pub(crate) const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 const PRODUCT_VERSION: &str = env!("DVDA_DESKTOP_PRODUCT_VERSION");
-const MARKDOWN_FENCE: char = '\u{60}';
 
 pub(crate) fn update_version() -> &'static str {
     PRODUCT_VERSION.trim().trim_start_matches(['v', 'V'])
@@ -43,7 +42,7 @@ fn check_with_timeout(
     let deadline = Instant::now() + timeout;
     ensure_active(cancel, deadline)?;
     let (host, port, path) =
-        parse_https_url(RELEASE_API_URL).map_err(UpdateCheckError::Transport)?;
+        parse_https_url(RELEASE_API_URL).map_err(|_| UpdateCheckError::Transport)?;
     let agent = wide("DVD-Audio-Maker");
     let session = Session(unsafe {
         WinHttpOpen(
@@ -309,7 +308,7 @@ pub(crate) enum UpdateCheckError {
     },
     Timeout,
     Cancelled,
-    Transport(String),
+    Transport,
     Http(u32),
     ResponseTooLarge,
     InvalidUtf8,
@@ -317,10 +316,6 @@ pub(crate) enum UpdateCheckError {
 }
 
 impl UpdateCheckError {
-    pub(crate) fn is_network(&self) -> bool {
-        matches!(self, Self::Network { .. } | Self::Timeout | Self::Http(_))
-    }
-
     #[allow(
         clippy::too_many_lines,
         reason = "All five translations stay adjacent to their error cases for review"
@@ -363,7 +358,7 @@ impl UpdateCheckError {
                 "업데이트 확인을 취소했습니다.",
             )
             .to_owned(),
-            Self::Transport(_) => phrase(
+            Self::Transport => phrase(
                 lang,
                 "无法完成更新检查，请稍后重试。",
                 "無法完成更新檢查，請稍後重試。",
@@ -594,248 +589,22 @@ fn release_notes(response_json: &str) -> String {
     markdown_to_plain_text(&body)
 }
 
+// Render the release body in a plain selectable field. Preserve paths, URLs
+// and inline code verbatim, and normalize the common GitHub heading/list syntax.
 fn markdown_to_plain_text(markdown: &str) -> String {
-    let normalized = markdown.replace("\r\n", "\n").replace('\r', "\n");
-    let mut in_fence = false;
     let mut output = Vec::new();
-    for raw_line in normalized.split('\n') {
-        let line = raw_line.trim_end();
-        let trimmed = line.trim_start();
-        let fence_count = trimmed
-            .chars()
-            .take_while(|character| *character == MARKDOWN_FENCE)
-            .count();
-        let tilde_count = trimmed
-            .chars()
-            .take_while(|character| *character == '~')
-            .count();
-        if fence_count >= 3 || tilde_count >= 3 {
-            in_fence = !in_fence;
-            continue;
-        }
-        if in_fence {
-            output.push(clean_plain_text(&line.replace('\t', "    ")));
-            continue;
-        }
-        let mut text = trimmed;
-        while let Some(rest) = text.strip_prefix('>') {
-            text = rest.trim_start();
-        }
-        let heading_marks = text
-            .chars()
-            .take_while(|character| *character == '#')
-            .count();
-        if heading_marks > 0
-            && heading_marks <= 6
-            && text
-                .chars()
-                .nth(heading_marks)
-                .is_none_or(char::is_whitespace)
-        {
-            text = text[heading_marks..].trim_start();
-        }
-        if is_horizontal_rule(text) {
-            output.push(String::new());
-            continue;
-        }
-        let bullet = ['-', '*', '+'].into_iter().find_map(|marker| {
-            let rest = text.strip_prefix(marker)?;
-            rest.chars()
-                .next()
-                .is_some_and(char::is_whitespace)
-                .then_some(rest.trim_start())
-        });
-        let content = bullet.unwrap_or(text);
-        let plain = clean_plain_text(&strip_inline_markdown(content));
-        output.push(if bullet.is_some() {
-            format!("• {plain}")
+    for line in markdown.lines() {
+        let line = line.trim_end();
+        let heading = line.trim_start_matches('#');
+        if heading.len() != line.len() && heading.starts_with(' ') {
+            output.push(heading.trim_start().to_owned());
+        } else if let Some(item) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
+            output.push(format!("• {item}"));
         } else {
-            plain
-        });
-    }
-    let mut result = String::new();
-    let mut blank_lines = 0;
-    for line in output {
-        if line.trim().is_empty() {
-            blank_lines += 1;
-            if blank_lines > 2 || result.is_empty() {
-                continue;
-            }
-        } else {
-            blank_lines = 0;
-        }
-        result.push_str(line.trim_end());
-        result.push('\n');
-    }
-    result.trim().to_owned()
-}
-
-fn is_horizontal_rule(text: &str) -> bool {
-    let compact: String = text
-        .chars()
-        .filter(|character| !character.is_whitespace())
-        .collect();
-    compact.len() >= 3
-        && (compact.chars().all(|character| character == '-')
-            || compact.chars().all(|character| character == '*')
-            || compact.chars().all(|character| character == '_'))
-}
-
-fn strip_inline_markdown(text: &str) -> String {
-    let characters: Vec<char> = text.chars().collect();
-    let mut result = String::new();
-    let mut index = 0;
-    while index < characters.len() {
-        let current = characters[index];
-        if current == '\\' && index + 1 < characters.len() {
-            let next = characters[index + 1];
-            if next.is_ascii_punctuation() {
-                result.push(next);
-                index += 2;
-                continue;
-            }
-        }
-        if (current == '!' && characters.get(index + 1) == Some(&'[')) || current == '[' {
-            let open = if current == '!' { index + 1 } else { index };
-            if let Some(close) = matching_delimiter(&characters, open, '[', ']') {
-                let mut end = close + 1;
-                if characters.get(end) == Some(&'(') {
-                    if let Some(paren) = matching_delimiter(&characters, end, '(', ')') {
-                        end = paren + 1;
-                    }
-                } else if characters.get(end) == Some(&'[') {
-                    if let Some(bracket) = matching_delimiter(&characters, end, '[', ']') {
-                        end = bracket + 1;
-                    }
-                }
-                let label: String = characters[open + 1..close].iter().collect();
-                result.push_str(&strip_inline_markdown(&label));
-                index = end;
-                continue;
-            }
-        }
-        if current == '<' {
-            if let Some(close) = characters[index + 1..]
-                .iter()
-                .position(|character| *character == '>')
-                .map(|offset| index + 1 + offset)
-            {
-                let inside: String = characters[index + 1..close].iter().collect();
-                let leading = inside.trim_start_matches('/');
-                let tag_name: String = leading
-                    .chars()
-                    .take_while(|character| character.is_ascii_alphanumeric())
-                    .collect();
-                let remainder = leading.get(tag_name.len()..).unwrap_or_default();
-                let looks_like_tag = inside.starts_with('!')
-                    || (!tag_name.is_empty()
-                        && leading.chars().next().is_some_and(|character| {
-                            character.is_ascii_alphabetic() || character == '/'
-                        })
-                        && (remainder.is_empty()
-                            || remainder.starts_with('/')
-                            || remainder.chars().next().is_some_and(char::is_whitespace)));
-                if looks_like_tag {
-                    let tag = tag_name.to_ascii_lowercase();
-                    if tag == "br" {
-                        result.push('\n');
-                    } else if tag == "li" && !inside.starts_with('/') {
-                        result.push_str("• ");
-                    }
-                    index = close + 1;
-                    continue;
-                }
-                if inside.contains("://") || inside.contains('@') {
-                    result.push_str(&inside);
-                    index = close + 1;
-                    continue;
-                }
-            }
-        }
-        if current == '*' || current == MARKDOWN_FENCE {
-            index += 1;
-            continue;
-        }
-        if current == '~' && characters.get(index + 1) == Some(&'~') {
-            index += 2;
-            continue;
-        }
-        if current == '_' {
-            let repeated = characters.get(index + 1) == Some(&'_');
-            let previous_alphanumeric = index > 0 && characters[index - 1].is_alphanumeric();
-            let next_alphanumeric =
-                index + 1 < characters.len() && characters[index + 1].is_alphanumeric();
-            if repeated || !(previous_alphanumeric && next_alphanumeric) {
-                index += if repeated { 2 } else { 1 };
-                continue;
-            }
-        }
-        result.push(current);
-        index += 1;
-    }
-    decode_html_entities(&result)
-}
-
-fn matching_delimiter(
-    characters: &[char],
-    open: usize,
-    opening: char,
-    closing: char,
-) -> Option<usize> {
-    let mut depth = 0_usize;
-    for (index, character) in characters.iter().enumerate().skip(open) {
-        if *character == opening {
-            depth += 1;
-        } else if *character == closing {
-            depth = depth.checked_sub(1)?;
-            if depth == 0 {
-                return Some(index);
-            }
+            output.push(line.to_owned());
         }
     }
-    None
-}
-
-fn decode_html_entities(text: &str) -> String {
-    let characters: Vec<char> = text.chars().collect();
-    let mut result = String::new();
-    let mut index = 0;
-    while index < characters.len() {
-        if characters[index] == '&'
-            && let Some(offset) = characters[index + 1..]
-                .iter()
-                .take(12)
-                .position(|character| *character == ';')
-        {
-            let end = index + 1 + offset;
-            let entity: String = characters[index + 1..end].iter().collect();
-            let replacement = match entity.as_str() {
-                "amp" => Some('&'),
-                "lt" => Some('<'),
-                "gt" => Some('>'),
-                "quot" => Some('"'),
-                "apos" | "#39" => Some('\''),
-                "nbsp" => Some(' '),
-                numeric if numeric.starts_with("#x") || numeric.starts_with("#X") => {
-                    u32::from_str_radix(&numeric[2..], 16)
-                        .ok()
-                        .and_then(char::from_u32)
-                }
-                numeric if numeric.starts_with('#') => {
-                    numeric[1..].parse::<u32>().ok().and_then(char::from_u32)
-                }
-                _ => None,
-            };
-            if let Some(character) = replacement {
-                result.push(character);
-                index = end + 1;
-                continue;
-            }
-        }
-        result.push(characters[index]);
-        index += 1;
-    }
-    result
+    clean_plain_text(&output.join("\n"))
 }
 
 fn clean_plain_text(text: &str) -> String {
@@ -1033,7 +802,6 @@ mod tests {
         let rate = UpdateCheckError::Http(429).localized(Lang::En);
         assert!(rate.contains("429"));
         assert!(rate.contains("rate-limited"));
-        assert!(UpdateCheckError::Timeout.is_network());
         assert!(
             UpdateCheckError::Cancelled
                 .localized(Lang::Ja)
@@ -1043,7 +811,7 @@ mod tests {
 
     #[test]
     fn release_notes_are_extracted_from_json_and_rendered_as_plain_text() {
-        let body = "## Changes\r\n- **Fixed** [link](https://example.com) &amp; <b>bold</b>\r\n\n~~~rust\nlet foo_bar = 1;\n~~~\n> Next &lt;value&gt;\n";
+        let body = "## Changes\r\n- Fixed display\r\n\nlet foo_bar = 1;\nNext <value>\n";
         let response = json!({
             "tag_name": "v9.0",
             "draft": false,
@@ -1054,21 +822,16 @@ mod tests {
         .to_string();
         assert_eq!(
             release_notes(&response),
-            "Changes\n• Fixed link & bold\n\nlet foo_bar = 1;\nNext <value>"
+            "Changes\n• Fixed display\n\nlet foo_bar = 1;\nNext <value>"
         );
         assert_eq!(release_notes(r#"{"body":null}"#), "");
         assert_eq!(release_notes("not json"), "");
     }
 
     #[test]
-    fn plain_text_removes_markup_controls_and_direction_overrides() {
-        let text = markdown_to_plain_text(
-            "# Title\n**bold** _emphasis_ foo_bar ~~old~~ \\*literal\\* \u{60}code\u{60} <https://example.com> <br> tail\u{202e}",
-        );
-        assert_eq!(
-            text,
-            "Title\nbold emphasis foo_bar old *literal* code https://example.com \n tail"
-        );
+    fn plain_text_removes_controls_and_direction_overrides() {
+        let text = markdown_to_plain_text("# Title\n* foo_bar\u{202e}\u{0007}");
+        assert_eq!(text, "Title\n• foo_bar");
         assert!(!text.contains('\u{202e}'));
     }
 }

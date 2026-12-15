@@ -1037,8 +1037,7 @@ pub(crate) fn apply_runtime_icon(
         drop(unsafe { Rc::from_raw(state) });
         return false;
     }
-    let applied = unsafe { (*state).rebuild(hwnd, None) };
-    applied
+    unsafe { (*state).rebuild(hwnd, None) }
 }
 
 unsafe extern "system" fn icon_subclass_proc(

@@ -2107,11 +2107,9 @@ fn poll_update(state: &SharedState, window: &AppWindow) {
         };
         let result = match check.receiver.try_recv() {
             Ok(value) => value,
-            Err(TryRecvError::Empty) if check.started.elapsed() < Duration::from_secs(15) => return,
+            Err(TryRecvError::Empty) if check.started.elapsed() < updates::CHECK_TIMEOUT => return,
             Err(TryRecvError::Empty) => Err(UpdateCheckError::Timeout),
-            Err(TryRecvError::Disconnected) => Err(UpdateCheckError::Transport(
-                tr(data.lang, "worker_failed").to_owned(),
-            )),
+            Err(TryRecvError::Disconnected) => Err(UpdateCheckError::Transport),
         };
         let manual = check.manual;
         data.update_check = None;
@@ -2143,16 +2141,11 @@ fn poll_update(state: &SharedState, window: &AppWindow) {
             }
         }
         Err(error) if manual => {
-            let key = if error.is_network() {
-                "update_network_failed"
-            } else {
-                "update_failed"
-            };
             show_dialog(
                 state,
                 window,
                 tr(lang, "dialog_error_title").into(),
-                tr(lang, key).replace("{0}", &error.localized(lang)),
+                error.localized(lang).into(),
                 tr(lang, "dialog_ok").into(),
                 None,
                 DialogAction::None,

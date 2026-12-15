@@ -366,7 +366,7 @@ export component LineEdit inherits Rectangle {
                 width: parent.width;
                 height: parent.height;
                 text: root.placeholder-text;
-                color: Theme.text-tertiary;
+                color: root.enabled ? Theme.text-tertiary : Theme.text-disabled;
                 font-size: Theme.body;
                 vertical-alignment: center;
                 overflow: elide;
@@ -517,7 +517,11 @@ export component ComboBox inherits Rectangle {
     background: !root.enabled
         ? (Theme.high-contrast ? Theme.hc-window : Theme.card-secondary)
         : (Theme.high-contrast
-            ? (touch.pressed ? Theme.hc-highlight-text : touch.has-hover ? Theme.hc-hotlight : Theme.hc-window)
+            ? (touch.pressed
+                ? Theme.hc-highlight-text
+                : root.popup-open
+                    ? Theme.hc-highlight
+                    : touch.has-hover ? Theme.hc-hotlight : Theme.hc-window)
             : (touch.pressed
                 ? Theme.subtle-pressed
                 : touch.has-hover
@@ -594,7 +598,9 @@ export component ComboBox inherits Rectangle {
                 : (Theme.high-contrast
                     ? (touch.pressed
                         ? Theme.hc-button-text
-                        : ((touch.has-hover && !root.popup-open) ? Theme.hc-highlight-text : Theme.hc-button-text))
+                        : ((touch.has-hover && !root.popup-open) || root.popup-open
+                            ? Theme.hc-highlight-text
+                            : Theme.hc-button-text))
                     : Theme.text);
             font-size: Theme.body;
             vertical-alignment: center;
@@ -679,8 +685,6 @@ export component ComboBox inherits Rectangle {
                     y: 4px;
                     width: parent.width - 8px;
                     height: parent.height - 8px;
-                    min-width: 0px;
-                    min-height: 0px;
                     content-width: self.visible-width;
                     content-height: root.popup-content-height;
                     content-y: root.popup-scroll-y;
@@ -904,12 +908,10 @@ export component SettingsCard inherits Rectangle {
     accessible-enabled: root.enabled;
 
     border-radius: root.flat ? 0px : Theme.radius-card;
-    border-width: root.flat
-        ? (Theme.high-contrast && root.clickable && (touch.has-hover || touch.pressed) ? 1px : 0px)
-        : 1px;
+    border-width: root.flat ? (root.clickable ? 1px : 0px) : 1px;
     border-color: Theme.high-contrast && root.clickable && root.enabled && (touch.has-hover || touch.pressed)
         ? (touch.pressed ? Theme.hc-highlight : Theme.hc-hotlight)
-        : Theme.card-elevation-stroke;
+        : (root.flat ? transparent : Theme.card-elevation-stroke);
     background: root.flat
         ? (Theme.high-contrast
             ? Theme.hc-window
@@ -1002,7 +1004,9 @@ export component SettingsCard inherits Rectangle {
                         y: (parent.height - self.height) / 2;
                         source: root.action-icon;
                         size: 16px;
-                        colorize: touch.has-hover && root.enabled ? Theme.text : Theme.text-secondary;
+                        colorize: !root.enabled
+                            ? Theme.text-disabled
+                            : (touch.has-hover ? Theme.text : Theme.text-secondary);
                         animate x { duration: Theme.motion-normal; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
                         animate colorize { duration: Theme.motion-fast; easing: ease-out; }
                     }
@@ -1342,7 +1346,7 @@ export component Segmented inherits Rectangle {
     border-width: Theme.high-contrast ? 1px : 0px;
     border-color: Theme.control-stroke;
     background: root.enabled
-        ? Theme.control-track
+        ? (Theme.high-contrast ? Theme.hc-window : Theme.control-track)
         : (Theme.high-contrast ? Theme.hc-window : Theme.control-track-disabled);
 
     focus := FocusScope {
@@ -1794,7 +1798,6 @@ export component NumberBox inherits HorizontalLayout {
     }
 }
 
-
 // Large selectable card with a radio indicator, used for mutually exclusive
 // modes that benefit from a short description.
 export component ChoiceCard inherits Rectangle {
@@ -1827,7 +1830,7 @@ export component ChoiceCard inherits Rectangle {
     }
 
     border-radius: Theme.radius-card;
-    border-width: root.selected || (Theme.high-contrast && root.enabled && (touch.has-hover || touch.pressed)) ? 2px : 1px;
+    border-width: root.selected ? 2px : 1px;
     border-color: root.selected
         ? Theme.accent
         : (Theme.high-contrast && root.enabled && (touch.has-hover || touch.pressed)
@@ -1926,7 +1929,6 @@ export component ChoiceCard inherits Rectangle {
         }
     }
 }
-
 
 // Borderless button that shows an icon with full keyboard FocusScope support.
 export component IconButton inherits Rectangle {

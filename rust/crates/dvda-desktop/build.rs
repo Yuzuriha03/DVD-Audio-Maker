@@ -168,10 +168,10 @@ fn resource_compiler() -> PathBuf {
     if let Some(path) = compiler_in_path(Path::new("rc.exe")) {
         return path;
     }
-    if let Some(directory) = env::var_os("WindowsSdkVerBinPath") {
-        if let Some(path) = sdk_resource_compiler(&PathBuf::from(directory)) {
-            return path;
-        }
+    if let Some(directory) = env::var_os("WindowsSdkVerBinPath")
+        && let Some((_, path)) = sdk_resource_compiler(&PathBuf::from(directory))
+    {
+        return path;
     }
     let mut roots = Vec::new();
     if let Some(directory) = env::var_os("WindowsSdkDir") {

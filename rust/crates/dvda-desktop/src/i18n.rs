@@ -188,7 +188,7 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "update_available_message" => {
                 "새 버전이 있습니다: {0}. 이 PC용 Windows 설치 프로그램(.exe)을 다운로드할까요?"
             }
-            "update_download" => "설치 프로그램 다운로드",
+            "update_download" => "다운로드",
             "update_later" => "나중에",
             "update_open_failed" => "업데이트 다운로드를 시작할 수 없습니다: {0}",
             "update_none" => "사용 가능한 업데이트가 없습니다.",
@@ -360,7 +360,7 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "update_available_message" => {
                 "发现新版本 {0}。是否下载适用于此电脑的 Windows 安装程序（.exe）？"
             }
-            "update_download" => "下载安装程序",
+            "update_download" => "下载",
             "update_later" => "稍后",
             "update_open_failed" => "无法启动更新下载：{0}",
             "update_none" => "当前没有可用更新。",
@@ -529,7 +529,7 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "update_available_message" => {
                 "發現新版本 {0}。是否下載適用於這台電腦的 Windows 安裝程式（.exe）？"
             }
-            "update_download" => "下載安裝程式",
+            "update_download" => "下載",
             "update_later" => "稍後",
             "update_open_failed" => "無法啟動更新下載：{0}",
             "update_none" => "目前沒有可用更新。",
@@ -706,7 +706,7 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "update_available_message" => {
                 "Version {0} is available. Download the Windows installer (.exe) for this PC?"
             }
-            "update_download" => "Download installer",
+            "update_download" => "Download",
             "update_later" => "Later",
             "update_open_failed" => "Could not start the update download: {0}",
             "update_none" => "No update is available.",
@@ -887,7 +887,7 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "update_available_message" => {
                 "新しいバージョン {0} を利用できます。この PC 用の Windows インストーラー（.exe）をダウンロードしますか？"
             }
-            "update_download" => "インストーラーをダウンロード",
+            "update_download" => "ダウンロード",
             "update_later" => "後で",
             "update_open_failed" => "更新のダウンロードを開始できません：{0}",
             "update_none" => "利用可能な更新はありません。",
