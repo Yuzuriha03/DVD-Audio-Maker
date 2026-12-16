@@ -377,7 +377,12 @@ export component AppWindow inherits Window {
         }
         root.sync-bit-depth();
     }
-    changed bits-value => { root.sync-bit-depth(); }
+    changed bits-value => {
+        root.sync-bit-depth();
+        if root.bits-value != 16 && dither-switch.has-focus && root.content-enabled {
+            shortcut-focus.focus();
+        }
+    }
     changed capacity-index => {
         if root.capacity-index != 2 {
             if !root.busy {
@@ -965,7 +970,7 @@ export component AppWindow inherits Window {
                                         title: root.lookup("dither16", root.language);
                                         description: root.field-help("DVDA_DITHER_16", root.language);
                                         enabled: root.form-enabled && root.active-page == 1 && root.audio-mode != 2 && root.bits-value == 16;
-                                        Switch {
+                                        dither-switch := Switch {
                                             checked <=> root.dither;
                                             enabled: root.form-enabled && root.active-page == 1 && root.audio-mode != 2 && root.bits-value == 16;
                                             accessible-label: root.lookup("dither16", root.language);
