@@ -285,6 +285,18 @@ struct AppState {
 }
 
 impl AppState {
+    // A task can finish while the user is reading the stop-and-exit prompt.
+    // Keep any accepted exit request and unrelated dialogs intact.
+    fn expire_close_prompt(&mut self) -> bool {
+        self.pending_dialogs
+            .retain(|dialog| !matches!(dialog.action, DialogAction::Close));
+        if matches!(self.dialog_action, DialogAction::Close) {
+            self.dialog_action = DialogAction::None;
+            return true;
+        }
+        false
+    }
+
     fn new(lang: Lang, base: Option<AppOptions>, default_profile: DefaultProfileStore) -> Self {
         let (sender, receiver) = std::sync::mpsc::channel();
         Self {
@@ -1376,7 +1388,7 @@ fn cancel_task(state: &SharedState, window: &AppWindow) {
 
 fn finish_task(state: &SharedState, window: &AppWindow, finished: TaskFinished) {
     let lang = state.borrow().lang;
-    {
+    let close_prompt = {
         let mut state_ref = state.borrow_mut();
         state_ref.busy = false;
         state_ref.cancelling = false;
@@ -1397,6 +1409,10 @@ fn finish_task(state: &SharedState, window: &AppWindow, finished: TaskFinished) 
             state_ref.logs.push_status(advice, false);
         }
         state_ref.logs.flush();
+        state_ref.expire_close_prompt()
+    };
+    if close_prompt {
+        window.set_dialog_open(false);
     }
     configure_poll_timer(state, window, false);
     window.set_busy(false);
@@ -2408,6 +2424,30 @@ fn phrase(lang: Lang, zh: &str, hant: &str, en: &str, ja: &str, ko: &str) -> Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn task_completion_retires_only_outstanding_stop_prompts() {
+        let mut state = AppState::new(Lang::En, None, DefaultProfileStore::discover());
+        state.dialog_action = DialogAction::Close;
+        for action in [DialogAction::None, DialogAction::Close] {
+            state.pending_dialogs.push_back(PendingDialog {
+                title: String::new(),
+                message: String::new(),
+                primary: String::new(),
+                secondary: None,
+                action,
+            });
+        }
+        assert!(state.expire_close_prompt());
+        assert!(matches!(state.dialog_action, DialogAction::None));
+        assert_eq!(state.pending_dialogs.len(), 1);
+        assert!(!state.close_when_done);
+        state.dialog_action = DialogAction::Download(String::new());
+        state.close_when_done = true;
+        assert!(!state.expire_close_prompt());
+        assert!(matches!(state.dialog_action, DialogAction::Download(_)));
+        assert!(state.close_when_done);
+    }
 
     #[test]
     fn elapsed_format_handles_long_tasks() {

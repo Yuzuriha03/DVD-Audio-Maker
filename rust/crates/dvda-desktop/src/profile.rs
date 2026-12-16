@@ -172,7 +172,7 @@ impl ProfileForm {
             menu_enabled: window.get_menu_enabled(),
             stills: window.get_stills(),
             tracks_per_page: window.get_tracks_per_page().into(),
-            cover_dim: window.get_cover_dim().into(),
+            cover_dim: window.get_cover_dim_value().to_string(),
             norm_index: window.get_norm_index(),
             font_sc: window.get_font_sc().into(),
             font_jp: window.get_font_jp().into(),
@@ -209,7 +209,6 @@ impl ProfileForm {
             i32::try_from(MENU_COVER_DIM_RANGE.clamped(parse_integer(&self.cover_dim)))
                 .unwrap_or_default();
         window.set_cover_dim_value(cover_dim_int);
-        window.set_cover_dim(self.cover_dim.as_str().into());
         window.set_norm_index(self.norm_index);
         window.set_font_sc(self.font_sc.as_str().into());
         window.set_font_jp(self.font_jp.as_str().into());

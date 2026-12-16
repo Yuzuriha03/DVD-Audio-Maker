@@ -1162,6 +1162,7 @@ dependencies = [
  "serde_json",
  "slint",
  "slint-build",
+ "unicode-segmentation",
 ]
 
 [[package]]

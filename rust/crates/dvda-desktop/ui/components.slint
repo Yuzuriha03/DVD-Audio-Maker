@@ -1564,7 +1564,6 @@ export component FluentSlider inherits HorizontalLayout {
     in property <string> suffix: "%";
     in property <string> label;
     in property <bool> enabled: true;
-    callback edited(int);
 
     property <int> span: max(1, root.maximum - root.minimum);
     property <float> ratio: clamp((root.value - root.minimum) / root.span, 0.0, 1.0);
@@ -1572,11 +1571,7 @@ export component FluentSlider inherits HorizontalLayout {
 
     function set-clamped(next: int) {
         if root.enabled {
-            let clamped = clamp(next, root.minimum, root.maximum);
-            if clamped != root.value {
-                root.value = clamped;
-                root.edited(clamped);
-            }
+            root.value = clamp(next, root.minimum, root.maximum);
         }
     }
 
@@ -2619,6 +2614,8 @@ export struct LogSelection {
     cursor-offset: int,
 }
 
+export enum LogMove { left, right, up, down, line-start, line-end, first, last }
+
 export component LogViewer inherits Rectangle {
     in property <[string]> blocks;
     in property <string> font-family;
@@ -2632,6 +2629,7 @@ export component LogViewer inherits Rectangle {
     callback copy-all();
     callback copy-selection(LogSelection);
     callback hit-test(length, length, bool) -> LogSelection;
+    callback extend-selection(LogSelection, LogMove) -> LogSelection;
     pure callback byte-count(string) -> int;
 
     out property <bool> has-focus: keys.has-focus;
@@ -2643,25 +2641,39 @@ export component LogViewer inherits Rectangle {
     in-out property <length> content-height <=> list.content-height;
     private property <LogSelection> range;
     private property <bool> all-selected;
+    private property <bool> keyboard-selection;
+    private property <bool> awaiting-layout;
     private property <length> max-scroll-x: min(0px, list.visible-width - list.content-width);
     private property <length> max-scroll-y: min(0px, list.visible-height - list.content-height);
 
     public function clear-selection() {
+        root.awaiting-layout = false;
+        root.keyboard-selection = false;
         root.all-selected = false;
         root.range = { anchor-block: 0, anchor-offset: 0, cursor-block: 0, cursor-offset: 0 };
     }
 
     public function follow-bottom() {
         root.clear-selection();
-        if root.blocks.length > 0 {
-            list.ensure-row-visible(root.blocks.length - 1, ScrollBehavior.instant);
-        }
+        // A virtual row can be taller than the viewport. A deferred row seek
+        // would align its top and override the exact bottom offset.
+        root.awaiting-layout = root.blocks.length > 0 && list.content-height <= 0px;
         list.content-y = root.max-scroll-y;
+    }
+
+    changed content-height => {
+        if root.awaiting-layout && root.content-height > 0px {
+            root.awaiting-layout = false;
+            if !root.selecting { list.content-y = root.max-scroll-y; }
+        }
     }
 
     function select-all() {
         root.clear-selection();
         root.all-selected = root.blocks.length > 0;
+        if root.all-selected {
+            root.range = root.extend-selection(root.range, LogMove.last);
+        }
         keys.focus();
         root.scrolled();
     }
@@ -2678,6 +2690,7 @@ export component LogViewer inherits Rectangle {
             word
         );
         if hit.cursor-block < 0 { return; }
+        root.keyboard-selection = false;
         root.all-selected = false;
         if extend {
             root.range = {
@@ -2691,8 +2704,30 @@ export component LogViewer inherits Rectangle {
         }
     }
 
+    function extend-by-key(motion: LogMove) {
+        let next = root.extend-selection(root.range, motion);
+        if root.all-selected || next.cursor-block != root.range.cursor-block {
+            list.ensure-row-visible(next.cursor-block, ScrollBehavior.instant);
+        }
+        root.all-selected = false;
+        root.keyboard-selection = true;
+        root.range = next;
+        root.ensure-visible(ScrollBehavior.instant);
+        root.scrolled();
+    }
+
     function handle-key(event: KeyEvent) -> EventResult {
-        if !root.enabled || event.modifiers.shift { return reject; }
+        if !root.enabled || event.modifiers.alt || event.modifiers.meta { return reject; }
+        if event.modifiers.shift {
+            if event.text == Key.LeftArrow { root.extend-by-key(LogMove.left); }
+            else if event.text == Key.RightArrow { root.extend-by-key(LogMove.right); }
+            else if event.text == Key.UpArrow { root.extend-by-key(LogMove.up); }
+            else if event.text == Key.DownArrow { root.extend-by-key(LogMove.down); }
+            else if event.text == Key.Home { root.extend-by-key(event.modifiers.control ? LogMove.first : LogMove.line-start); }
+            else if event.text == Key.End { root.extend-by-key(event.modifiers.control ? LogMove.last : LogMove.line-end); }
+            else { return reject; }
+            return accept;
+        }
         if event.modifiers.control && (event.text == "a" || event.text == "A") {
             root.select-all();
             return accept;
@@ -2703,6 +2738,7 @@ export component LogViewer inherits Rectangle {
         }
         let page = max(24px, list.visible-height - 32px);
         if event.text == Key.Home {
+            root.awaiting-layout = false;
             if root.blocks.length > 0 { list.ensure-row-visible(0, ScrollBehavior.instant); }
             list.content-y = 0px;
         } else if event.text == Key.End {
@@ -2720,6 +2756,8 @@ export component LogViewer inherits Rectangle {
         } else {
             return reject;
         }
+        // The task page itself can scroll when the toolbar wraps.
+        root.ensure-visible(ScrollBehavior.instant);
         root.scrolled();
         return accept;
     }
@@ -2727,9 +2765,6 @@ export component LogViewer inherits Rectangle {
     changed wrap-lines => { list.content-x = 0px; }
     changed max-scroll-x => {
         if list.content-x < root.max-scroll-x { list.content-x = root.max-scroll-x; }
-    }
-    changed enabled => {
-        if !root.enabled { root.clear-selection(); }
     }
 
     accessible-role: AccessibleRole.list;
@@ -2779,10 +2814,12 @@ export component LogViewer inherits Rectangle {
                 : index < root.range.cursor-block ? self.bytes
                 : index > root.range.cursor-block ? 0 : root.range.cursor-offset;
 
+            private property <bool> keyboard-end: root.keyboard-selection && index == root.range.cursor-block;
             function highlight() {
-                if self.anchor == self.cursor { input.clear-selection(); }
+                if self.anchor == self.cursor && !self.keyboard-end { input.clear-selection(); }
                 else { input.set-selection-offsets(self.anchor, self.cursor); }
             }
+            changed keyboard-end => { self.highlight(); }
             init => { self.highlight(); }
             changed block-index => { self.highlight(); }
             changed anchor => { self.highlight(); }
@@ -2806,6 +2843,18 @@ export component LogViewer inherits Rectangle {
                 selection-foreground-color: Theme.selection-foreground;
                 page-height: list.visible-height;
                 accessible-label: root.label;
+                cursor-position-changed(pos) => {
+                    if parent.keyboard-end {
+                        let x = self.absolute-position.x - list.absolute-position.x + pos.x;
+                        let y = self.absolute-position.y - list.absolute-position.y + pos.y;
+                        let bottom = max(0px, list.visible-height - 2 * root.font-size);
+                        let right = max(0px, list.visible-width - 16px);
+                        list.content-y = clamp(list.content-y + clamp(y, 0px, bottom) - y, root.max-scroll-y, 0px);
+                        if !root.wrap-lines {
+                            list.content-x = clamp(list.content-x + clamp(x, 0px, right) - x, root.max-scroll-x, 0px);
+                        }
+                    }
+                }
                 key-pressed(event) => { root.handle-key(event) }
             }
         }
@@ -2840,7 +2889,6 @@ export component LogViewer inherits Rectangle {
                     root.select-at-pointer(event.modifiers.shift, false);
                     root.scrolled();
                 }
-                if event.kind == PointerEventKind.cancel { root.clear-selection(); }
             }
             moved => {
                 if self.pressed { root.select-at-pointer(true, false); }

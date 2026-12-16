@@ -17,6 +17,7 @@ import {
     IconButton,
     InfoBar,
     LineEdit,
+    LogMove,
     LogSelection,
     LogViewer,
     NavItem,
@@ -35,7 +36,7 @@ import {
     Switch,
 } from "components.slint";
 
-export { LogSelection, Theme, Severity }
+export { LogMove, LogSelection, Theme, Severity }
 
 // A titled group of cards on a settings page.
 component Group inherits VerticalLayout {
@@ -169,6 +170,7 @@ export component AppWindow inherits Window {
     callback copy-log();
     callback copy-log-selection(LogSelection);
     callback log-hit-test(length, length, bool) -> LogSelection;
+    callback extend-log-selection(LogSelection, LogMove) -> LogSelection;
     pure callback log-byte-count(string) -> int;
     callback clear-log();
     callback refresh-logs();
@@ -221,7 +223,6 @@ export component AppWindow inherits Window {
     in-out property <bool> menu-enabled: true;
     in-out property <bool> stills: true;
     in-out property <string> tracks-per-page: "12";
-    in-out property <string> cover-dim: "35";
     in-out property <int> cover-dim-value: 35;
     in-out property <int> norm-index: 0;
     in-out property <string> font-sc: "";
@@ -295,11 +296,15 @@ export component AppWindow inherits Window {
     private property <int> dialog-focused-button: 0;
     private property <bool> dialog-key-focus: false;
 
+    function reset-dialog-choice() {
+        root.dialog-focused-button = root.dialog-destructive && root.dialog-show-secondary ? 1 : 0;
+        root.dialog-key-focus = false;
+    }
+
     public function focus-dialog() {
         message-input.set-selection-offsets(0, 0);
         message-scroll.content-y = 0px;
-        root.dialog-focused-button = root.dialog-destructive && root.dialog-show-secondary ? 1 : 0;
-        root.dialog-key-focus = false;
+        root.reset-dialog-choice();
         dialog-focus.focus();
     }
 
@@ -337,6 +342,24 @@ export component AppWindow inherits Window {
         message-scroll.content-y = -clamp(current + delta, 0px, max_offset);
     }
 
+    function scroll-dialog-key(event: KeyEvent) -> EventResult {
+        if event.modifiers.control || event.modifiers.alt || event.modifiers.meta || event.modifiers.shift {
+            return reject;
+        }
+        if event.text == Key.Home {
+            message-scroll.content-y = 0px;
+        } else if event.text == Key.End {
+            root.scroll-dialog(message-input.preferred-height);
+        } else if event.text == Key.UpArrow || event.text == Key.DownArrow {
+            root.scroll-dialog(event.text == Key.UpArrow ? -36px : 36px);
+        } else if event.text == Key.PageUp || event.text == Key.PageDown {
+            root.scroll-dialog(message-scroll.visible-height * (event.text == Key.PageUp ? -0.85 : 0.85));
+        } else {
+            return reject;
+        }
+        accept
+    }
+
     changed auto-compact => {
         root.pane-override = false;
     }
@@ -348,6 +371,8 @@ export component AppWindow inherits Window {
             root.focus-dialog();
         } else if root.overlay-open {
             nav-toggle.focus-keyboard();
+        } else if log-output.enabled && log-output.has-selection {
+            log-output.focus();
         } else {
             shortcut-focus.focus();
         }
@@ -431,13 +456,19 @@ export component AppWindow inherits Window {
     }
 
     changed overlay-open => {
-        if root.overlay-open && !root.dialog-open { nav-toggle.focus(); }
+        if root.overlay-open && !root.dialog-open {
+            nav-toggle.focus();
+        } else if log-output.enabled && log-output.has-selection {
+            log-output.focus();
+        }
     }
     changed active-page => {
         if !root.dialog-open && !root.nav-focused { shortcut-focus.focus(); }
         root.close-overlay();
         if root.active-page == 3 {
             root.refresh-logs();
+        } else {
+            root.clear-log-selection();
         }
     }
 
@@ -1051,7 +1082,6 @@ export component AppWindow inherits Window {
                                             suffix: "%";
                                             label: root.lookup("cover", root.language);
                                             enabled: root.form-enabled && root.active-page == 2 && root.menu-enabled;
-                                            edited(val) => { root.cover-dim = "\{val}"; }
                                         }
                                     }
                                     StackedCard {
@@ -1144,7 +1174,8 @@ export component AppWindow inherits Window {
                             y: root.active-page == 3 ? 0px : 18px;
                             animate y { duration: Theme.motion-slow; easing: cubic-bezier(0.0, 0.0, 0.0, 1.0); }
                             width: task-scroll.visible-width;
-                            min-height: task-scroll.visible-height;
+                            // Include wrapped toolbars, banners and notices in the outer scroll range.
+                            height: max(task-scroll.visible-height, self.preferred-height);
                             padding-left: root.active-page == 3 ? root.gutter : Theme.page-padding;
                             padding-right: root.active-page == 3 ? root.gutter : Theme.page-padding;
                             padding-top: 24px;
@@ -1304,7 +1335,7 @@ export component AppWindow inherits Window {
                                                 horizontal-stretch: 1;
                                                 min-width: 220px;
                                                 spacing: 4px;
-                                                LineEdit {
+                                                log-search := LineEdit {
                                                     horizontal-stretch: 1;
                                                     min-width: 160px;
                                                     text <=> root.log-query;
@@ -1322,6 +1353,7 @@ export component AppWindow inherits Window {
                                                     label: root.lookup("clear_search", root.language);
                                                     enabled: root.content-enabled && root.active-page == 3 && root.log-query != "";
                                                     clicked => {
+                                                        log-search.focus();
                                                         root.log-query = "";
                                                         root.refresh-logs();
                                                     }
@@ -1374,6 +1406,7 @@ export component AppWindow inherits Window {
                                             copy-all => { root.copy-log(); }
                                             copy-selection(range) => { root.copy-log-selection(range); }
                                             hit-test(x, y, word) => { root.log-hit-test(x, y, word) }
+                                            extend-selection(range, motion) => { root.extend-log-selection(range, motion) }
                                             byte-count(text) => { root.log-byte-count(text) }
                                             font-family: root.mono-font-family;
                                             font-size: 12px;
@@ -1924,7 +1957,7 @@ export component AppWindow inherits Window {
                     root.dialog-dismiss();
                     return accept;
                 }
-                if (event.text == Key.Return || event.text == " ") && !event.repeat {
+                if dialog-focus.has-focus && (event.text == Key.Return || event.text == " ") && !event.repeat {
                     if root.dialog-show-secondary && root.dialog-focused-button == 1 {
                         root.dialog-secondary();
                     } else {
@@ -1932,33 +1965,18 @@ export component AppWindow inherits Window {
                     }
                     return accept;
                 }
-                if event.text == Key.DownArrow {
-                    root.scroll-dialog(36px);
-                    return accept;
-                }
-                if event.text == Key.UpArrow {
-                    root.scroll-dialog(-36px);
-                    return accept;
-                }
-                if event.text == Key.PageDown {
-                    root.scroll-dialog(message-scroll.visible-height * 0.85);
-                    return accept;
-                }
-                if event.text == Key.PageUp {
-                    root.scroll-dialog(-message-scroll.visible-height * 0.85);
-                    return accept;
-                }
+                if root.scroll-dialog-key(event) == accept { return accept; }
                 if event.text == Key.Tab
                     || event.text == Key.Backtab
                     || event.text == Key.LeftArrow
                     || event.text == Key.RightArrow {
+                    if message-input.has-focus {
+                        root.reset-dialog-choice();
+                    } else if root.dialog-show-secondary {
+                        root.dialog-focused-button = root.dialog-focused-button == 0 ? 1 : 0;
+                    }
                     dialog-focus.focus();
                     root.dialog-key-focus = true;
-                    if root.dialog-show-secondary {
-                        root.dialog-focused-button = root.dialog-focused-button == 0 ? 1 : 0;
-                    } else {
-                        root.dialog-focused-button = 0;
-                    }
                     return accept;
                 }
                 reject
@@ -2039,35 +2057,18 @@ export component AppWindow inherits Window {
                                         selection-background-color: Theme.selection-background;
                                         selection-foreground-color: Theme.selection-foreground;
                                         accessible-label: root.dialog-title;
+                                        changed has-focus => {
+                                            if self.has-focus { root.reset-dialog-choice(); }
+                                        }
                                         key-pressed(event) => {
-                                            if event.modifiers.shift || event.modifiers.control || event.modifiers.alt || event.modifiers.meta {
-                                                return reject;
-                                            }
-                                            if event.text == Key.DownArrow {
-                                                root.scroll-dialog(36px);
+                                            // Reading or selecting text must never invoke a dialog action.
+                                            if event.text == Key.Return { return accept; }
+                                            if event.text == " " && !event.modifiers.control
+                                                && !event.modifiers.alt && !event.modifiers.meta {
+                                                root.scroll-dialog(message-scroll.visible-height * (event.modifiers.shift ? -0.85 : 0.85));
                                                 return accept;
                                             }
-                                            if event.text == Key.UpArrow {
-                                                root.scroll-dialog(-36px);
-                                                return accept;
-                                            }
-                                            if event.text == Key.PageDown {
-                                                root.scroll-dialog(message-scroll.visible-height * 0.85);
-                                                return accept;
-                                            }
-                                            if event.text == Key.PageUp {
-                                                root.scroll-dialog(-message-scroll.visible-height * 0.85);
-                                                return accept;
-                                            }
-                                            if event.text == Key.Home {
-                                                message-scroll.content-y = 0px;
-                                                return accept;
-                                            }
-                                            if event.text == Key.End {
-                                                root.scroll-dialog(message-input.preferred-height);
-                                                return accept;
-                                            }
-                                            reject
+                                            root.scroll-dialog-key(event)
                                         }
                                     }
                                 }

@@ -2,43 +2,31 @@
 //! endpoint blocks can be recycled without changing the selected text.
 
 use slint::{ComponentHandle, Model, SharedString};
+use unicode_segmentation::UnicodeSegmentation;
 
-use crate::{AppWindow, LogSelection};
+use crate::{AppWindow, LogMove, LogSelection};
 
 // Slint 1.19 exposes glyph hit testing through its renderer. Keep this
 // version-specific bridge here so wrapping, fallback fonts and DPI use
 // exactly the same layout as the read-only text displayed in the list.
 mod hit_test {
-    use super::{AppWindow, ComponentHandle, LogSelection, Model};
+    use super::{AppWindow, ComponentHandle, LogMove, LogSelection, Model};
     use slint::private_unstable_api::re_exports::{
-        ItemRc, ItemWeak, LogicalPoint, TextInput, VRc, WindowInner,
+        ItemRc, ItemWeak, LogicalPoint, TextCursorAffinity, TextInput, VRc, WindowInner,
     };
-    use std::{cell::RefCell, ops::ControlFlow};
+    use std::{cell::RefCell, ops::ControlFlow, rc::Rc};
 
     pub(super) fn bind(window: &AppWindow) {
         let weak = window.as_weak();
-        let last = RefCell::new(ItemWeak::default());
+        let last = Rc::new(RefCell::new(ItemWeak::default()));
+        let last_hit = Rc::clone(&last);
         window.on_log_hit_test(move |x, y, word| {
             let Some(window) = weak.upgrade() else {
                 return LogSelection::default();
             };
             let point = LogicalPoint::new(x, y);
-            let cached = last.borrow().upgrade();
-            if let Some(item) = cached
-                && let Some(hit) = locate(&window, &item, point, word)
-            {
-                return hit;
-            }
-
-            let root = WindowInner::from_pub(window.window()).window_item_rc();
-            root.and_then(|root| {
-                root.visit_descendants(|item| {
-                    if let Some(hit) = locate(&window, item, point, word) {
-                        last.replace(item.downgrade());
-                        return ControlFlow::Break(hit);
-                    }
-                    ControlFlow::Continue(())
-                })
+            find_input(&window, &last_hit, |item| {
+                locate(&window, item, point, word)
             })
             .unwrap_or(LogSelection {
                 anchor_block: -1,
@@ -46,6 +34,79 @@ mod hit_test {
                 ..Default::default()
             })
         });
+
+        let weak = window.as_weak();
+        window.on_extend_log_selection(move |mut range, motion| {
+            let Some(window) = weak.upgrade() else {
+                return range;
+            };
+            let target = if window.get_wrap_log() && matches!(motion, LogMove::Up | LogMove::Down) {
+                find_input(&window, &last, |item| wrapped_line(item, &range, motion))
+            } else {
+                None
+            };
+            let blocks = window.get_log_blocks();
+            if let Some((block, offset)) =
+                target.or_else(|| super::move_cursor(&blocks, &range, motion))
+            {
+                range.cursor_block = block;
+                range.cursor_offset = offset;
+            }
+            range
+        });
+    }
+
+    fn find_input<T>(
+        window: &AppWindow,
+        last: &RefCell<ItemWeak>,
+        inspect: impl Fn(&ItemRc) -> Option<T>,
+    ) -> Option<T> {
+        if let Some(item) = last.borrow().upgrade()
+            && let Some(result) = inspect(&item)
+        {
+            return Some(result);
+        }
+        let root = WindowInner::from_pub(window.window()).window_item_rc()?;
+        root.visit_descendants(|item| {
+            if let Some(result) = inspect(item) {
+                last.replace(item.downgrade());
+                return ControlFlow::Break(result);
+            }
+            ControlFlow::Continue(())
+        })
+    }
+
+    // Soft wraps have no newline in the model. Use the renderer to find the
+    // neighbouring visual line, falling back to model coordinates at block edges.
+    fn wrapped_line(item: &ItemRc, range: &LogSelection, motion: LogMove) -> Option<(i32, i32)> {
+        let input = item.downcast::<TextInput>()?;
+        let input = input.as_pin_ref();
+        let index = VRc::borrow_pin(item.item_tree()).as_ref().subtree_index();
+        if input.single_line()
+            || !input.read_only()
+            || index != usize::try_from(range.cursor_block).ok()?
+            || !item.is_visible()
+        {
+            return None;
+        }
+        let adapter = item.window_adapter()?;
+        let caret = adapter.renderer().text_input_cursor_rect_for_byte_offset(
+            input,
+            item,
+            usize::try_from(range.cursor_offset).ok()?,
+            TextCursorAffinity::NextCharacter,
+        );
+        let mut target = caret.center();
+        target.y += if motion == LogMove::Up {
+            -caret.height()
+        } else {
+            caret.height()
+        };
+        if target.y < 0.0 || target.y >= item.geometry().height() {
+            return None;
+        }
+        let offset = input.byte_offset_for_position(target, &adapter, item).0;
+        Some((range.cursor_block, i32::try_from(offset).ok()?))
     }
 
     fn locate(
@@ -101,6 +162,66 @@ mod hit_test {
 pub(crate) fn bind(window: &AppWindow) {
     hit_test::bind(window);
     window.on_log_byte_count(|text| i32::try_from(text.len()).unwrap_or(i32::MAX));
+}
+
+// Each block boundary represents exactly one newline in the filtered view.
+// Only the cursor moves: the anchor may be hundreds of virtual rows away.
+fn move_cursor(
+    blocks: &impl Model<Data = SharedString>,
+    range: &LogSelection,
+    motion: LogMove,
+) -> Option<(i32, i32)> {
+    let index = usize::try_from(range.cursor_block).ok()?;
+    let offset = usize::try_from(range.cursor_offset).ok()?;
+    let text = blocks.row_data(index)?;
+    let (before, after) = text.split_at_checked(offset)?;
+    let (block, next) = match motion {
+        LogMove::First => (0, 0),
+        LogMove::Last => {
+            let last = blocks.row_count().checked_sub(1)?;
+            (last, blocks.row_data(last)?.len())
+        }
+        LogMove::Left if before.is_empty() => {
+            let prev = index.checked_sub(1)?;
+            (prev, blocks.row_data(prev)?.len())
+        }
+        LogMove::Right if after.is_empty() => {
+            blocks.row_data(index + 1)?;
+            (index + 1, 0)
+        }
+        LogMove::Left => (index, before.grapheme_indices(true).next_back()?.0),
+        LogMove::Right => (index, offset + after.graphemes(true).next()?.len()),
+        LogMove::LineStart => (index, line_start(before)),
+        LogMove::LineEnd => (index, offset + after.find('\n').unwrap_or(after.len())),
+        LogMove::Up | LogMove::Down => {
+            let start = line_start(before);
+            let column = before[start..].graphemes(true).count();
+            let (row, target) = if motion == LogMove::Up {
+                if start > 0 {
+                    (index, line_start(&before[..start - 1]))
+                } else {
+                    let prev = index.checked_sub(1)?;
+                    (prev, line_start(&blocks.row_data(prev)?))
+                }
+            } else if let Some(end) = after.find('\n') {
+                (index, offset + end + 1)
+            } else {
+                (index + 1, 0)
+            };
+            let target_text = blocks.row_data(row)?;
+            let line = target_text.get(target..)?.split('\n').next()?;
+            let skip = line
+                .grapheme_indices(true)
+                .nth(column)
+                .map_or(line.len(), |(byte, _)| byte);
+            (row, target + skip)
+        }
+    };
+    Some((i32::try_from(block).ok()?, i32::try_from(next).ok()?))
+}
+
+fn line_start(before: &str) -> usize {
+    before.rfind('\n').map_or(0, |newline| newline + 1)
 }
 
 pub(crate) fn selected_text(
@@ -183,6 +304,33 @@ mod tests {
         assert!(selected_text(&blocks, &newline).is_none());
     }
 
+    #[test]
+    fn keyboard_moves_by_grapheme_across_block_boundaries() {
+        let blocks = VecModel::from(vec!["中文\ne\u{301}🎵".into(), "🎧Z\nlast".into()]);
+        let mut range = LogSelection {
+            anchor_offset: 7,
+            cursor_offset: 7,
+            ..Default::default()
+        };
+        for (motion, selected) in [
+            (LogMove::Right, "e\u{301}"),
+            (LogMove::Right, "e\u{301}🎵"),
+            (LogMove::Right, "e\u{301}🎵\n"),
+            (LogMove::Right, "e\u{301}🎵\n🎧"),
+            (LogMove::Up, "e\u{301}"),
+            (LogMove::Down, "e\u{301}🎵\n🎧"),
+            (LogMove::Left, "e\u{301}🎵\n"),
+            (LogMove::Left, "e\u{301}🎵"),
+            (LogMove::First, "中文\n"),
+            (LogMove::Last, "e\u{301}🎵\n🎧Z\nlast"),
+        ] {
+            (range.cursor_block, range.cursor_offset) =
+                move_cursor(&blocks, &range, motion).unwrap();
+            assert_eq!(selected_text(&blocks, &range).as_deref(), Some(selected));
+        }
+        assert_eq!(move_cursor(&blocks, &range, LogMove::Right), None);
+    }
+
     struct TestPlatform(Rc<MinimalSoftwareWindow>);
 
     impl Platform for TestPlatform {
@@ -232,23 +380,68 @@ mod tests {
         });
     }
 
-    fn copy(window: &slint::Window) {
-        for key in [Key::Control.into(), SharedString::from("c")] {
-            window.dispatch_event(WindowEvent::KeyPressed { text: key });
+    fn shortcut(window: &slint::Window, modifier: Key, key: impl Into<SharedString>) {
+        let keys: [SharedString; 2] = [modifier.into(), key.into()];
+        for text in &keys {
+            window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
         }
-        for key in [SharedString::from("c"), Key::Control.into()] {
-            window.dispatch_event(WindowEvent::KeyReleased { text: key });
+        for text in keys.into_iter().rev() {
+            window.dispatch_event(WindowEvent::KeyReleased { text });
         }
     }
 
-    #[test]
-    fn dragging_across_rows_32_and_33_copies_both_directions() {
+    fn copy(window: &slint::Window) {
+        shortcut(window, Key::Control, "c");
+    }
+
+    fn log_window() -> (AppWindow, Rc<MinimalSoftwareWindow>) {
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         platform::set_platform(Box::new(TestPlatform(window.clone()))).unwrap();
         let app = AppWindow::new().unwrap();
         app.global::<crate::Theme>().set_animations_enabled(false);
         app.set_active_page(3);
         bind(&app);
+        (app, window)
+    }
+
+    #[test]
+    fn shift_down_selects_a_visual_line_in_a_wrapped_block() {
+        let (app, window) = log_window();
+        let text = "this line wraps ".repeat(100);
+        let block = SharedString::from(text.as_str());
+        app.set_log_blocks(Rc::new(VecModel::from(vec![block])).into());
+        app.set_wrap_log(true);
+        app.show().unwrap();
+        window.set_size(PhysicalSize::new(1200, 900));
+        draw(&window);
+        let (origin, _) = block_origin(&app, "this line wraps");
+        let point = LogicalPosition::new(origin.x + 0.5, origin.y + 4.0);
+        drag(app.window(), point, point);
+        shortcut(app.window(), Key::Shift, Key::DownArrow);
+        draw(&window);
+        assert!(app.invoke_log_selection_active());
+        app.set_dialog_open(true);
+        draw(&window);
+        app.set_dialog_open(false);
+        draw(&window);
+        assert!(app.invoke_log_selection_active());
+        let selection = Rc::new(RefCell::new(None));
+        app.on_copy_log_selection({
+            let selection = Rc::clone(&selection);
+            move |range| {
+                selection.replace(Some(range));
+            }
+        });
+        copy(app.window());
+        let range = selection.take().unwrap();
+        let end = usize::try_from(range.cursor_offset).unwrap();
+        assert!(end > 0 && end < text.len());
+        app.hide().unwrap();
+    }
+
+    #[test]
+    fn dragging_across_rows_32_and_33_copies_both_directions() {
+        let (app, window) = log_window();
         let lines: Vec<_> = (1..=320).map(|i| format!("row {i:03}")).collect();
         let blocks: Vec<SharedString> = lines
             .chunks(32)
@@ -282,6 +475,25 @@ mod tests {
             app.invoke_clear_log_selection();
             assert!(!app.invoke_log_selection_active());
         }
+        // Place the cursor just before row 33 and select across the virtual
+        // boundary in both directions, including the separator.
+        let point = LogicalPosition::new(boundary.x + 0.5, boundary.y + 0.5 * line);
+        drag(app.window(), point, point);
+        for (arrow, expected) in [
+            (Key::LeftArrow, Some("\n")),
+            (Key::LeftArrow, Some("2\n")),
+            (Key::RightArrow, Some("\n")),
+            (Key::RightArrow, None),
+            (Key::RightArrow, Some("r")),
+        ] {
+            shortcut(app.window(), Key::Shift, arrow);
+            draw(&window);
+            copy(app.window());
+            assert_eq!(copied.take().as_deref(), expected);
+        }
+        app.invoke_clear_log_selection();
+        app.invoke_set_log_scroll_offset(height - 80.0);
+        draw(&window);
         // The first block now leaves the list while the pointer is held.
         let button = PointerEventButton::Left;
         app.window().dispatch_event(WindowEvent::PointerPressed {
