@@ -279,6 +279,7 @@ export component AppWindow inherits Window {
     property <bool> form-enabled: !root.busy && root.content-enabled;
     property <bool> show-command-bar: root.busy || (root.active-page != 4 && root.active-page != 5);
     private property <bool> log-paused: !root.live-log || root.log-autoscroll-paused;
+    private property <bool> log-bottom-requested;
     private property <int> display-kind: root.cleaning ? 1 : root.status-kind;
     property <string> state-label: root.cleaning ? root.lookup("cleaning",root.language) : root.cancelling
         ? root.lookup("state_stopping", root.language)
@@ -321,10 +322,12 @@ export component AppWindow inherits Window {
     }
 
     public function set-log-scroll-offset(offset: length) {
+        root.log-bottom-requested = false;
         log-output.content-y = -max(0px, min(root.log-max-scroll(), offset));
     }
 
     public function scroll-log-to-bottom() {
+        root.log-bottom-requested = true;
         log-output.follow-bottom();
     }
 
@@ -1412,6 +1415,7 @@ export component AppWindow inherits Window {
                                             font-size: 12px;
                                             label: root.lookup("log_section", root.language);
                                             wrap-lines: root.wrap-log;
+                                            follow-tail: root.log-bottom-requested && root.active-page == 3 && !root.log-paused;
                                             copy-label: root.lookup("edit_copy", root.language);
                                             select-all-label: root.lookup("edit_select_all", root.language);
                                             scrolled => { root.log-scrolled(); }

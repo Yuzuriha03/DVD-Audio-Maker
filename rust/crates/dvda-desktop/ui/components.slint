@@ -2616,12 +2616,12 @@ export struct LogSelection {
 
 export enum LogMove { left, right, up, down, line-start, line-end, first, last }
 
-export component LogViewer inherits Rectangle {
+export component LogViewer inherits TouchArea {
     in property <[string]> blocks;
+    in property <bool> follow-tail;
     in property <string> font-family;
     in property <length> font-size: 12px;
     in property <bool> wrap-lines: false;
-    in property <bool> enabled: true;
     in property <string> label;
     in property <string> copy-label: @tr("Copy");
     in property <string> select-all-label: @tr("Select All");
@@ -2642,12 +2642,11 @@ export component LogViewer inherits Rectangle {
     private property <LogSelection> range;
     private property <bool> all-selected;
     private property <bool> keyboard-selection;
-    private property <bool> awaiting-layout;
     private property <length> max-scroll-x: min(0px, list.visible-width - list.content-width);
     private property <length> max-scroll-y: min(0px, list.visible-height - list.content-height);
+    private property <length> measured-bottom;
 
     public function clear-selection() {
-        root.awaiting-layout = false;
         root.keyboard-selection = false;
         root.all-selected = false;
         root.range = { anchor-block: 0, anchor-offset: 0, cursor-block: 0, cursor-offset: 0 };
@@ -2657,14 +2656,27 @@ export component LogViewer inherits Rectangle {
         root.clear-selection();
         // A virtual row can be taller than the viewport. A deferred row seek
         // would align its top and override the exact bottom offset.
-        root.awaiting-layout = root.blocks.length > 0 && list.content-height <= 0px;
         list.content-y = root.max-scroll-y;
     }
 
-    changed content-height => {
-        if root.awaiting-layout && root.content-height > 0px {
-            root.awaiting-layout = false;
-            if !root.selecting { list.content-y = root.max-scroll-y; }
+    // ListView refines its height estimate as it measures virtual rows.
+    // Follow the measured bottom even if the last batch has already arrived.
+    changed max-scroll-y => {
+        root.measured-bottom = root.max-scroll-y;
+        if root.follow-tail && !root.selecting && list.content-y != root.max-scroll-y {
+            list.content-y = root.max-scroll-y;
+        }
+    }
+
+    // Fluent's arrow buttons and wheel over the scrollbar change content-y
+    // without emitting ListView.scrolled. Ignore changes during remeasurement.
+    changed content-y => {
+        if root.has-hover && !root.selecting && root.max-scroll-y < 0px
+            && root.mouse-x >= list.x + pointer.width && root.mouse-x < list.x + list.width
+            && root.mouse-y >= list.y && root.mouse-y < list.y + pointer.height
+            && root.measured-bottom == root.max-scroll-y
+            && (!root.follow-tail || root.content-y != root.max-scroll-y) {
+            root.scrolled();
         }
     }
 
@@ -2738,7 +2750,6 @@ export component LogViewer inherits Rectangle {
         }
         let page = max(24px, list.visible-height - 32px);
         if event.text == Key.Home {
-            root.awaiting-layout = false;
             if root.blocks.length > 0 { list.ensure-row-visible(0, ScrollBehavior.instant); }
             list.content-y = 0px;
         } else if event.text == Key.End {
@@ -2773,27 +2784,25 @@ export component LogViewer inherits Rectangle {
     forward-focus: keys;
     horizontal-stretch: 1;
     vertical-stretch: 1;
-    border-radius: Theme.radius-control;
-    border-width: 1px;
-    border-color: !root.enabled
-        ? (Theme.high-contrast ? Theme.hc-disabled : Theme.control-stroke)
-        : (Theme.high-contrast && root.has-focus ? Theme.hc-highlight : Theme.control-stroke);
-    background: !root.enabled
-        ? (Theme.high-contrast ? Theme.hc-window : Theme.card-secondary)
-        : (Theme.high-contrast
-            ? Theme.hc-window
-            : (root.has-focus ? Theme.card-solid : Theme.control));
+    clicked => { root.clear-selection(); keys.focus(); }
+
+    Rectangle {
+        border-radius: Theme.radius-control;
+        border-width: 1px;
+        border-color: !root.enabled
+            ? (Theme.high-contrast ? Theme.hc-disabled : Theme.control-stroke)
+            : (Theme.high-contrast && root.has-focus ? Theme.hc-highlight : Theme.control-stroke);
+        background: !root.enabled
+            ? (Theme.high-contrast ? Theme.hc-window : Theme.card-secondary)
+            : (Theme.high-contrast
+                ? Theme.hc-window
+                : (root.has-focus ? Theme.card-solid : Theme.control));
+    }
 
     keys := FocusScope {
         enabled: root.enabled;
         key-pressed(event) => { root.handle-key(event) }
     }
-    TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: root.enabled ? MouseCursor.text : MouseCursor.default;
-        clicked => { root.clear-selection(); keys.focus(); }
-    }
-
     list := ListView {
         x: 12px;
         y: 12px;
@@ -2916,9 +2925,9 @@ export component LogViewer inherits Rectangle {
     }
 
     Rectangle {
-        x: parent.border-radius;
+        x: Theme.radius-control;
         y: parent.height - self.height;
-        width: max(0px, parent.width - 2 * parent.border-radius);
+        width: max(0px, parent.width - 2 * Theme.radius-control);
         height: 2px;
         border-radius: 1px;
         background: root.has-focus && root.enabled ? Theme.accent : transparent;

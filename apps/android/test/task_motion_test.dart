@@ -370,6 +370,41 @@ void main() {
     },
   );
 
+  testWidgets(
+    'log follows the last line when the viewport narrows and rows wrap',
+    (tester) async {
+      final rows = List.generate(80, (i) => 'Track $i ${'audio ' * 6}');
+      await tester.pumpWidget(_panel(rows.join('\n')));
+      await tester.pumpAndSettle();
+      final scroll = tester.widget<ListView>(find.byType(ListView)).controller!;
+      expect(scroll.position.extentAfter, 0);
+
+      await tester.binding.setSurfaceSize(const Size(320, 600));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpAndSettle();
+      expect(scroll.position.extentAfter, 0);
+      rows.add('Last');
+      await tester.pumpWidget(_panel(rows.join('\n')));
+      await tester.pumpAndSettle();
+      expect(scroll.position.extentAfter, 0);
+      expect(find.text('Last'), findsOneWidget);
+
+      scroll.jumpTo(40);
+      await tester.binding.setSurfaceSize(const Size(600, 600));
+      await tester.pumpAndSettle();
+      rows.add('Next');
+      await tester.pumpWidget(_panel(rows.join('\n')));
+      await tester.pumpAndSettle();
+      expect(scroll.offset, 40);
+
+      scroll.jumpTo(scroll.position.maxScrollExtent);
+      rows.addAll(List.filled(40, 'long message ' * 10));
+      await tester.pumpWidget(_panel(rows.join('\n')));
+      await tester.pumpAndSettle();
+      expect(scroll.position.extentAfter, 0);
+    },
+  );
+
   testWidgets('full-screen toolbar enters once above the live filtered log', (
     tester,
   ) async {

@@ -68,6 +68,7 @@ struct LogScrollTracker {
     last_offset: f32,
     hold_offset: Option<f32>,
     hold_until: Option<Instant>,
+    pending_wheel_bottom: Option<f32>,
 }
 
 impl LogScrollTracker {
@@ -76,18 +77,18 @@ impl LogScrollTracker {
             last_offset: 0.0,
             hold_offset: None,
             hold_until: None,
+            pending_wheel_bottom: None,
         }
     }
 
     fn reset(&mut self) {
-        self.last_offset = 0.0;
-        self.hold_offset = None;
-        self.hold_until = None;
+        *self = Self::new();
     }
 
     fn clear_hold(&mut self) {
         self.hold_offset = None;
         self.hold_until = None;
+        self.pending_wheel_bottom = None;
     }
 
     fn is_at_bottom(offset: f32, max_scroll: f32) -> bool {
@@ -95,20 +96,32 @@ impl LogScrollTracker {
             || (max_scroll - offset) <= LOG_SCROLL_BOTTOM_TOLERANCE
     }
 
-    fn observe(&mut self, current_offset: f32, max_scroll: f32, now: Instant) {
-        let max_scroll = max_scroll.max(0.0);
-        let current = current_offset.clamp(0.0, max_scroll);
-        if self.hold_until.is_some_and(|deadline| now >= deadline) {
+    fn user_scrolled(&mut self, offset: f32, max_scroll: f32, now: Instant) {
+        self.last_offset = offset.clamp(0.0, max_scroll.max(0.0));
+        if Self::is_at_bottom(self.last_offset, max_scroll) {
             self.clear_hold();
+            // Slint may signal a wheel event before its first animation frame.
+            self.pending_wheel_bottom = Some(max_scroll);
+        } else {
+            self.pending_wheel_bottom = None;
+            self.hold_offset = Some(self.last_offset);
+            self.hold_until = Some(now + LOG_SCROLL_HOLD_DURATION);
         }
-        if (current - self.last_offset).abs() > LOG_SCROLL_CHANGE_EPSILON {
-            self.last_offset = current;
-            if Self::is_at_bottom(current, max_scroll) {
-                self.clear_hold();
-            } else {
-                self.hold_offset = Some(current);
-                self.hold_until = Some(now + LOG_SCROLL_HOLD_DURATION);
-            }
+    }
+
+    fn observe(&mut self, offset: f32, max_scroll: f32, now: Instant) {
+        // Virtual rows can move during layout. Only sample a delayed wheel
+        // movement once, and only if the measured scroll range stayed stable.
+        self.last_offset = offset.clamp(0.0, max_scroll.max(0.0));
+        let wheel_bottom = self.pending_wheel_bottom.take();
+        if Self::is_at_bottom(self.last_offset, max_scroll)
+            || self.hold_until.is_some_and(|deadline| now >= deadline)
+        {
+            self.clear_hold();
+        } else if let Some(bottom) = wheel_bottom
+            && (bottom - max_scroll).abs() <= LOG_SCROLL_CHANGE_EPSILON
+        {
+            self.user_scrolled(offset, max_scroll, now);
         }
     }
 
@@ -130,6 +143,7 @@ impl LogScrollTracker {
     }
 
     fn record_programmatic_offset(&mut self, offset: f32) {
+        self.pending_wheel_bottom = None;
         self.last_offset = offset.max(0.0);
     }
 }
@@ -1576,27 +1590,43 @@ fn handle_log_scrolled(state: &SharedState, window: &AppWindow) {
         state_ref.pending_log_scroll_sync = None;
         state_ref.log_scroll_sync_timer.stop();
     }
-    observe_log_scroll(state, window);
+    if !window.get_live_log() {
+        return;
+    }
+    let offset = window.invoke_log_scroll_offset();
+    let max_scroll = window.invoke_log_max_scroll();
+    state
+        .borrow_mut()
+        .log_scroll
+        .user_scrolled(offset, max_scroll, Instant::now());
+    sync_log_pause(state, window);
 }
 
 fn observe_log_scroll(state: &SharedState, window: &AppWindow) {
-    let sync_pending = state.borrow().pending_log_scroll_sync.is_some();
     if !window.get_live_log()
         || window.get_active_page() != 3
         || window.get_log_blocks().row_count() == 0
-        || sync_pending
+        || state.borrow().pending_log_scroll_sync.is_some()
     {
         return;
     }
-    let current = window.invoke_log_scroll_offset();
-    let max_scroll = window.invoke_log_max_scroll();
-    let hold_active = {
-        let mut state_ref = state.borrow_mut();
-        state_ref
+    let needs_position = {
+        let data = state.borrow();
+        data.log_scroll.hold_until.is_some() || data.log_scroll.pending_wheel_bottom.is_some()
+    };
+    if needs_position {
+        let current = window.invoke_log_scroll_offset();
+        let max_scroll = window.invoke_log_max_scroll();
+        state
+            .borrow_mut()
             .log_scroll
             .observe(current, max_scroll, Instant::now());
-        state_ref.log_scroll.hold_until.is_some()
-    };
+    }
+    sync_log_pause(state, window);
+}
+
+fn sync_log_pause(state: &SharedState, window: &AppWindow) {
+    let hold_active = state.borrow().log_scroll.hold_until.is_some();
     let paused = hold_active || window.invoke_log_selection_active();
     if paused != window.get_log_autoscroll_paused() {
         window.set_log_autoscroll_paused(paused);
@@ -2612,6 +2642,32 @@ mod tests {
     }
 
     #[test]
+    fn log_layout_changes_do_not_pause_or_extend_auto_scroll() {
+        let start = Instant::now();
+        let mut tracker = LogScrollTracker::new();
+        tracker.record_programmatic_offset(688.0);
+        tracker.observe(779.0, 960.0, start);
+        assert_eq!(
+            tracker.action_for_update(true, start),
+            LogScrollAction::FollowBottom
+        );
+
+        tracker.user_scrolled(960.0, 960.0, start);
+        tracker.observe(900.0, 1100.0, start);
+        assert!(tracker.hold_until.is_none());
+
+        // A wheel animation changes the offset after the event, at the same height.
+        tracker.user_scrolled(1100.0, 1100.0, start);
+        tracker.observe(900.0, 1100.0, start);
+        let deadline = start + LOG_SCROLL_HOLD_DURATION;
+        assert_eq!(tracker.hold_until, Some(deadline));
+        tracker.observe(850.0, 1200.0, start + Duration::from_secs(9));
+        assert_eq!(tracker.hold_until, Some(deadline));
+        tracker.observe(850.0, 1200.0, deadline);
+        assert!(tracker.hold_until.is_none());
+    }
+
+    #[test]
     fn log_scroll_holds_ten_seconds_and_resumes_after_expiry() {
         let start = Instant::now();
         let mut tracker = LogScrollTracker::new();
@@ -2622,7 +2678,7 @@ mod tests {
         );
 
         // User scrolls up to review earlier output.
-        tracker.observe(220.0, 600.0, start);
+        tracker.user_scrolled(220.0, 600.0, start);
         match tracker.action_for_update(true, start + Duration::from_secs(5)) {
             LogScrollAction::HoldAt(offset) => assert!((offset - 220.0).abs() < 0.01),
             other => panic!("expected HoldAt(220.0), got {other:?}"),
@@ -2649,21 +2705,21 @@ mod tests {
         let mut tracker = LogScrollTracker::new();
         tracker.record_programmatic_offset(800.0);
 
-        tracker.observe(300.0, 800.0, start);
+        tracker.user_scrolled(300.0, 800.0, start);
         assert!(matches!(
             tracker.action_for_update(true, start + Duration::from_secs(1)),
             LogScrollAction::HoldAt(_)
         ));
 
         // Continued dragging updates the held position and refreshes the 10s window.
-        tracker.observe(180.0, 800.0, start + Duration::from_secs(3));
+        tracker.user_scrolled(180.0, 800.0, start + Duration::from_secs(3));
         match tracker.action_for_update(true, start + Duration::from_secs(11)) {
             LogScrollAction::HoldAt(offset) => assert!((offset - 180.0).abs() < 0.01),
             other => panic!("expected refreshed HoldAt(180.0), got {other:?}"),
         }
 
         // Dragging back to the bottom (within tolerance) resumes live follow immediately.
-        tracker.observe(797.5, 800.0, start + Duration::from_secs(12));
+        tracker.user_scrolled(797.5, 800.0, start + Duration::from_secs(12));
         assert_eq!(
             tracker.action_for_update(true, start + Duration::from_secs(12)),
             LogScrollAction::FollowBottom

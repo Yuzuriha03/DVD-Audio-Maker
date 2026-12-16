@@ -168,36 +168,27 @@ class _LogLines extends StatefulWidget {
 
 class _LogLinesState extends State<_LogLines> {
   final _scroll = ScrollController(keepScrollOffset: false);
+  bool _followTail = true;
 
   @override
   void initState() {
     super.initState();
-    _jumpToEnd();
-  }
-
-  void _jumpToEnd() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_scroll.hasClients) {
-        return;
-      }
-      final position = _scroll.position;
-      if (!position.isScrollingNotifier.value && position.extentAfter > 0) {
-        position.jumpTo(position.maxScrollExtent);
-      }
+    // Remember the reader's position before wrapping or appending changes
+    // the estimated height of the virtual list.
+    _scroll.addListener(() {
+      _followTail = _scroll.position.extentAfter <= 120;
     });
   }
 
-  @override
-  void didUpdateWidget(covariant _LogLines oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    final previous = oldWidget.view;
-    final changed =
-        previous.rowCount != widget.view.rowCount ||
-        !identical(previous.rows, widget.view.rows);
-    if (changed &&
-        (!_scroll.hasClients || _scroll.position.extentAfter <= 120)) {
-      _jumpToEnd();
+  bool _onMetricsChanged(ScrollMetricsNotification notification) {
+    if (notification.depth != 0 || !_scroll.hasClients) return false;
+    final position = _scroll.position;
+    if (position.extentAfter == 0) {
+      _followTail = true;
+    } else if (_followTail && !position.isScrollingNotifier.value) {
+      position.jumpTo(position.maxScrollExtent);
     }
+    return false;
   }
 
   @override
@@ -213,12 +204,15 @@ class _LogLinesState extends State<_LogLines> {
     return Scrollbar(
       controller: _scroll,
       child: SelectionArea(
-        child: ListView.builder(
-          controller: _scroll,
-          shrinkWrap: !widget.expand && widget.view.rowCount <= 16,
-          padding: widget.contentPadding,
-          itemCount: widget.view.rowCount,
-          itemBuilder: (context, index) => Text(rows[index], style: style),
+        child: NotificationListener<ScrollMetricsNotification>(
+          onNotification: _onMetricsChanged,
+          child: ListView.builder(
+            controller: _scroll,
+            shrinkWrap: !widget.expand && widget.view.rowCount <= 16,
+            padding: widget.contentPadding,
+            itemCount: widget.view.rowCount,
+            itemBuilder: (context, index) => Text(rows[index], style: style),
+          ),
         ),
       ),
     );

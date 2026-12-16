@@ -4,117 +4,87 @@
 
 ### 中文
 
-**Windows 版**
+从 v1.3.2 升级后，制作进度更清楚，长任务的日志也可以从头查到尾。
 
-- 长任务的日志从首行到末行都能查看和搜索。可用鼠标或按住 Shift 配合方向键跨行、跨屏连续选择，复制时保留换行和完整字符。导出详细日志时保留发起操作时的任务记录，写入不完整时会提示。
-- 修复小窗口和高 DPI 下的布局、滚动和焦点问题。调整位深或折叠设置时会保留已输入的值并正确移动焦点。对话框打开时，键盘操作只作用于对话框，任务完成后会自动关闭过期的停止确认框。
-- 程序目录只读时，设置和日志自动保存到 `%LOCALAPPDATA%\DVD-Audio-Maker`。关闭更新检查窗口会取消请求，超时和限流提示会跟随界面语言。
-- 主窗口改用 Mica Alt 系统背景质感，修复窗口最大化时标题栏按钮悬停区域的颜色溢出，并确保主题切换后 Slint 全局配色、系统对比度模式与版本徽章对比度始终保持一致。
-- 全面支持实时跟随 Windows 系统主题色：读取 `Explorer\Accent\AccentPalette` 7 阶色板（缺省回退 `DWM\AccentColor` 与 Win11 蓝）并监听 `WM_DWMCOLORIZATIONCOLORCHANGED` 实现免重启实时切换；替换 Slint 内置写死蓝色的 `Button`、`Switch`、`LineEdit`、`ComboBox`、`Spinner` 为绑定实时强调色与 WCAG 2.1 对比度前景色的 WinUI 3 Fluent 2 控件，同步覆盖日志选区高亮、导航激活条、分段控件、滑块、进度条与徽章（完整保留高对比度模式覆盖）。
-- 重排桌面应用图标使光盘圆心严格居中，将盘面高光升级为平滑无接缝的纯白羽化各向异性光学光泽（同步更新 `svg`、`png` 与 10 帧 `ico`）；新增纯 Rust 实时 2×2 超采样动态图标渲染器，使主窗口标题栏/任务栏、关于页大图标及许可证窗口图标随 Windows 主题色与深浅/高对比度模式即时变色，并根据背景亮度自动维持声波条高对比度。
-- 消除对话框回调重入崩溃风险，支持确认对话框顺序排队、`Escape` 键关闭、原生文件选择器互斥保护及窗口句柄归属；为程序清单补充 Windows 10/11 兼容性声明与 `longPathAware` 长路径支持，多语言本地化日志导出提示，并修复更新检查 EOF 判定与打包脚本缺陷。
-- 加速启动与界面运行时响应：优化内嵌组件校验与展开逻辑，节流桌面端系统视觉状态轮询，并将日志面板改为增量追加刷新；修复 `NumberBox` 数值输入框宽度溢出，恢复日志区手动拖动 10 秒暂停自动滚底（拖回底部即时恢复），统一屏蔽详细日志与底部活动栏中的原始 JSON 载荷，并移除 2,500 行内存日志截断上限以保留整场任务完整记录。
-- 启用桌面端原生 SIMD 与汇编加速：x64 Rust 默认构建基线开启 `SSE4.1 / SSE4.2 / POPCNT` 指令集；Windows x64 与 Windows ARM64 内置 FFmpeg 9.1 静态库分别开启 NASM x86asm（移除 `--enable-small` 体积裁剪）与基于 `clang-cl` 的 AArch64 / NEON 汇编优化。
+**制作与验证**
 
-**Android 版**
+- 优化音频编码、封面处理和菜单生成，减少制作 ISO 时的重复读写。
+- 修复了开启抖动后，16 位 MLP 和 LPCM 成品被误报为验证失败的问题。
 
-- 日志按新增内容刷新，搜索和「只看提醒」覆盖本次任务的全部记录。切换全屏时保留筛选条件，复制时取当前显示的内容，导出时保留完整记录。修复切换任务后日志首行缺失、导出失败后诊断信息丢失的问题。
-- 应用图标改用 Google 风格圆角方形构图并将光盘圆心严格置于几何正中心，盘面采用 120° 立体光影、连续无接缝中性纯白扫描光学光泽（消除明暗双模式下扇形硬边界）、数据轨道细环与透明夹持中心环，同步更新自适应桌面前景/背景矢量、Android 13+ 单色主题轮廓、状态栏通知小图标、品牌图标与「关于」页实时动态重绘（完整兼容 Material You 动态取色）。
-- 深度打磨 Material 3 Expressive 动效与交互响应：按钮改用 `SpringCurve.fastEffects` 与标准 M3 `InkRipple` 涟漪反馈（消除点击拖沓感），补齐页面切换、任务头部状态变形、Split FAB / 下拉菜单、音频模式切换、对话框及折叠屏导航过渡并保留弹簧速度连续性；修复自定义光盘容量输入框标题位置偏移、窄屏 Split FAB 纵向拉伸、横竖屏头部溢出、安全区与无障碍审查问题，并在 WSA 环境下启用 Skia 规避冷启动黑块。
-- 优化任务进度反馈：重平衡构建阶段权重并将 `ensure_ready` 纳入 `run_build` 区间（修复进度直接跳变至 76%/82%），细分 ISO 写入、校验与清理阶段提示，同步底部活动摘要，并在重新开始任务时重置任务页滚动位置。
-- 新增专用 `dataSync` 前台服务，在长时间编码制作期间可靠维护后台运行与进度通知（含快速完成态同步与后台限制回退），关闭明文 HTTP 流量，并为终态与异常详情补充 TalkBack `liveRegion` 无障碍播报。
-- 加固 SAF 目录导出/相对路径校验、跨边界文件复制回退、私有目录初始化保护、跨线程状态同步与返回手势行为；为 Android 内置 FFmpeg 9.1 启用 `fd` 协议并改用 `fcntl(F_DUPFD_CLOEXEC)` + `fstat` + `pread` 统一处理 SAF 描述符音频探测、缓存指纹与菜单封面解码（保持 `dvda-image` 全程无 `unsafe`），收敛 SAF 描述符并发读取上限并修复 AArch64 日志回调 `va_list` ABI 及跨音源目录切换时残留「继续制作」与旧任务状态的问题。
-- 升级至 Flutter 3.50.3 与 Dart SDK `^3.13.0`（同步升级 `material_ui 1.13.0` 与 `shared_preferences ^2.5.6`），为 `dvda-android` 发布构建启用 `opt-level = 3` 与 Fat LTO 优化，优化日志面板增量渲染、波形进度条重绘、控制器刷新开销与 SAF 文档 I/O，并同步共用跨平台 JSON/噪声过滤规则且移除 300 行内存日志缓冲上限以保留完整任务日志。
+**任务进度与恢复**
 
-**底层性能、媒体、合规与构建**
+- 修复制作进度突然跳跃的问题。写入 ISO、验证成品和清理临时文件时会分别显示当前步骤。
+- 继续制作前会核对音源文件夹，避免切换专辑后误用上一次的进度。
 
-- 统一方案校验、日志筛选和诊断级别判定。打开旧方案时保留原始输入，保存或启动任务前提示无效参数。恢复任务或重试导出时沿用原有的中间文件保留设置，归档中断后可以重试。
-- 命令行试运行（`--dry-run`）使用独立的临时工作区，保留已有的未完成任务。正式制作完成后，若选择保留中间文件，命令行会显示归档路径。
-- 修复选择 16-bit 位深并开启 TPDF 加抖时逐轨 PCM 校验必然失败的问题：改用基于音频流不变参数派生的确定性 `SplitMix64` 抖动种子（兼容 Windows 路径与 Android SAF 描述符），在 `mlp_index.json` 与缓存签名中记录各受管音轨的加抖标记（外部导入 MLP 保持禁用），并在成品校验与独立音源复核重建源 PCM 时精确重放一致的 TPDF 抖动序列，确保 MLP 与 LPCM 16-bit 加抖成品均通过 100% 逐采样比对。
-- 全链路零本地常驻缓存性能优化：消除 ISO、MLP、校验、日志与断点恢复路径上的无缓冲 I/O 风暴、冗余临时文件 `sync_all` 刷盘及重复哈希计算；优化 Rust MLP 预测/搜索/残差/熵编码热循环、PCM 解码与 FFmpeg 缓冲区复用；重构光栅合成、快速 PNG 掩码、进程内文本/字形布局缓存、Y4M 流式输出、无多余分配的 AOB/SPU 封包路径、查表式 CRC 计算、多页共享内存菜单字体及并行封面预处理。
-- 加固 ISO 解析与工作区租约锁定（支持非 Windows 环境 `flock`、Android `F_DUPFD_CLOEXEC` 及一致的磁盘空间挂载点估算）、按音源目录隔离未完成任务进度并在续跑及 ALAC 修复/缓存复用期间保留逻辑 SAF 源路径与实时描述符映射、静默预检阶段可自动修复的 ALAC 缺尾标误报、MLP 输出路径防遍历与重名拦截、校验多生产端反压队列，以及 FFmpeg/menu/SPU/VM 边界检查。
-- 三平台内置静态 FFmpeg 统一升级至 **9.1**（Windows x64、Windows ARM64 与 Android ARM64 全线启用对应架构汇编优化），同步升级 Rust 依赖（含 `rfd 0.18.0`、`unicode-segmentation 1.14` 等传递依赖），并全面校对 `FFMPEG-LICENSE.txt`（FFmpeg 9.1 GPL-3.0-or-later 与 `libsoxr 0.1.3` LGPL-2.1-or-later）、`NOTICE-Image.txt`、`NOTICE-Menu.txt`（附带 Noto CJK SIL OFL 1.1 与 `lzma-rust2` Apache-2.0 全文）及双端第三方声明文本。
-- 收紧 GitHub Actions 工作流权限与独立签名隔离，固定全部引用 Action 至不可变 Commit SHA 并升级至最新版本（`checkout v7.0.1`、`setup-python v7.1.0`、`setup-java v6.3.0`、`upload-artifact v7`、`download-artifact v8`），同时修复 `publish-release` 在复用绿色 CI Android APK 时被跳过的问题。
+**日志与排错**
+
+- 长任务也会保留从第一行开始的完整记录。可以搜索全文、筛选提醒，或导出完整日志。
+- Windows 和 Android 的日志在窗口大小变化或文字换行后仍会跟随最新一行。在 Windows 上向上滚动日志可暂停跟随 10 秒，点击「回到底部」可立即恢复。
+
+**界面与日常使用**
+
+- Windows 控件和图标会跟随系统主题色。小窗口下的布局和键盘操作更顺手，程序目录只读时也能保存设置和日志。
+- Android 可通过通知查看后台制作进度，窄屏和折叠屏上的按钮与菜单更容易操作。
 
 **升级提示**
 
-- Windows 版和 Android 版均可从 v1.3.2、v1.3.1、v1.3.0（以及早期 v1.3.3 版本）直接覆盖升级。Android 版沿用相同的正式发布签名密钥。原有设置、方案与未完成的进度均会自动保留。
+可直接覆盖安装，原有设置和方案会保留。已安装早期 v1.3.3 的用户请重新下载本页文件，以获得最新的日志滚动修复。
 
 ### English
 
-**Windows**
+Upgrading from v1.3.2 makes it easier to track a long job and search its log from the first line to the last.
 
-- Long task logs are searchable from the first line to the last. Drag or use Shift with the arrow keys to select across lines and screens. Copying preserves line breaks and whole characters. Detailed exports capture the task log at the time of the request and flag incomplete writes.
-- Fixed layout, scrolling, and focus in small windows and at high DPI. Changing bit depth or collapsing settings preserves edits and moves focus to an available control. Keyboard input stays in the active dialog, and the stop prompt closes when the task finishes.
-- When the program folder is read-only, settings and logs are saved under `%LOCALAPPDATA%\DVD-Audio-Maker`. Closing the update dialog cancels the request. Timeout and rate limit messages now use the interface language.
-- Switched the main desktop window backdrop to Mica Alt, eliminated maximized caption-button hover bleed, ensured Slint color-scheme globals always follow resolved theme transitions, and improved version badge contrast.
-- Added live Windows system accent color support: reads the 7-step `Explorer\Accent\AccentPalette` (falling back to `DWM\AccentColor` HSL synthesis and Windows 11 blue), listens to `WM_DWMCOLORIZATIONCOLORCHANGED` for instant updates without restarting, computes WCAG 2.1 contrast foregrounds, preserves High Contrast overrides, and replaces Slint's hardcoded-blue `Button`, `Switch`, `LineEdit`, `ComboBox`, and `Spinner` with live-accent WinUI 3 Fluent 2 implementations alongside live log selection, nav indicators, segmented controls, sliders, progress bars, and badges.
-- Centered the optical disc in the Fluent desktop icon (`svg`, `png`, and 10-frame `ico`) with smooth feathered pure-white anisotropic optical reflections, and added a pure-Rust 2×2 supersampled dynamic icon renderer so the main window titlebar/taskbar, About hero emblem, and License window icon tint live with the active Windows accent color, light/dark mode, and High Contrast palette while keeping waveform bars legible.
-- Eliminated `RefCell` dialog re-entrancy crashes with queued confirmations, `Escape` dismissal, native picker mutual exclusion, and proper window ownership; added `longPathAware` and Windows 10/11 compatibility declarations to `app.manifest`, localized log export status text, fixed update-check EOF handling, and repaired `tools/win-build` packaging bugs.
-- Improved startup and runtime UI responsiveness with faster embedded resource validation/staging, throttled OS visual polling, and incremental desktop log updates; fixed `NumberBox` width overflow, restored the 10-second manual log-scroll hold (resuming immediately when scrolled back to the bottom), prevented raw JSON payload leaks in both detailed logs and the activity bar, and removed the 2,500-line in-memory log cap so full task sessions remain visible.
-- Enabled native SIMD and assembly acceleration: activated `SSE4.1 / SSE4.2 / POPCNT` as the Windows x64 Rust baseline, enabled Windows x64 FFmpeg 9.1 NASM assembly (dropping `--enable-small`), and enabled Windows ARM64 FFmpeg 9.1 AArch64/NEON assembly via `clang-cl`.
+**Disc creation and verification**
 
-**Android**
+- Optimized audio encoding, cover processing, and menu creation, and reduced repeated disk access when writing ISOs.
+- Fixed verification of 16-bit MLP and LPCM output when dithering is enabled.
 
-- The log view updates incrementally. Search and the issues filter cover the entire task and stay in sync in full screen. Copying uses the current view, while exporting includes the full log. Fixed missing first lines when switching tasks and lost diagnostics after an export failure.
-- Redesigned the rounded-square launcher and in-app emblem with the optical disc centered cleanly at the viewport midpoint, featuring 120° ambient lighting, continuous neutral-white sweep optical sheen (eliminating hard pie-slice seams in both Light and Dark modes), a subtle data track ring, and a translucent clamping hub across adaptive foreground vectors, Android 13+ monochrome icons, notification glyphs, `app_icon.png`, and `ExpressiveAppLogo` (with full Material You dynamic color compatibility).
-- Polished Material 3 Expressive motion, responsiveness, and layout: switched buttons to `SpringCurve.fastEffects` and M3 `InkRipple` (removing sluggish tap fade-in), smoothed page/dialog/control/split-FAB/menu/audio-mode/task-hero/foldable transitions while preserving spring velocity, fixed custom disc capacity `SettingTextField` label placement, narrow-screen Split FAB vertical stretching, responsive header/safe-area/validation/a11y audit findings, and used Skia on WSA to prevent cold-start black regions.
-- Refined build progress reporting by rebalancing stage weights, scoping `ensure_ready` inside `run_build` (preventing 76%/82% progress jumps), distinguishing ISO writes, verification, and cleanup stages, syncing the activity summary, and resetting task scroll (`PageStorageKey`) when a new task starts.
-- Added a dedicated `dataSync` foreground service (`BuildForegroundService`) for reliable long-running build notifications and completion handoff, disabled cleartext network traffic (`usesCleartextTraffic="false"`), and added TalkBack `liveRegion` announcements for terminal build details.
-- Hardened SAF relative-path validation, private-directory initialization, atomic task state synchronization, and back navigation handling; enabled the FFmpeg 9.1 `fd` protocol on Android ARM64, switched SAF descriptor audio probing, cache fingerprinting, and cover decoding to `fcntl(F_DUPFD_CLOEXEC)` + `fstat` + `pread` (keeping `dvda-image` `#![forbid(unsafe_code)]`), bounded Android SAF descriptor worker concurrency, and fixed AArch64 `va_list` log callback ABI and stale cancelled/resume state when switching source folders.
-- Upgraded to Flutter 3.50.3 and Dart SDK `^3.13.0` (`material_ui 1.13.0`, `shared_preferences ^2.5.6`), enabled `opt-level = 3` and Fat LTO for `dvda-android` release builds, optimized incremental log rendering, wavy progress indicator repaints, controller refresh overhead, and SAF document I/O, and aligned with shared JSON/noise log filtering while removing the 300-line in-memory log ring cap.
+**Progress and recovery**
 
-**Performance, Core, Media, Compliance & CI**
+- Fixed sudden jumps in progress. You can now see when the app is writing an ISO, verifying it, or cleaning up temporary files.
+- Before resuming, the app checks that the saved job belongs to the selected source folder.
 
-- Unified profile validation, log filtering, and diagnostic severity rules. Older profiles retain their original values, and invalid settings are flagged before saving or starting a task. Resumed tasks and export retries honor the original setting for keeping intermediate files. Interrupted archiving can be retried.
-- The CLI now runs `--dry-run` in a separate temporary workspace to preserve unfinished tasks. After a successful build, it prints the archive path if you chose to keep intermediate files.
-- Fixed bit-exact PCM verification always failing when 16-bit output and TPDF dither are both enabled: switched TPDF seeding to a deterministic format-derived `SplitMix64` seed (independent of file paths or Android SAF file descriptors), persisted per-track `dither` flags in `mlp_index.json` (while keeping external imported MLPs undithered) and bumped dithered cache signatures, and replayed matching TPDF dither on the source side during both post-build verification and standalone source-reference re-verification for MLP and LPCM outputs.
-- End-to-end performance overhaul with zero persistent local caches: eliminated unbuffered I/O storms, redundant temporary-file `sync_all` calls, and duplicate hashing across ISO, MLP, verification, logging, and resume paths; optimized Rust MLP prediction/search/residual/entropy/encoding hot loops, PCM decoding, and FFmpeg buffer reuse; optimized raster compositing, fast PNG masks, in-memory text/glyph layout caching, streaming Y4M output, allocation-free AOB/SPU packet paths, table-driven CRCs, shared in-memory menu fonts across pages, and parallel cover preparation.
-- Hardened ISO directory traversal/cycle limits, cross-platform workspace leases (`flock` on Unix), `F_DUPFD_CLOEXEC` descriptor duplication on Android, source-folder-scoped unfinished progress with live SAF descriptor refresh and preserved logical SAF source paths during ALAC repair and cache reuse, pre-repair suppression of speculative decode stderr for repairable ALAC tracks, `st_dev` volume-root grouping, non-hardlink copy fallback, MLP output uniqueness checks, bounded verification backpressure, and FFmpeg/menu SPU & VM bounds checks.
-- Upgraded bundled static FFmpeg to **9.1** across all three platforms (with architecture-specific assembly enabled on Windows x64, Windows ARM64, and Android ARM64), updated Rust dependencies (`rfd 0.18.0`, `unicode-segmentation 1.14`, transitive crates), and aligned `FFMPEG-LICENSE.txt` (GPL-3.0-or-later FFmpeg 9.1 + LGPL-2.1-or-later `libsoxr 0.1.3`), `NOTICE-Image.txt`, `NOTICE-Menu.txt` (including SIL OFL 1.1 and Apache-2.0 for `lzma-rust2`), and third-party attribution files across Windows and Android.
-- Scoped GitHub Actions workflow permissions, isolated APK signing artifacts, pinned updated workflow actions to immutable commit SHAs (`checkout v7.0.1`, `setup-python v7.1.0`, `setup-java v6.3.0`, `upload-artifact v7`, `download-artifact v8`), and fixed `publish-release` skipping when reusing a green CI Android APK.
+**Logs and troubleshooting**
 
-**Upgrade notes**
+- Long jobs keep every entry from the first line. Search the full history, filter for issues, or export the entire log.
+- Windows and Android keep following new entries when the window changes size or text wraps. On Windows, scrolling up pauses auto-scroll for 10 seconds. Select **Jump to bottom** to resume immediately.
 
-- Both Windows and Android support upgrading directly from v1.3.2, v1.3.1, v1.3.0, or earlier v1.3.3 builds. The Android app uses the same release signing key. Existing settings, profiles, and unfinished progress are kept automatically.
+**Everyday use**
+
+- Windows controls and icons follow your system accent color. Small windows and keyboard navigation work better, and settings and logs can be saved even when the app folder is read-only.
+- On Android, notifications show progress while the app runs in the background. Buttons and menus are easier to use on narrow and foldable screens.
+
+**Updating**
+
+Install over your existing version to keep your settings and profiles. If you already have an earlier v1.3.3 build, download the files on this page again for the latest scrolling fixes.
 
 ### 日本語
 
-**Windows 版**
+v1.3.2 と比べて作業の進み具合が分かりやすくなり、長時間の処理でもログを先頭から末尾まで検索できるようになりました。
 
-- 長時間のタスクでも先頭行から最終行までログを表示・検索できます。ドラッグや Shift キーと矢印キーの組み合わせで画面をまたいで選択でき、改行や文字のまとまりを保ったままコピーできます。詳細ログは書き出しを指定した時点の内容を保存し、書き込みが不完全な場合は警告を表示します。
-- 小さなウィンドウや高 DPI 環境でのレイアウト、スクロール、フォーカスの問題を修正しました。ビット深度の変更時や設定欄を折りたたむ際に入力値を保持し、操作可能な項目にフォーカスを移します。ダイアログの表示中はキー操作が背後の画面に伝わらず、タスクが完了すると停止確認が自動で閉じます。
-- プログラムのフォルダーが読み取り専用の場合、設定とログを `%LOCALAPPDATA%\DVD-Audio-Maker` 配下に保存します。更新確認の画面を閉じると通信を中止し、タイムアウトやアクセス回数制限のメッセージは表示言語に合わせます。
-- メインウィンドウの背景に Mica Alt を適用し、最大化時のキャプションボタン周辺の色滲みを解消しました。テーマ切り替え時に Slint の配色グローバルとバージョンバッジのコントラストが常に同期するよう改善しました。
-- Windows システムアクセントカラーへのリアルタイム追従を実装しました。`Explorer\Accent\AccentPalette` の 7 段階パレット（フォールバックとして `DWM\AccentColor` と Windows 11 ブルー）を読み取り、`WM_DWMCOLORIZATIONCOLORCHANGED` の監視により再起動なしで即時反映します。Slint 標準の固定ブルーだった `Button` / `Switch` / `LineEdit` / `ComboBox` / `Spinner` をライブアクセント・WCAG 2.1 コントラスト対応の WinUI 3 Fluent 2 コンポーネントへ置き換え、ログ選択ハイライト・ナビゲーション指標・セグメント・スライダー・プログレスバーまで全面連動させました（ハイコントラストモード対応を維持）。
-- デスクトップアプリアイコンの光ディスク中心をキャンバス中央に配置し直し、継ぎ目のない滑らかな純白フェザー光学光沢へ刷新しました（SVG / PNG / 10 サイズ ICO を再生成）。さらに Rust 製の 2×2 スーパーサンプリング動的アイコンレンダラーを導入し、タイトルバー・タスクバー・「このアプリについて」ページ・ライセンスウィンドウのアイコンもシステムアクセント色・明暗・ハイコントラストに合わせてリアルタイムに変化します。
-- ダイアログの `RefCell` 再入クラッシュを解消し、確認ダイアログの順次キュー処理、`Escape` キーでの閉じる動作、ネイティブファイル選択の排他制御および親ウィンドウ紐付けを実装しました。あわせてマニフェストへの長パス（`longPathAware`）と Windows 10/11 互換性宣言の追加、ログ出力メッセージの多言語化、更新確認の EOF 判定順序およびビルドスクリプトの不具合を修正しました。
-- 起動とランタイムの応答性を高速化し、内蔵コンポーネントの検証・展開処理の最適化、OS 視覚設定ポーリングの間引き制御、およびデスクトップログの差分追記更新を実装しました。あわせて `NumberBox` の幅オーバーフロー修正、手動スクロール時の 10 秒間自動追従停止（最下部への復帰で即時再開）、詳細ログとアクティビティバーでの生 JSON 露出防止、および 2,500 行のメモリ内ログ上限撤廃によりタスク全体のログを欠損なく保持できるようにしました。
-- ネイティブ SIMD とアセンブリ最適化を有効化しました。Windows x64 の Rust ビルド基準に `SSE4.1 / SSE4.2 / POPCNT` を有効化し、内蔵 FFmpeg 9.1 静的ライブラリでは Windows x64 向け NASM アセンブリ（`--enable-small` を撤廃）および Windows ARM64 向け `clang-cl` AArch64 / NEON アセンブリを有効化しています。
+**ディスク作成と検証**
 
-**Android 版**
+- 音声のエンコード、ジャケット画像の処理、メニュー作成を効率化し、ISO 作成時の重複した読み書きを減らしました。
+- ディザを有効にして 16 ビットで出力した場合も、MLP と LPCM の両方を正しく検証できるようになりました。
 
-- ログは追加分だけを反映し、検索と警告・エラーの絞り込みはタスク全体を対象にします。全画面表示に切り替えても条件を保持し、コピーは現在の表示内容、書き出しはログ全体を対象にします。タスク切り替え時に先頭行が欠ける問題と、書き出し失敗時に診断情報が消える問題を修正しました。
-- 角丸スクエアアイコン全体の光学ディスク中心をキャンバス中央に揃えて再設計し、120° 立体ライティング、明暗両モードで継ぎ目の出ない連続スイープ純白光学光沢、データトラック細環、半透明クランプハブを備え、108dp アダプティブアイコン、`monochrome` シルエット、通知アイコン、`app_icon.png`、およびアプリ内 `ExpressiveAppLogo` を同期更新しました（Material You ダイナミックカラー完全対応）。
-- Material 3 Expressive のモーション・応答性・レイアウトを全面的に磨き上げました。ボタンに `SpringCurve.fastEffects` と標準 M3 `InkRipple` を採用してタップ時のもたつきを解消し、画面遷移・タスクヒーロー状態変化・Split FAB／メニュー・音声モード切替・ダイアログ・折りたたみナビゲーションの遷移をスプリング速度を保持したまま滑らかに統合しました。カスタム容量入力欄のタイトル位置ずれ、狭幅画面での Split FAB 縦伸び、ヘッダー／セーフエリア／入力検証／アクセシビリティ監査項目を修正し、WSA 環境では Skia を使用してコールドスタート時の黒画面領域を回避しています。
-- ビルド進捗の精度を改善し、ステージ重みの再調整、`run_build` 内への `ensure_ready` スコープ統合（76%/82% への急な進捗ジャンプを解消）、ISO 書き込み／検証／クリーンアップ段階の明確化、アクティビティ要約の同期、および新規開始時のタスク画面スクロール位置リセットを実装しました。
-- 長時間ビルドを安定動作させる `dataSync` フォアグラウンドサービス（`BuildForegroundService`）を導入して高速完了時の通知競合を解消し、平文 HTTP 通信（`usesCleartextTraffic="false"`）を無効化するとともに、終了状態詳細の TalkBack `liveRegion` 読み上げを追加しました。
-- SAF パス検証、プライベートディレクトリの初期化保護、スレッド間状態同期および戻るナビゲーションを強化しました。あわせて Android ARM64 内蔵 FFmpeg 9.1 で `fd` プロトコルを有効化し、SAF 記述子の音声解析・キャッシュ指紋・カバー画像デコードを `fcntl(F_DUPFD_CLOEXEC)` + `fstat` + `pread` ベースへ統一（`dvda-image` の `unsafe` 禁止を維持）、SAF 記述子並列数の上限制御、AArch64 ログコールバックの `va_list` ABI 修正、および音源フォルダ切替時に以前の未完了・キャンセル状態が残留する問題を修正しました。
-- Flutter 3.50.3 および Dart SDK `^3.13.0`（`material_ui 1.13.0`・`shared_preferences ^2.5.6`）へ更新し、`dvda-android` リリースビルドで `opt-level = 3` と Fat LTO を有効化するとともに、ログパネルの増分描画、波形プログレスバーの再描画、コントローラー更新処理、および SAF ドキュメント I/O を最適化しました。さらに共通の JSON／ノイズフィルタリングへ統一し、300 行のメモリ内ログ上限を撤廃しています。
+**進捗と再開**
 
-**パフォーマンス・コア基盤・ライセンス・CI**
+- 進捗表示が急に進む問題を修正しました。ISO の書き込み、検証、一時ファイルの整理をそれぞれ区別して表示します。
+- 再開前に音源フォルダーを照合し、別のアルバムの進捗を誤って使うのを防ぎます。
 
-- プロファイルの検証、ログの絞り込み、診断の重要度判定を共通化しました。旧プロファイルの入力値を保持し、保存やタスク開始の前に無効な設定を知らせます。タスク再開時や書き出しの再試行時も中間ファイルの保持設定を引き継ぎ、中断したアーカイブ処理を再試行できます。
-- コマンドラインの `--dry-run` は専用の一時作業領域を使い、未完了のタスクを保持します。中間ファイルを残す設定で作成に成功すると、アーカイブの保存先を表示します。
-- 16-bit 出力と TPDF ディザを同時に有効にした場合、逐次 PCM 検証が必ず不一致で失敗する不具合を修正しました。ファイルパスや Android SAF 記述子に依存しないストリーム固有パラメータ由来の決定的 `SplitMix64` シードへ変更し、`mlp_index.json`（外部取り込み MLP は無効固定）とキャッシュ署名へディザ設定を保存するとともに、ビルド後検証および独立ソース再検証のソース側デコードで同一の TPDF ディザを再現することで、MLP / LPCM 双方の 16-bit ディザ出力が完全ビット一致で検証を通過するよう改善しています。
-- ローカル永続キャッシュを一切残さずに処理全体を高速化しました。ISO / MLP / 検証 / ログ / レジューム処理における無緩衝 I/O・過剰な `sync_all` 呼び出し・重複ハッシュ計算を削減し、Rust MLP の予測・探索・残差・エントロピー・エンコード処理、PCM デコードおよび FFmpeg バッファ再利用を最適化しました。さらにラスター合成、高速 PNG マスク生成、メモリ内テキスト/グリフレイアウトキャッシュ、Y4M ストリーミング出力、低アロケーションの AOB/SPU パケット処理、テーブル駆動 CRC、複数メニューページ間でのフォントメモリ共有、およびカバー画像の並列前処理を実装しています。
-- ISO 構造検証、クロスプラットフォームのワークスペース排他ロック（Unix `flock` 対応）、Android での `F_DUPFD_CLOEXEC` 複製、音源フォルダ単位の未完了進捗分離と再開・ALAC 修復・キャッシュ再利用時の論理 SAF ソースパスおよび最新記述子引き継ぎ、自動修復可能な ALAC 曲の事前検査エラー出力抑制、ボリューム単位の空き容量集約、MLP 出力重複検証、検証バックプレッシャー制御、および FFmpeg / メニュー SPU・VM の境界チェックを強化しました。
-- 3 プラットフォームの内蔵静的 FFmpeg を **9.1** へ刷新して各アーキテクチャ向けアセンブリ最適化を有効化し、Rust 依存クレート（`rfd 0.18.0`、`unicode-segmentation 1.14` ほか）を更新するとともに、`FFMPEG-LICENSE.txt`（FFmpeg 9.1 GPL-3.0-or-later と `libsoxr 0.1.3` LGPL-2.1-or-later）、`NOTICE-Image.txt`、`NOTICE-Menu.txt`（Noto CJK SIL OFL 1.1 および `lzma-rust2` Apache-2.0 全文を含む）と各種サードパーティ表記を現行構成に一致させました。
-- GitHub Actions の最小権限設定と署名分離を徹底して利用 Action（`checkout v7.0.1`、`setup-python v7.1.0`、`setup-java v6.3.0`、`upload-artifact v7`、`download-artifact v8`）を新しいコミット SHA で固定し、合格済み CI の Android APK 再利用時に `publish-release` がスキップされる不具合を修正しました。
+**ログとトラブルシューティング**
 
-**アップグレードについて**
+- 長時間の処理でもログを先頭行から保持します。全文検索、警告やエラーの絞り込み、ログ全体の書き出しができます。
+- Windows 版と Android 版で、画面のサイズ変更や行の折り返しの後も最新行を表示します。Windows 版では、上にスクロールすると 10 秒間停止し、「末尾に移動」ですぐ再開できます。
 
-- Windows 版・Android 版ともに v1.3.2、v1.3.1、v1.3.0、および従来の v1.3.3 ビルドからの上書きアップグレードに対応しています。Android 版は従来と同じ正式署名鍵を使用しており、設定やプロファイル、未完了の進行状況はそのまま引き継がれます。
+**画面と操作性**
+
+- Windows 版のボタンやアイコンがシステムのアクセントカラーに連動します。小さなウィンドウでの表示やキーボード操作を改善し、アプリのフォルダーが読み取り専用でも設定とログを保存できるようにしました。
+- Android 版では、バックグラウンドでの作成状況を通知で確認できます。幅の狭い画面や折りたたみ端末でボタンやメニューを操作しやすくしました。
+
+**更新方法**
+
+上書きで更新すると設定とプロファイルを引き継げます。以前の v1.3.3 をお使いの方も、最新のスクロール修正を適用するには、このページから再度ダウンロードしてください。
 
 ## v1.3.2 (2026-12-09)
 

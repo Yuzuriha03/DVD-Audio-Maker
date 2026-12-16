@@ -405,6 +405,28 @@ mod tests {
     }
 
     #[test]
+    fn log_stays_at_the_measured_bottom_after_virtual_rows_grow() {
+        let (app, window) = log_window();
+        let mut logs = crate::logs::LogStore::new();
+        app.set_log_blocks(logs.blocks.clone().into());
+        app.show().unwrap();
+        window.set_size(PhysicalSize::new(1200, 900));
+        for batch in [1, 13, 13, 13, 13, 13, 13, 13] {
+            for _ in 0..batch {
+                logs.push_status("Processing track", false);
+            }
+            logs.update_view(crate::i18n::Lang::En, true, false, "");
+            app.invoke_scroll_log_to_bottom();
+            for _ in 0..4 {
+                draw(&window);
+            }
+            assert!((app.invoke_log_max_scroll() - app.invoke_log_scroll_offset()).abs() < 1.0);
+        }
+        assert!(app.invoke_log_max_scroll() > 0.0);
+        app.hide().unwrap();
+    }
+
+    #[test]
     fn shift_down_selects_a_visual_line_in_a_wrapped_block() {
         let (app, window) = log_window();
         let text = "this line wraps ".repeat(100);
