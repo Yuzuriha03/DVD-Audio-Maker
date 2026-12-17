@@ -574,6 +574,7 @@ class ReadinessCard extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final theme = Theme.of(context);
     final textColor = error ? scheme.error : foreground;
+    final stateTint = error ? scheme.error : scheme.primary;
     final iconColor = error
         ? scheme.error
         : (done ? scheme.primary : scheme.outline);
@@ -594,9 +595,9 @@ class ReadinessCard extends StatelessWidget {
           child: InkWell(
             key: ValueKey<String>('readiness-step-${target.name}'),
             borderRadius: BorderRadius.circular(14),
-            splashColor: scheme.primary.withAlpha(26),
-            hoverColor: scheme.primary.withAlpha(20),
-            focusColor: scheme.primary.withAlpha(26),
+            splashColor: stateTint.withAlpha(26),
+            hoverColor: stateTint.withAlpha(20),
+            focusColor: stateTint.withAlpha(26),
             highlightColor: Colors.transparent,
             onTap: tap,
             child: ConstrainedBox(
@@ -674,59 +675,18 @@ class ReadinessCard extends StatelessWidget {
     Color fill,
     Color foreground,
   ) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
     final tap = onSelectTarget == null
         ? null
         : () {
             HapticFeedback.selectionClick();
             onSelectTarget!(target);
           };
-    return Semantics(
-      container: true,
-      button: tap != null,
+    return _ReadinessChip(
+      target: target,
       label: label,
+      fill: fill,
+      foreground: foreground,
       onTap: tap,
-      excludeSemantics: true,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: tap,
-          child: Center(
-            widthFactor: 1,
-            heightFactor: 1,
-            child: Material(
-              color: fill,
-              animationDuration: Duration.zero,
-              borderRadius: BorderRadius.circular(999),
-              clipBehavior: Clip.antiAlias,
-              child: InkWell(
-                key: ValueKey<String>('readiness-chip-${target.name}'),
-                borderRadius: BorderRadius.circular(999),
-                splashColor: scheme.primary.withAlpha(26),
-                hoverColor: scheme.primary.withAlpha(20),
-                focusColor: scheme.primary.withAlpha(26),
-                highlightColor: Colors.transparent,
-                onTap: tap,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 8,
-                  ),
-                  child: Text(
-                    label,
-                    style: theme.textTheme.labelMedium?.copyWith(
-                      color: foreground,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
     );
   }
 
@@ -767,5 +727,126 @@ class ReadinessCard extends StatelessWidget {
         ),
       if (bitsLabel.isNotEmpty) (ReadinessTarget.bits, bitsLabel, !validBits),
     ];
+  }
+}
+
+class _ReadinessChip extends StatefulWidget {
+  const _ReadinessChip({
+    required this.target,
+    required this.label,
+    required this.fill,
+    required this.foreground,
+    required this.onTap,
+  });
+
+  final ReadinessTarget target;
+  final String label;
+  final Color fill;
+  final Color foreground;
+  final VoidCallback? onTap;
+
+  @override
+  State<_ReadinessChip> createState() => _ReadinessChipState();
+}
+
+class _ReadinessChipState extends State<_ReadinessChip> {
+  bool _outerPressed = false;
+  bool _inkPressed = false;
+
+  bool get _pressed => _outerPressed || _inkPressed;
+
+  @override
+  void didUpdateWidget(_ReadinessChip oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.onTap == null) {
+      _outerPressed = false;
+      _inkPressed = false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final interactive = widget.onTap != null;
+    final reduced = reduceMotion(context);
+    return Semantics(
+      container: true,
+      button: interactive,
+      label: widget.label,
+      onTap: widget.onTap,
+      excludeSemantics: true,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTapDown: interactive
+              ? (_) => setState(() => _outerPressed = true)
+              : null,
+          onTapUp: interactive
+              ? (_) => setState(() => _outerPressed = false)
+              : null,
+          onTapCancel: interactive
+              ? () => setState(() => _outerPressed = false)
+              : null,
+          onTap: widget.onTap,
+          child: Center(
+            widthFactor: 1,
+            heightFactor: 1,
+            child: SpringValue(
+              value: _pressed && !reduced ? 0.94 : 1.0,
+              spring: SpringCurve.fastSpatial,
+              builder: (context, squish, child) => Transform.scale(
+                scale: squish,
+                transformHitTests: false,
+                child: child,
+              ),
+              child: SpringValue(
+                value: _pressed ? 8.0 : 18.0,
+                spring: SpringCurve.fastSpatial,
+                builder: (context, radius, child) {
+                  final borderRadius = BorderRadius.circular(
+                    radius.clamp(6.0, 24.0),
+                  );
+                  return Material(
+                    color: widget.fill,
+                    animationDuration: Duration.zero,
+                    borderRadius: borderRadius,
+                    clipBehavior: Clip.antiAlias,
+                    child: InkWell(
+                      key: ValueKey<String>(
+                        'readiness-chip-${widget.target.name}',
+                      ),
+                      borderRadius: borderRadius,
+                      splashColor: widget.foreground.withAlpha(26),
+                      hoverColor: widget.foreground.withAlpha(20),
+                      focusColor: widget.foreground.withAlpha(26),
+                      highlightColor: Colors.transparent,
+                      onHighlightChanged: interactive
+                          ? (pressed) => setState(() => _inkPressed = pressed)
+                          : null,
+                      onTap: widget.onTap,
+                      child: child,
+                    ),
+                  );
+                },
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
+                  child: Text(
+                    widget.label,
+                    style: theme.textTheme.labelMedium?.copyWith(
+                      color: widget.foreground,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }

@@ -144,4 +144,84 @@ void main() {
     expect(_scale(tester, _surface), 1);
     await next.up();
   });
+
+  testWidgets(
+    'SpringButton.icon scales IconButton variants toward 0.94 and honors disable/reduced motion',
+    (tester) async {
+      Widget iconHost({
+        required VoidCallback? onPressed,
+        required bool tonal,
+        bool reduced = false,
+      }) => MaterialApp(
+        theme: AppTheme.light(disableAnimations: reduced),
+        themeAnimationDuration: Duration.zero,
+        home: MediaQuery(
+          data: MediaQueryData(disableAnimations: reduced),
+          child: Scaffold(
+            body: Center(
+              child: SpringButton.icon(
+                builder: (states) => tonal
+                    ? IconButton.filledTonal(
+                        statesController: states,
+                        onPressed: onPressed,
+                        icon: const Icon(Icons.refresh_rounded),
+                      )
+                    : IconButton(
+                        statesController: states,
+                        onPressed: onPressed,
+                        icon: const Icon(Icons.settings_outlined),
+                      ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      final surface = find.descendant(
+        of: find.byType(IconButton),
+        matching: find.byType(Material),
+      );
+
+      for (final tonal in [false, true]) {
+        var taps = 0;
+        await tester.pumpWidget(
+          iconHost(onPressed: () => taps++, tonal: tonal),
+        );
+        await tester.pumpAndSettle();
+
+        final press = await tester.startGesture(tester.getCenter(surface));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 32));
+        expect(_scale(tester, surface), inExclusiveRange(0.94, 1.0));
+        await tester.pumpAndSettle();
+        expect(_scale(tester, surface), closeTo(0.94, 1e-6));
+
+        await press.up();
+        await tester.pumpAndSettle();
+        expect(_scale(tester, surface), 1);
+        expect(taps, 1);
+
+        final held = await tester.startGesture(tester.getCenter(surface));
+        await tester.pumpAndSettle();
+        expect(_scale(tester, surface), closeTo(0.94, 1e-6));
+        await tester.pumpWidget(iconHost(onPressed: null, tonal: tonal));
+        await tester.pumpAndSettle();
+        expect(_scale(tester, surface), 1);
+        await held.up();
+
+        await tester.pumpWidget(
+          iconHost(onPressed: () => taps++, tonal: tonal, reduced: true),
+        );
+        await tester.pumpAndSettle();
+        final reducedPress = await tester.startGesture(
+          tester.getCenter(surface),
+        );
+        await tester.pumpAndSettle();
+        expect(_scale(tester, surface), 1);
+        await reducedPress.up();
+        await tester.pumpAndSettle();
+        expect(taps, 2);
+      }
+    },
+  );
 }

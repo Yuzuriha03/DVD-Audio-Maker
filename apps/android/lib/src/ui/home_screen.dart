@@ -322,10 +322,13 @@ class _HomeScreenState extends State<HomeScreen> {
             title: _pageTitle(strings),
             subtitle: _pageSubtitle(strings),
             actions: <Widget>[
-              IconButton(
-                tooltip: strings.settings,
-                icon: const Icon(Icons.settings_outlined),
-                onPressed: _openSettings,
+              SpringButton.icon(
+                builder: (states) => IconButton(
+                  statesController: states,
+                  tooltip: strings.settings,
+                  icon: const Icon(Icons.settings_outlined),
+                  onPressed: _openSettings,
+                ),
               ),
             ],
           ),

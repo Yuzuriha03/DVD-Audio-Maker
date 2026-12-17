@@ -505,6 +505,7 @@ class PathTile extends StatelessWidget {
     final Widget trailing;
     if (empty) {
       trailing = SpringButton(
+        key: const ValueKey('choose'),
         builder: (states) => FilledButton.tonal(
           statesController: states,
           style: const ButtonStyle(
@@ -520,18 +521,24 @@ class PathTile extends StatelessWidget {
         ),
       );
     } else if (onClear != null) {
-      trailing = IconButton(
+      trailing = SpringButton.icon(
         key: const ValueKey('clear'),
-        tooltip: clearTooltip,
-        onPressed: enabled ? onClear : null,
-        icon: const Icon(Icons.close_rounded),
+        builder: (states) => IconButton(
+          statesController: states,
+          tooltip: clearTooltip,
+          onPressed: enabled ? onClear : null,
+          icon: const Icon(Icons.close_rounded),
+        ),
       );
     } else {
-      trailing = IconButton(
+      trailing = SpringButton.icon(
         key: const ValueKey('edit'),
-        tooltip: browseTooltip,
-        onPressed: enabled ? onBrowse : null,
-        icon: const Icon(Icons.edit_outlined),
+        builder: (states) => IconButton(
+          statesController: states,
+          tooltip: browseTooltip,
+          onPressed: enabled ? onBrowse : null,
+          icon: const Icon(Icons.edit_outlined),
+        ),
       );
     }
     final slotWidth = (44 + 4 * MediaQuery.textScalerOf(context).scale(15))
@@ -910,21 +917,21 @@ class _ConnectedButtonGroupState<T> extends State<ConnectedButtonGroup<T>>
         // A grid reflows whole rows. Fade between the two layouts and animate
         // their height instead of squeezing a departing grid item into the row.
         final entries = fits(_entries.length) ? _entries : activeEntries;
-        final grid = !fits(activeCount)
-            ? _buildGrid(activeEntries, width, minWidth)
-            : null;
+        final useGrid = !fits(activeCount);
         return AnimatedBuilder(
           animation: Listenable.merge(<Listenable>[
-            if (grid == null)
+            if (!useGrid)
               for (final entry in entries) entry.controller,
           ]),
           builder: (context, _) => SpringValue(
-            value: _pressedValue == null ? 0.0 : 1.0,
+            value: _pressedValue == null || _reducedMotion ? 0.0 : 1.0,
             spring: SpringCurve.fastSpatial,
             builder: (context, press, _) => FadeThroughSwap(
               animateSize: true,
               enterOffset: Offset.zero,
-              child: grid ?? _buildRow(entries, activeCount, width, press),
+              child: useGrid
+                  ? _buildGrid(activeEntries, width, minWidth, press)
+                  : _buildRow(entries, activeCount, width, press),
             ),
           ),
         );
@@ -936,8 +943,9 @@ class _ConnectedButtonGroupState<T> extends State<ConnectedButtonGroup<T>>
     List<_SegmentEntry<T>> entries,
     double width,
     double minWidth,
+    double press,
   ) {
-    final perRow = math.max(1, ((width + 8) / (minWidth + 8)).floor());
+    final perRow = math.max(1, ((width + 2) / (minWidth + 2)).floor());
     return Column(
       key: ValueKey((perRow, entries.length)),
       mainAxisSize: MainAxisSize.min,
@@ -948,23 +956,55 @@ class _ConnectedButtonGroupState<T> extends State<ConnectedButtonGroup<T>>
           start += perRow
         ) ...<Widget>[
           if (start > 0) const SizedBox(height: 8),
-          Row(
-            children: <Widget>[
-              for (var column = 0; column < perRow; column++) ...<Widget>[
-                if (column > 0) const SizedBox(width: 8),
-                Expanded(
-                  child: start + column < entries.length
-                      ? _segment(
-                          entries[start + column],
-                          _SegmentPosition.alone,
-                        )
-                      : const SizedBox.shrink(),
-                ),
-              ],
-            ],
+          _buildGridRow(
+            entries.sublist(start, math.min(start + perRow, entries.length)),
+            perRow,
+            press,
           ),
         ],
       ],
+    );
+  }
+
+  Widget _buildGridRow(
+    List<_SegmentEntry<T>> rowEntries,
+    int perRow,
+    double press,
+  ) {
+    final rowCount = rowEntries.length;
+    final rowHasPressed =
+        _lastPressedValue != null &&
+        rowCount > 1 &&
+        rowEntries.any((entry) => entry.value == _lastPressedValue);
+    return SizedBox(
+      height: _SegmentState.height,
+      child: Row(
+        children: <Widget>[
+          for (var column = 0; column < perRow; column++) ...<Widget>[
+            if (column > 0) const SizedBox(width: 2),
+            if (column < rowCount)
+              Expanded(
+                flex: math.max(1, () {
+                  final double pressWeight;
+                  if (!rowHasPressed) {
+                    pressWeight = 1.0;
+                  } else if (rowEntries[column].value == _lastPressedValue) {
+                    pressWeight = 1.0 + _pressGrowth * (rowCount - 1) * press;
+                  } else {
+                    pressWeight = 1.0 - _pressGrowth * press;
+                  }
+                  return (pressWeight * 10000).round();
+                }()),
+                child: _segment(
+                  rowEntries[column],
+                  _positionFor(column, rowCount),
+                ),
+              )
+            else
+              const Expanded(flex: 10000, child: SizedBox.shrink()),
+          ],
+        ],
+      ),
     );
   }
 
@@ -1097,14 +1137,15 @@ class _SegmentState extends State<_Segment> {
   static const double height = 48;
   static const double _full = height / 2;
 
-  /// Inner corner radius: small at rest, smaller while pressed, a full pill
-  /// once selected.
+  /// Inner corner radius: distinct rounded rectangle for standalone pills,
+  /// small divider corner for connected pills, tighter while pressed, and a
+  /// full pill once selected.
   double get _innerTarget {
     if (widget.selected) {
-      return _full;
+      return widget.pressed ? 16 : _full;
     }
     if (widget.position == _SegmentPosition.alone) {
-      return widget.pressed ? 14 : _full;
+      return widget.pressed ? 8 : 12;
     }
     return widget.pressed ? 4 : 8;
   }
@@ -1149,31 +1190,45 @@ class _SegmentState extends State<_Segment> {
       label: widget.label,
       onTap: widget.onPressed,
       excludeSemantics: true,
-      child: AnimatedTones(
-        background: background,
-        foreground: foreground,
-        builder: (context, fill, ink) => SpringValue(
-          value: _innerTarget,
-          spring: SpringCurve.fastSpatial,
-          builder: (context, inner, child) => Material(
-            color: fill,
-            animationDuration: Duration.zero,
-            shape: RoundedRectangleBorder(borderRadius: _radius(inner)),
-            clipBehavior: Clip.antiAlias,
-            child: child,
-          ),
-          child: InkWell(
-            onTap: widget.onPressed,
-            highlightColor: Colors.transparent,
-            splashColor: foreground.withAlpha(26),
-            hoverColor: foreground.withAlpha(20),
-            focusColor: foreground.withAlpha(26),
-            onHighlightChanged: widget.onPressedChanged,
-            child: SizedBox(
-              height: height,
-              child: LayoutBuilder(
-                builder: (context, constraints) =>
-                    _label(context, constraints.maxWidth, theme, ink),
+      child: SpringValue(
+        value:
+            widget.position == _SegmentPosition.alone &&
+                widget.pressed &&
+                !reduceMotion(context)
+            ? 0.96
+            : 1.0,
+        spring: SpringCurve.fastSpatial,
+        builder: (context, squish, child) => Transform.scale(
+          scale: squish,
+          transformHitTests: false,
+          child: child,
+        ),
+        child: AnimatedTones(
+          background: background,
+          foreground: foreground,
+          builder: (context, fill, ink) => SpringValue(
+            value: _innerTarget,
+            spring: SpringCurve.fastSpatial,
+            builder: (context, inner, child) => Material(
+              color: fill,
+              animationDuration: Duration.zero,
+              shape: RoundedRectangleBorder(borderRadius: _radius(inner)),
+              clipBehavior: Clip.antiAlias,
+              child: child,
+            ),
+            child: InkWell(
+              onTap: widget.onPressed,
+              highlightColor: Colors.transparent,
+              splashColor: foreground.withAlpha(26),
+              hoverColor: foreground.withAlpha(20),
+              focusColor: foreground.withAlpha(26),
+              onHighlightChanged: widget.onPressedChanged,
+              child: SizedBox(
+                height: height,
+                child: LayoutBuilder(
+                  builder: (context, constraints) =>
+                      _label(context, constraints.maxWidth, theme, ink),
+                ),
               ),
             ),
           ),
@@ -1575,12 +1630,15 @@ class NumberStepper extends StatelessWidget {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
-        IconButton.filledTonal(
-          tooltip: decreaseTooltip,
-          onPressed: enabled && (current == null || current > min)
-              ? () => _step(-1)
-              : null,
-          icon: const Icon(Icons.remove_rounded),
+        SpringButton.icon(
+          builder: (states) => IconButton.filledTonal(
+            statesController: states,
+            tooltip: decreaseTooltip,
+            onPressed: enabled && (current == null || current > min)
+                ? () => _step(-1)
+                : null,
+            icon: const Icon(Icons.remove_rounded),
+          ),
         ),
         const SizedBox(width: 6),
         SizedBox(
@@ -1599,12 +1657,15 @@ class NumberStepper extends StatelessWidget {
           ),
         ),
         const SizedBox(width: 6),
-        IconButton.filledTonal(
-          tooltip: increaseTooltip,
-          onPressed: enabled && (current == null || current < max)
-              ? () => _step(1)
-              : null,
-          icon: const Icon(Icons.add_rounded),
+        SpringButton.icon(
+          builder: (states) => IconButton.filledTonal(
+            statesController: states,
+            tooltip: increaseTooltip,
+            onPressed: enabled && (current == null || current < max)
+                ? () => _step(1)
+                : null,
+            icon: const Icon(Icons.add_rounded),
+          ),
         ),
       ],
     );

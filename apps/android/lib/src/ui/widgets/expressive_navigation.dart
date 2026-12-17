@@ -653,11 +653,14 @@ class _ExpressiveFabState extends State<ExpressiveFab> {
 
   final MenuController _menuController = MenuController();
   bool _pressed = false;
+  bool _railLabelPressed = false;
   bool _splitPressed = false;
   bool _menuOpen = false;
 
   bool get _enabled =>
       widget.onPressed != null && widget.visible && widget.active;
+
+  bool get _primaryPressed => _pressed || _railLabelPressed;
 
   bool get _hasSplit =>
       widget.showLabel &&
@@ -668,6 +671,9 @@ class _ExpressiveFabState extends State<ExpressiveFab> {
   void didUpdateWidget(ExpressiveFab oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!_enabled) _pressed = false;
+    if (!_enabled || !widget.rail || widget.extended || !widget.showLabel) {
+      _railLabelPressed = false;
+    }
     if (!_enabled || !_hasSplit) {
       _splitPressed = false;
       _menuOpen = false;
@@ -735,18 +741,20 @@ class _ExpressiveFabState extends State<ExpressiveFab> {
     );
 
     final primarySegment = SpringValue(
-      value: _pressed && !reduced ? 0.94 : 1.0,
+      value: _primaryPressed && !reduced ? 0.94 : 1.0,
       spring: SpringCurve.fastSpatial,
       builder: (context, squish, child) =>
           Transform.scale(scale: squish, child: child),
       child: SpringValue(
-        value: _pressed ? 12.0 : 20.0,
+        value: _primaryPressed ? 12.0 : 20.0,
         spring: SpringCurve.fastSpatial,
         builder: (context, outerRadius, child) => SpringValue(
-          value: hasSplit ? (_pressed ? 4.0 : 6.0) : (_pressed ? 12.0 : 20.0),
+          value: hasSplit
+              ? (_primaryPressed ? 4.0 : 6.0)
+              : (_primaryPressed ? 12.0 : 20.0),
           spring: SpringCurve.fastSpatial,
           builder: (context, innerRadius, child) => SpringValue(
-            value: _pressed ? 1.0 : 3.0,
+            value: _primaryPressed ? 1.0 : 3.0,
             spring: SpringCurve.fastEffects,
             builder: (context, pressElevation, child) => Material(
               color: fill,
@@ -975,38 +983,50 @@ class _ExpressiveFabState extends State<ExpressiveFab> {
                   );
                 },
                 child: ExcludeSemantics(
-                  child: GestureDetector(
-                    onTap: enabled && !widget.extended
-                        ? widget.onPressed
-                        : null,
-                    child: SizedBox(
-                      width: 68,
-                      child: Padding(
-                        padding: const EdgeInsets.only(top: 6),
-                        child: DefaultTextStyle.merge(
-                          style: theme.textTheme.labelMedium?.copyWith(
-                            color: Color.lerp(
-                              disabledInk,
-                              scheme.onSurface,
-                              activity,
+                  child: () {
+                    final railLabelInteractive =
+                        enabled && !widget.extended && widget.showLabel;
+                    return GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTapDown: railLabelInteractive
+                          ? (_) => setState(() => _railLabelPressed = true)
+                          : null,
+                      onTapUp: railLabelInteractive
+                          ? (_) => setState(() => _railLabelPressed = false)
+                          : null,
+                      onTapCancel: railLabelInteractive
+                          ? () => setState(() => _railLabelPressed = false)
+                          : null,
+                      onTap: railLabelInteractive ? widget.onPressed : null,
+                      child: SizedBox(
+                        width: 68,
+                        child: Padding(
+                          padding: const EdgeInsets.only(top: 6),
+                          child: DefaultTextStyle.merge(
+                            style: theme.textTheme.labelMedium?.copyWith(
+                              color: Color.lerp(
+                                disabledInk,
+                                scheme.onSurface,
+                                activity,
+                              ),
+                              fontWeight: FontWeight.w700,
                             ),
-                            fontWeight: FontWeight.w700,
-                          ),
-                          child: _ActionLabel(
-                            useFadeTransition: true,
-                            alignment: Alignment.center,
-                            child: Text(
-                              widget.label,
-                              key: ValueKey(widget.label),
-                              textAlign: TextAlign.center,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
+                            child: _ActionLabel(
+                              useFadeTransition: true,
+                              alignment: Alignment.center,
+                              child: Text(
+                                widget.label,
+                                key: ValueKey(widget.label),
+                                textAlign: TextAlign.center,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                              ),
                             ),
                           ),
                         ),
                       ),
-                    ),
-                  ),
+                    );
+                  }(),
                 ),
               ),
             ],

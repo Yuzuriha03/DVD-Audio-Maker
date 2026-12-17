@@ -346,10 +346,13 @@ class _AuthorCreditsPageState extends State<AuthorCreditsPage> {
           title: strings.projectHome,
           subtitle: AuthorCreditsPage.projectUrl,
           onTap: _openProject,
-          trailing: IconButton(
-            tooltip: strings.copyLink,
-            onPressed: _copyProjectLink,
-            icon: const Icon(Icons.link_rounded),
+          trailing: SpringButton.icon(
+            builder: (states) => IconButton(
+              statesController: states,
+              tooltip: strings.copyLink,
+              onPressed: _copyProjectLink,
+              icon: const Icon(Icons.link_rounded),
+            ),
           ),
         ),
       ],
@@ -379,10 +382,13 @@ class _AuthorCreditsPageState extends State<AuthorCreditsPage> {
               child: FadeScaleSwitch(
                 child: _checking
                     ? const ExpressiveLoadingIndicator(size: 32)
-                    : IconButton.filledTonal(
-                        tooltip: strings.updateCheck,
-                        onPressed: _check,
-                        icon: const Icon(Icons.refresh_rounded),
+                    : SpringButton.icon(
+                        builder: (states) => IconButton.filledTonal(
+                          statesController: states,
+                          tooltip: strings.updateCheck,
+                          onPressed: _check,
+                          icon: const Icon(Icons.refresh_rounded),
+                        ),
                       ),
               ),
             ),

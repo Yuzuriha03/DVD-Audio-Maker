@@ -690,20 +690,29 @@ class _LogCard extends StatelessWidget {
                   child: Text(title, style: theme.textTheme.titleMedium),
                 ),
               ),
-              IconButton(
-                tooltip: copyTooltip,
-                onPressed: view.isEmpty ? null : onCopy,
-                icon: const Icon(Icons.copy_rounded),
+              SpringButton.icon(
+                builder: (states) => IconButton(
+                  statesController: states,
+                  tooltip: copyTooltip,
+                  onPressed: view.isEmpty ? null : onCopy,
+                  icon: const Icon(Icons.copy_rounded),
+                ),
               ),
-              IconButton(
-                tooltip: exportTooltip,
-                onPressed: canExport ? onExport : null,
-                icon: const Icon(Icons.download_rounded),
+              SpringButton.icon(
+                builder: (states) => IconButton(
+                  statesController: states,
+                  tooltip: exportTooltip,
+                  onPressed: canExport ? onExport : null,
+                  icon: const Icon(Icons.download_rounded),
+                ),
               ),
-              IconButton(
-                tooltip: fullscreenTooltip,
-                onPressed: canExport ? onFullscreen : null,
-                icon: const Icon(Icons.open_in_full_rounded),
+              SpringButton.icon(
+                builder: (states) => IconButton(
+                  statesController: states,
+                  tooltip: fullscreenTooltip,
+                  onPressed: canExport ? onFullscreen : null,
+                  icon: const Icon(Icons.open_in_full_rounded),
+                ),
               ),
             ],
           ),

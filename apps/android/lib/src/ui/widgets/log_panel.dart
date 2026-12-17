@@ -5,6 +5,7 @@ import '../../services/app_controller.dart';
 import 'common.dart';
 import 'expressive_navigation.dart';
 import 'motion.dart';
+import 'spring_button.dart';
 
 /// Rows grow only by appending. A snapshot holds its length so a fading
 /// view keeps the same visible prefix while newer messages arrive.
@@ -54,10 +55,13 @@ class LogSearchField extends StatelessWidget {
         prefixIcon: const Icon(Icons.search_rounded),
         suffixIcon: query.isEmpty
             ? null
-            : IconButton(
-                tooltip: clearLabel,
-                onPressed: () => onChanged(''),
-                icon: const Icon(Icons.close_rounded),
+            : SpringButton.icon(
+                builder: (states) => IconButton(
+                  statesController: states,
+                  tooltip: clearLabel,
+                  onPressed: () => onChanged(''),
+                  icon: const Icon(Icons.close_rounded),
+                ),
               ),
         dense: true,
         textInputAction: TextInputAction.search,

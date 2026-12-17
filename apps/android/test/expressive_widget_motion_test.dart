@@ -1,10 +1,19 @@
+import 'package:dvda_maker/src/models/app_settings.dart';
+import 'package:dvda_maker/src/models/profile_catalog.dart';
+import 'package:dvda_maker/src/services/app_controller.dart';
+import 'package:dvda_maker/src/services/platform_service.dart';
+import 'package:dvda_maker/src/services/settings_store.dart';
 import 'package:dvda_maker/src/theme/app_theme.dart';
+import 'package:dvda_maker/src/ui/sections/basics_section.dart';
 import 'package:dvda_maker/src/ui/widgets/common.dart';
 import 'package:dvda_maker/src/ui/widgets/expressive.dart';
 import 'package:dvda_maker/src/ui/widgets/expressive_navigation.dart';
 import 'package:dvda_maker/src/ui/widgets/motion.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'profile_catalog_fixture.dart';
 
 Widget _host(Widget child, {bool reduced = false, double width = 380}) =>
     MaterialApp(
@@ -34,6 +43,8 @@ double _scale(WidgetTester tester, Finder child) => tester
     .entry(0, 0);
 
 void main() {
+  setUpAll(() => ProfileCatalog.install(testCatalog()));
+
   testWidgets(
     'statistics animate the warning count but keep the timer steady',
     (tester) async {
@@ -831,6 +842,321 @@ void main() {
       expect(labelRect.top, greaterThanOrEqualTo(wrapperRect.top));
       expect(labelRect.bottom, lessThanOrEqualTo(fieldRect.top));
       expect(find.bySemanticsLabel('Custom capacity (bytes)'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'multi-row and single-column ConnectedButtonGroup animate corners, press flex, and alone squish',
+    (tester) async {
+      const rateValues = <String>[
+        '44100',
+        '48000',
+        '88200',
+        '96000',
+        '176400',
+        '192000',
+      ];
+      const rateLabels = <String>[
+        '44.1 kHz',
+        '48 kHz',
+        '88.2 kHz',
+        '96 kHz',
+        '176.4 kHz',
+        '192 kHz',
+      ];
+      Widget rateGroup(String selected, {bool reduced = false}) => _host(
+        ConnectedButtonGroup<String>(
+          key: const ValueKey('rate-grid'),
+          values: rateValues,
+          labels: rateLabels,
+          selected: selected,
+          minSegmentWidth: 84,
+          onSelected: (_) {},
+        ),
+        width: 300,
+        reduced: reduced,
+      );
+
+      BorderRadius radiusOf(String label) {
+        final material = tester.widget<Material>(
+          find
+              .ancestor(of: find.text(label), matching: find.byType(Material))
+              .first,
+        );
+        return (material.shape! as RoundedRectangleBorder).borderRadius.resolve(
+          TextDirection.ltr,
+        );
+      }
+
+      double widthOf(String label) => tester
+          .getSize(
+            find
+                .ancestor(of: find.text(label), matching: find.byType(Material))
+                .first,
+          )
+          .width;
+
+      await tester.pumpWidget(rateGroup('96000'));
+      await tester.pumpAndSettle();
+
+      // 300dp with 84dp minSegmentWidth lays out 2 connected rows of 3.
+      expect(radiusOf('44.1 kHz').topLeft.x, closeTo(24.0, 1e-6));
+      expect(radiusOf('44.1 kHz').topRight.x, closeTo(8.0, 1e-6));
+      expect(radiusOf('48 kHz').topLeft.x, closeTo(8.0, 1e-6));
+      expect(radiusOf('48 kHz').topRight.x, closeTo(8.0, 1e-6));
+      expect(radiusOf('88.2 kHz').topLeft.x, closeTo(8.0, 1e-6));
+      expect(radiusOf('88.2 kHz').topRight.x, closeTo(24.0, 1e-6));
+      expect(radiusOf('96 kHz').topRight.x, closeTo(24.0, 1e-6));
+
+      await tester.pumpWidget(rateGroup('48000'));
+      await tester.pump(_frame);
+      expect(radiusOf('48 kHz').topLeft.x, inExclusiveRange(8.0, 24.0));
+      expect(radiusOf('48 kHz').topRight.x, inExclusiveRange(8.0, 24.0));
+      expect(radiusOf('96 kHz').topRight.x, inExclusiveRange(8.0, 24.0));
+
+      await tester.pumpAndSettle();
+      expect(radiusOf('48 kHz').topLeft.x, closeTo(24.0, 1e-6));
+      expect(radiusOf('48 kHz').topRight.x, closeTo(24.0, 1e-6));
+      expect(radiusOf('96 kHz').topLeft.x, closeTo(24.0, 1e-6));
+      expect(radiusOf('96 kHz').topRight.x, closeTo(8.0, 1e-6));
+
+      // Holding an item widens it and squeezes only same-row neighbors.
+      final restPressed = widthOf('88.2 kHz');
+      final restSibling = widthOf('48 kHz');
+      final restOtherRow = widthOf('96 kHz');
+      final holdUnselected = await tester.startGesture(
+        tester.getCenter(find.text('88.2 kHz')),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 64));
+      expect(widthOf('88.2 kHz'), greaterThan(restPressed));
+      expect(widthOf('48 kHz'), lessThan(restSibling));
+      expect(widthOf('96 kHz'), closeTo(restOtherRow, 1e-6));
+      await holdUnselected.cancel();
+      await tester.pumpAndSettle();
+      expect(widthOf('88.2 kHz'), closeTo(restPressed, 1e-6));
+      expect(widthOf('48 kHz'), closeTo(restSibling, 1e-6));
+      expect(widthOf('96 kHz'), closeTo(restOtherRow, 1e-6));
+
+      // Holding an already-selected segment still tightens its corners.
+      final holdSelected = await tester.startGesture(
+        tester.getCenter(find.text('48 kHz')),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 64));
+      expect(radiusOf('48 kHz').topLeft.x, lessThan(24.0));
+      expect(radiusOf('48 kHz').topRight.x, lessThan(24.0));
+      await holdSelected.cancel();
+      await tester.pumpAndSettle();
+      expect(radiusOf('48 kHz').topLeft.x, closeTo(24.0, 1e-6));
+      expect(radiusOf('48 kHz').topRight.x, closeTo(24.0, 1e-6));
+
+      // Reduced motion snaps grid selection corners and skips press flex.
+      await tester.pumpWidget(rateGroup('48000', reduced: true));
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(rateGroup('96000', reduced: true));
+      expect(radiusOf('96 kHz').topRight.x, closeTo(24.0, 1e-6));
+      expect(radiusOf('48 kHz').topRight.x, closeTo(8.0, 1e-6));
+      final restReducedPressed = widthOf('88.2 kHz');
+      final restReducedSibling = widthOf('96 kHz');
+      final holdReduced = await tester.startGesture(
+        tester.getCenter(find.text('88.2 kHz')),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 64));
+      expect(widthOf('88.2 kHz'), closeTo(restReducedPressed, 1e-6));
+      expect(widthOf('96 kHz'), closeTo(restReducedSibling, 1e-6));
+      await holdReduced.cancel();
+
+      // Single-column (alone) layout morphs 12 -> 24 and squishes on press.
+      Widget singleColumn(String selected, {bool reduced = false}) => _host(
+        ConnectedButtonGroup<String>(
+          key: const ValueKey('rate-single'),
+          values: const <String>['44100', '48000'],
+          labels: const <String>['44.1', '48'],
+          selected: selected,
+          minSegmentWidth: 84,
+          onSelected: (_) {},
+        ),
+        width: 100,
+        reduced: reduced,
+      );
+
+      await tester.pumpWidget(singleColumn('48000'));
+      await tester.pumpAndSettle();
+      expect(radiusOf('44.1').topLeft.x, closeTo(12.0, 1e-6));
+      expect(radiusOf('48').topLeft.x, closeTo(24.0, 1e-6));
+
+      await tester.pumpWidget(singleColumn('44100'));
+      await tester.pump(_frame);
+      expect(radiusOf('44.1').topLeft.x, inExclusiveRange(12.0, 24.0));
+      await tester.pumpAndSettle();
+      expect(radiusOf('44.1').topLeft.x, closeTo(24.0, 1e-6));
+      expect(radiusOf('48').topLeft.x, closeTo(12.0, 1e-6));
+
+      final holdAlone = await tester.startGesture(
+        tester.getCenter(find.text('48')),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 64));
+      expect(_scale(tester, find.text('48')), lessThan(1.0));
+      expect(radiusOf('48').topLeft.x, lessThan(12.0));
+      await holdAlone.cancel();
+      await tester.pumpAndSettle();
+      expect(_scale(tester, find.text('48')), closeTo(1.0, 1e-6));
+      expect(radiusOf('48').topLeft.x, closeTo(12.0, 1e-6));
+
+      await tester.pumpWidget(singleColumn('44100', reduced: true));
+      await tester.pumpAndSettle();
+      final holdAloneReduced = await tester.startGesture(
+        tester.getCenter(find.text('48')),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 64));
+      expect(_scale(tester, find.text('48')), closeTo(1.0, 1e-6));
+      await holdAloneReduced.cancel();
+    },
+  );
+
+  testWidgets(
+    'ReadinessCard chips squish and morph on press including the 48dp hit margin and match foreground ripple',
+    (tester) async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      final store = await SettingsStore.open();
+      final controller = AppController(
+        settings: AppSettings()
+          ..language = 'en'
+          ..sampleRate = '32000',
+        store: store,
+        platform: PlatformService(),
+        bridgeInit: () async {},
+        bridgeIssueMessage: (_, code) => code,
+      );
+      addTearDown(controller.dispose);
+
+      final theme = AppTheme.light();
+      final scheme = theme.colorScheme;
+      final jumped = <ReadinessTarget>[];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme,
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: ReadinessCard(
+                controller: controller,
+                onSelectTarget: jumped.add,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final rateChip = find.byKey(const ValueKey('readiness-chip-sampleRate'));
+      final modeChip = find.byKey(const ValueKey('readiness-chip-audioMode'));
+      expect(
+        tester.widget<InkWell>(rateChip).splashColor,
+        scheme.onErrorContainer.withAlpha(26),
+      );
+
+      double chipRadius(Finder chip) {
+        final material = tester.widget<Material>(
+          find.ancestor(of: chip, matching: find.byType(Material)).first,
+        );
+        return (material.borderRadius! as BorderRadius).topLeft.x;
+      }
+
+      double chipScale(Finder chip) => _scale(
+        tester,
+        find.descendant(of: chip, matching: find.byType(Text)),
+      );
+
+      expect(chipScale(rateChip), closeTo(1.0, 1e-6));
+      expect(chipRadius(rateChip), closeTo(18.0, 1e-6));
+
+      final pressPill = await tester.startGesture(tester.getCenter(rateChip));
+      await tester.pump(const Duration(milliseconds: 120));
+      await tester.pump(_frame);
+      expect(chipScale(rateChip), lessThan(1.0));
+      expect(chipRadius(rateChip), lessThan(18.0));
+      await pressPill.cancel();
+      await tester.pumpAndSettle();
+      expect(chipScale(rateChip), closeTo(1.0, 1e-6));
+      expect(chipRadius(rateChip), closeTo(18.0, 1e-6));
+
+      // Pressing within the 48dp hit margin outside the visual pill also animates.
+      final boxRect = tester.getRect(
+        find
+            .ancestor(of: modeChip, matching: find.byType(GestureDetector))
+            .first,
+      );
+      final pillRect = tester.getRect(modeChip);
+      final marginPoint = Offset(pillRect.center.dx, boxRect.top + 2);
+      expect(marginPoint.dy, lessThan(pillRect.top));
+
+      final pressMargin = await tester.startGesture(marginPoint);
+      await tester.pump(const Duration(milliseconds: 120));
+      await tester.pump(_frame);
+      expect(chipScale(modeChip), lessThan(1.0));
+      expect(chipRadius(modeChip), lessThan(18.0));
+      await pressMargin.up();
+      await tester.pumpAndSettle();
+      expect(chipScale(modeChip), closeTo(1.0, 1e-6));
+      expect(chipRadius(modeChip), closeTo(18.0, 1e-6));
+      expect(jumped, <ReadinessTarget>[ReadinessTarget.audioMode]);
+    },
+  );
+
+  testWidgets(
+    'ExpressiveFab rail label drives the primary FAB press squish and corner morph',
+    (tester) async {
+      var taps = 0;
+      await tester.pumpWidget(
+        _host(
+          ExpressiveFab(
+            icon: const Icon(Icons.play_arrow_rounded),
+            label: 'Build',
+            rail: true,
+            extended: false,
+            onPressed: () => taps++,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final fabSurface = find
+          .descendant(
+            of: find.byType(ExpressiveFab),
+            matching: find.byType(Material),
+          )
+          .first;
+      double fabRadius() =>
+          (tester.widget<Material>(fabSurface).shape! as RoundedRectangleBorder)
+              .borderRadius
+              .resolve(TextDirection.ltr)
+              .topLeft
+              .x;
+
+      expect(_scale(tester, fabSurface), closeTo(1.0, 1e-6));
+      expect(fabRadius(), closeTo(20.0, 1e-6));
+
+      final label = find.text('Build');
+      final pressLabel = await tester.startGesture(tester.getCenter(label));
+      await tester.pump(const Duration(milliseconds: 120));
+      await tester.pump(_frame);
+      expect(_scale(tester, fabSurface), lessThan(1.0));
+      expect(fabRadius(), lessThan(20.0));
+
+      await pressLabel.cancel();
+      await tester.pumpAndSettle();
+      expect(_scale(tester, fabSurface), closeTo(1.0, 1e-6));
+      expect(fabRadius(), closeTo(20.0, 1e-6));
+      expect(taps, 0);
+
+      await tester.tap(label);
+      await tester.pumpAndSettle();
+      expect(taps, 1);
     },
   );
 }

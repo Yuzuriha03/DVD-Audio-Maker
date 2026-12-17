@@ -94,11 +94,14 @@ class UpdateHost extends StatelessWidget {
                                 child: Text(strings.updateDownload),
                               ),
                             );
-                            final closeButton = IconButton(
-                              tooltip: strings.cancel,
-                              onPressed: service.dismissInAppNotice,
-                              color: scheme.onTertiaryContainer,
-                              icon: const Icon(Icons.close_rounded),
+                            final closeButton = SpringButton.icon(
+                              builder: (states) => IconButton(
+                                statesController: states,
+                                tooltip: strings.cancel,
+                                onPressed: service.dismissInAppNotice,
+                                color: scheme.onTertiaryContainer,
+                                icon: const Icon(Icons.close_rounded),
+                              ),
                             );
                             final message = Expanded(
                               child: Text(
