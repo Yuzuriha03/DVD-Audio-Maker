@@ -1,6 +1,6 @@
 # Update log
 
-## v1.3.3 (2026-12-17)
+## v1.3.3 (2026-12-16)
 
 ### 中文
 
@@ -24,11 +24,11 @@
 **界面与日常使用**
 
 - Windows 控件和图标会跟随系统主题色。小窗口下的布局和键盘操作更顺手，程序目录只读时也能保存设置和日志。
-- Android 可通过通知查看后台制作进度，窄屏和折叠屏上的按钮与菜单更容易操作，多行选项组、摘要标签和图标按钮均具备一致的按压形变与弹性反馈。
+- Android 可通过通知查看后台制作进度，窄屏和折叠屏上的按钮与菜单更容易操作。
 
 **升级提示**
 
-可直接覆盖安装，原有设置和方案会保留。已安装早期 v1.3.3 的用户请重新下载本页文件，以获得最新的日志滚动与界面动画修复。
+可直接覆盖安装，原有设置和方案会保留。
 
 ### English
 
@@ -52,11 +52,11 @@ Upgrading from v1.3.2 makes it easier to track a long job and search its log fro
 **Everyday use**
 
 - Windows controls and icons follow your system accent color. Small windows and keyboard navigation work better, and settings and logs can be saved even when the app folder is read-only.
-- On Android, notifications show progress while the app runs in the background. Buttons and menus are easier to use on narrow and foldable screens, with consistent press and shape animations across wrapped option rows, summary chips, and icon buttons.
+- On Android, notifications show progress while the app runs in the background. Buttons and menus are easier to use on narrow and foldable screens.
 
 **Updating**
 
-Install over your existing version to keep your settings and profiles. If you already have an earlier v1.3.3 build, download the files on this page again for the latest scrolling and animation fixes.
+Install over your existing version to keep your settings and profiles.
 
 ### 日本語
 
@@ -80,11 +80,11 @@ v1.3.2 と比べて作業の進み具合が分かりやすくなり、長時間�
 **画面と操作性**
 
 - Windows 版のボタンやアイコンがシステムのアクセントカラーに連動します。小さなウィンドウでの表示やキーボード操作を改善し、アプリのフォルダーが読み取り専用でも設定とログを保存できるようにしました。
-- Android 版では、バックグラウンドでの作成状況を通知で確認できます。幅の狭い画面や折りたたみ端末でボタンやメニューを操作しやすくし、複数行の選択肢や概要チップ、アイコンボタンの押下アニメーションも統一しました。
+- Android 版では、バックグラウンドでの作成状況を通知で確認できます。幅の狭い画面や折りたたみ端末でボタンやメニューを操作しやすくしました。
 
 **更新方法**
 
-上書きで更新すると設定とプロファイルを引き継げます。以前の v1.3.3 をお使いの方も、最新のスクロールとアニメーション修正を適用するには、このページから再度ダウンロードしてください。
+上書きで更新すると設定とプロファイルを引き継げます。
 
 ## v1.3.2 (2026-12-09)
 
