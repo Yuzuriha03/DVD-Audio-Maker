@@ -8,7 +8,7 @@
 
 **自动更新与安装**
 
-- 自动检查更新与安装包下载切换至独立域名 `dvda.maphymistry.com` 实时代理分发，避免部分网络环境下 GitHub 不可达或 API 限流导致更新失败。
+- 自动检查更新与安装包下载切换至独立的更新分发服务，避免部分网络环境下 GitHub 不可达或 API 限流导致更新失败。
 - Windows 绿色免安装版支持应用内直接下载并校验 SHA-256，校验通过后自动原地替换并重启（程序目录只读时自动保存到系统「下载」目录并可一键打开所在文件夹）。
 - Android 版支持应用内后台下载 APK，完成 SHA-256 与包身份校验后自动拉起系统安装界面（不再跳转外部浏览器）。
 
@@ -42,7 +42,7 @@ Upgrading from v1.3.2 brings faster and more reliable disc creation, direct in-a
 
 **Automatic updates**
 
-- Switched update checks and package downloads to `dvda.maphymistry.com` (with real-time release download proxying) to avoid GitHub connectivity issues and API rate limits.
+- Switched update checks and package downloads to a dedicated update distribution endpoint to avoid GitHub connectivity issues and API rate limits.
 - On Windows, the portable `.exe` now downloads updates in-app with progress, verifies SHA-256 integrity, and replaces itself and restarts automatically (falling back to the Downloads folder with an Open Folder prompt when the app directory is read-only).
 - On Android, updates now download in the background inside the app, verify SHA-256 and package identity, and launch the system package installer automatically instead of opening an external browser.
 
@@ -76,7 +76,7 @@ v1.3.2 からのアップデートでは、ディスク作成の高速化と安�
 
 **自動アップデート**
 
-- 更新確認とパッケージのダウンロード先を独自ドメイン `dvda.maphymistry.com`（リアルタイム代理配信）へ切り替え、GitHub 接続不良や API 回数制限による更新失敗を回避しました。
+- 更新確認とパッケージのダウンロード先を専用のアップデート配信サービスへ切り替え、GitHub 接続不良や API 回数制限による更新失敗を回避しました。
 - Windows ポータブル版（`.exe`）はアプリ内で進捗表示付きダウンロードと SHA-256 検証を行い、自動で置き換えて再起動します（フォルダーが読み取り専用の場合は「ダウンロード」フォルダーへ保存し、フォルダーを開く案内を表示します）。
 - Android 版は外部ブラウザーを開かず、アプリ内で APK をバックグラウンドダウンロードし、SHA-256 とパッケージ署名の整合性を確認したうえでシステムインストーラーを自動起動します。
 
