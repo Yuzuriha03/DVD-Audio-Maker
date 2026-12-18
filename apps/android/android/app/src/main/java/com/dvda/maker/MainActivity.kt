@@ -1792,6 +1792,9 @@ class MainActivity : FlutterActivity() {
                     "onSurfaceVariant" to "on_surface_variant",
                     "outline" to "outline",
                     "outlineVariant" to "outline_variant",
+                    "inverseSurface" to "inverse_surface",
+                    "onInverseSurface" to "inverse_on_surface",
+                    "inversePrimary" to "inverse_primary",
                 )
                 for ((role, token) in adaptiveRoles) {
                     addRole(role, "system_${token}_light", light = true, dark = false)

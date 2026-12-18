@@ -170,6 +170,9 @@ class AppTheme {
       onSurfaceVariant: pick('onSurfaceVariant', base.onSurfaceVariant),
       outline: pick('outline', base.outline),
       outlineVariant: pick('outlineVariant', base.outlineVariant),
+      inverseSurface: pick('inverseSurface', base.inverseSurface),
+      onInverseSurface: pick('onInverseSurface', base.onInverseSurface),
+      inversePrimary: pick('inversePrimary', base.inversePrimary),
     );
   }
 
