@@ -1,90 +1,108 @@
 # Update log
 
-## v1.3.3 (2026-12-16)
+## v1.3.3 (2026-12-18)
 
 ### 中文
 
-从 v1.3.2 升级后，制作进度更清楚，长任务的日志也可以从头查到尾。
+从 v1.3.2 升级后，制作速度与稳定性大幅提升，自动更新支持应用内直连下载与校验安装，长任务进度和日志追踪也更清晰完整。
 
-**制作与验证**
+**自动更新与安装**
 
-- 优化音频编码、封面处理和菜单生成，减少制作 ISO 时的重复读写。
-- 修复了开启抖动后，16 位 MLP 和 LPCM 成品被误报为验证失败的问题。
+- 自动检查更新与安装包下载切换至独立域名 `dvda.maphymistry.com` 实时代理分发，避免部分网络环境下 GitHub 不可达或 API 限流导致更新失败。
+- Windows 绿色免安装版支持应用内直接下载并校验 SHA-256，校验通过后自动原地替换并重启（程序目录只读时自动保存到系统「下载」目录并可一键打开所在文件夹）。
+- Android 版支持应用内后台下载 APK，完成 SHA-256 与包身份校验后自动拉起系统安装界面（不再跳转外部浏览器）。
+
+**制作性能与验证**
+
+- 升级内置 FFmpeg 至 9.1 并启用 Windows x64 / ARM64 汇编加速，优化音频编码、封面处理、菜单生成与 ISO 写入流程，显著减少临时文件重复读写。
+- 修复开启 16 位抖动后，MLP 和 LPCM 成品被误报为验证失败的问题；修复 Android SAF 环境下 ALAC 音源修复与缓存复用问题。
 
 **任务进度与恢复**
 
-- 修复制作进度突然跳跃的问题。写入 ISO、验证成品和清理临时文件时会分别显示当前步骤。
-- 继续制作前会核对音源文件夹，避免切换专辑后误用上一次的进度。
+- 重新平衡各阶段进度权重并修复进度突然跳跃的问题，写入 ISO、验证成品和清理临时文件会分别清晰显示当前步骤。
+- 继续制作前会核对音源文件夹，避免切换专辑后误用上一次的未完成进度。
 
 **日志与排错**
 
-- 长任务也会保留从第一行开始的完整记录。可以搜索全文、筛选提醒，或导出完整日志。
-- Windows 和 Android 的日志在窗口大小变化或文字换行后仍会跟随最新一行。在 Windows 上向上滚动日志可暂停跟随 10 秒，点击「回到底部」可立即恢复。
+- 长任务完整保留从第一行开始的运行记录（不再在内存中截断），支持全文搜索、仅看问题筛选和导出完整日志。
+- Windows 和 Android 的日志在窗口缩放或文字换行后仍保持自动跟随最新一行。Windows 上向上滚动可暂停跟随 10 秒，点击「回到底部」可立即恢复。
 
-**界面与日常使用**
+**界面、图标与日常使用**
 
-- Windows 控件和图标会跟随系统主题色。小窗口下的布局和键盘操作更顺手，程序目录只读时也能保存设置和日志。
-- Android 可通过通知查看后台制作进度，窄屏和折叠屏上的按钮与菜单更容易操作。
+- Windows 版主窗口采用 Mica Alt 材质，控件与运行图标实时跟随系统主题色；优化小窗口布局、键盘导航、高对比度与无障碍支持，程序目录只读时也能正常保存设置和日志。
+- Android 版应用图标统一为 Google 最新四色渐变白底家族风格（保留 Android 13+ 单色主题图标）；后台制作支持前台服务与通知栏进度展示，全面打磨 Material 3 Expressive 按钮/菜单回弹动效及窄屏、折叠屏适配，并修复 WSA 冷启动黑块问题。
 
 **升级提示**
 
-可直接覆盖安装，原有设置和方案会保留。
+Windows 版与 Android 版均可从 v1.3.2 直接覆盖升级，Android 版沿用相同正式签名密钥，原有设置、方案和未完成进度均会保留。
 
 ### English
 
-Upgrading from v1.3.2 makes it easier to track a long job and search its log from the first line to the last.
+Upgrading from v1.3.2 brings faster and more reliable disc creation, direct in-app verified updates on both Windows and Android, clearer stage-by-stage progress, and full-history task logs.
+
+**Automatic updates**
+
+- Switched update checks and package downloads to `dvda.maphymistry.com` (with real-time release download proxying) to avoid GitHub connectivity issues and API rate limits.
+- On Windows, the portable `.exe` now downloads updates in-app with progress, verifies SHA-256 integrity, and replaces itself and restarts automatically (falling back to the Downloads folder with an Open Folder prompt when the app directory is read-only).
+- On Android, updates now download in the background inside the app, verify SHA-256 and package identity, and launch the system package installer automatically instead of opening an external browser.
 
 **Disc creation and verification**
 
-- Optimized audio encoding, cover processing, and menu creation, and reduced repeated disk access when writing ISOs.
-- Fixed verification of 16-bit MLP and LPCM output when dithering is enabled.
+- Upgraded bundled FFmpeg to 9.1 with Windows x64/ARM64 assembly optimizations, accelerated audio encoding, cover rendering, and menu generation, and reduced repeated disk I/O when writing ISOs.
+- Fixed false verification failures on 16-bit MLP and LPCM output when dithering is enabled, and improved Android SAF ALAC repair and cache reuse.
 
 **Progress and recovery**
 
-- Fixed sudden jumps in progress. You can now see when the app is writing an ISO, verifying it, or cleaning up temporary files.
-- Before resuming, the app checks that the saved job belongs to the selected source folder.
+- Rebalanced progress stage weights and fixed sudden progress jumps. Writing ISOs, verifying output, and cleaning temporary files are now shown as distinct steps.
+- Before resuming an interrupted build, the app verifies that the saved workspace matches the selected source folder.
 
 **Logs and troubleshooting**
 
-- Long jobs keep every entry from the first line. Search the full history, filter for issues, or export the entire log.
-- Windows and Android keep following new entries when the window changes size or text wraps. On Windows, scrolling up pauses auto-scroll for 10 seconds. Select **Jump to bottom** to resume immediately.
+- Long jobs keep every log line from the beginning without in-memory truncation. Search the full history, filter for warnings/errors, or export the complete log.
+- Windows and Android keep following new log entries across window resizes and text wrapping. On Windows, scrolling up pauses auto-scroll for 10 seconds; select **Jump to bottom** to resume immediately.
 
-**Everyday use**
+**Interface, icon, and everyday use**
 
-- Windows controls and icons follow your system accent color. Small windows and keyboard navigation work better, and settings and logs can be saved even when the app folder is read-only.
-- On Android, notifications show progress while the app runs in the background. Buttons and menus are easier to use on narrow and foldable screens.
+- On Windows, the main window uses the Mica Alt backdrop and live system accent coloring across controls and the app icon, with improved small-window layouts, keyboard navigation, accessibility, and read-only folder settings/log persistence.
+- On Android, the app icon adopts the unified Google four-color gradient white-background family style (while keeping the Android 13+ monochrome themed layer), background builds report progress via a foreground service notification, Material 3 Expressive spring transitions and narrow/foldable layouts are polished, and cold-start black regions on WSA are fixed.
 
 **Updating**
 
-Install over your existing version to keep your settings and profiles.
+Install directly over v1.3.2 on both Windows and Android to keep existing settings, profiles, and unfinished progress. The Android APK uses the same release signing key.
 
 ### 日本語
 
-v1.3.2 と比べて作業の進み具合が分かりやすくなり、長時間の処理でもログを先頭から末尾まで検索できるようになりました。
+v1.3.2 からのアップデートでは、ディスク作成の高速化と安定性向上に加え、アプリ内での検証付き自動更新、わかりやすい進捗表示、先頭から末尾まで残る完全なログ履歴に対応しました。
+
+**自動アップデート**
+
+- 更新確認とパッケージのダウンロード先を独自ドメイン `dvda.maphymistry.com`（リアルタイム代理配信）へ切り替え、GitHub 接続不良や API 回数制限による更新失敗を回避しました。
+- Windows ポータブル版（`.exe`）はアプリ内で進捗表示付きダウンロードと SHA-256 検証を行い、自動で置き換えて再起動します（フォルダーが読み取り専用の場合は「ダウンロード」フォルダーへ保存し、フォルダーを開く案内を表示します）。
+- Android 版は外部ブラウザーを開かず、アプリ内で APK をバックグラウンドダウンロードし、SHA-256 とパッケージ署名の整合性を確認したうえでシステムインストーラーを自動起動します。
 
 **ディスク作成と検証**
 
-- 音声のエンコード、ジャケット画像の処理、メニュー作成を効率化し、ISO 作成時の重複した読み書きを減らしました。
-- ディザを有効にして 16 ビットで出力した場合も、MLP と LPCM の両方を正しく検証できるようになりました。
+- 同梱の FFmpeg を 9.1 に更新し、Windows x64 / ARM64 のアセンブリ最適化を有効化しました。音声エンコード、ジャケット処理、メニュー生成および ISO 書き出し時の重複した読み書きを削減しています。
+- ディザ有効時の 16 ビット MLP / LPCM 出力で検証エラーが誤検出される問題を修正し、Android SAF 環境での ALAC 修復とキャッシュ再利用も改善しました。
 
 **進捗と再開**
 
-- 進捗表示が急に進む問題を修正しました。ISO の書き込み、検証、一時ファイルの整理をそれぞれ区別して表示します。
-- 再開前に音源フォルダーを照合し、別のアルバムの進捗を誤って使うのを防ぎます。
+- 各工程の進捗配分を見直し、進捗率が急に跳ぶ問題を修正しました。ISO の書き込み、検証、一時ファイルの整理を明確に分けて表示します。
+- 中断した制作を再開する前に音源フォルダーを照合し、別アルバムの進捗を誤って引き継がないようにしました。
 
 **ログとトラブルシューティング**
 
-- 長時間の処理でもログを先頭行から保持します。全文検索、警告やエラーの絞り込み、ログ全体の書き出しができます。
-- Windows 版と Android 版で、画面のサイズ変更や行の折り返しの後も最新行を表示します。Windows 版では、上にスクロールすると 10 秒間停止し、「末尾に移動」ですぐ再開できます。
+- 長時間の処理でも先頭行から末尾までログを省略せずに保持し、全文検索・警告／エラーの絞り込み・ログ全体の書き出しができます。
+- 画面サイズ変更や行の折り返し後も最新行を自動追従します。Windows 版では上にスクロールすると 10 秒間追従を一時停止し、「末尾に移動」で即座に再開できます。
 
-**画面と操作性**
+**画面・アイコンと操作性**
 
-- Windows 版のボタンやアイコンがシステムのアクセントカラーに連動します。小さなウィンドウでの表示やキーボード操作を改善し、アプリのフォルダーが読み取り専用でも設定とログを保存できるようにしました。
-- Android 版では、バックグラウンドでの作成状況を通知で確認できます。幅の狭い画面や折りたたみ端末でボタンやメニューを操作しやすくしました。
+- Windows 版はメインウィンドウに Mica Alt マテリアルを採用し、コントロールや実行中アイコンがシステムのアクセントカラーに連動します。小ウィンドウ表示、キーボード操作、アクセシビリティ、読み取り専用フォルダーでの設定・ログ保存も改善しました。
+- Android 版のアプリアイコンを Google 最新の 4 色グラデーション白背景ファミリースタイルへ統一しました（Android 13 以降のモノクロテーマアイコンにも対応）。バックグラウンド制作時の通知進捗表示、Material 3 Expressive のスプリングアニメーション、狭画面・折りたたみ端末レイアウトを磨き上げ、WSA コールドスタート時の黒画面も修正しています。
 
 **更新方法**
 
-上書きで更新すると設定とプロファイルを引き継げます。
+Windows 版・Android 版ともに v1.3.2 から上書きで更新でき、設定・プロファイル・未完了の進捗を引き継ぎます（Android 版は同じ正式署名鍵を使用します）。
 
 ## v1.3.2 (2026-12-09)
 
