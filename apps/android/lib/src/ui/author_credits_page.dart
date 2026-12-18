@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../localization/app_strings.dart';
 import '../services/platform_service.dart';
 import '../services/update_service.dart';
+import '../theme/app_theme.dart';
 import 'widgets/adaptive_page_columns.dart';
 import 'widgets/app_logo.dart';
 import 'widgets/expressive.dart';
@@ -131,6 +132,7 @@ class AuthorCreditsPage extends StatefulWidget {
 }
 
 class _AuthorCreditsPageState extends State<AuthorCreditsPage> {
+  final GlobalKey _updateCheckKey = GlobalKey();
   AppVersion? _appVersion;
   bool _checking = false;
 
@@ -183,13 +185,50 @@ class _AuthorCreditsPageState extends State<AuthorCreditsPage> {
         .showSnackBar(SnackBar(content: Text(widget.strings.linkCopied)));
   }
 
-  Future<void> _check() async {
+  Future<void> _scrollToUpdateCheck() async {
+    final targetContext = _updateCheckKey.currentContext;
+    if (targetContext == null || !targetContext.mounted) {
+      return;
+    }
+    final duration = springDuration(context, SpringCurve.slowEffects);
+    await Scrollable.ensureVisible(
+      targetContext,
+      alignment: 0.5,
+      duration: duration,
+      curve: duration == Duration.zero
+          ? Curves.linear
+          : SpringCurve.slowEffects,
+    );
+  }
+
+  Future<void> _onVersionPillTap() async {
+    final service = widget.updateService;
+    if (service == null) {
+      return;
+    }
+    HapticFeedback.selectionClick();
+    final scrollFuture = _scrollToUpdateCheck();
+    final canStartCheck =
+        !_checking &&
+        !service.isDownloading &&
+        service.downloadPhase == UpdateDownloadPhase.idle;
+    if (canStartCheck) {
+      await _check(beforeDialog: scrollFuture);
+    } else {
+      await scrollFuture;
+    }
+  }
+
+  Future<void> _check({Future<void>? beforeDialog}) async {
     final service = widget.updateService;
     if (service == null || _checking) {
       return;
     }
     setState(() => _checking = true);
     final result = await service.check(manual: true);
+    if (beforeDialog != null) {
+      await beforeDialog;
+    }
     if (!mounted) {
       return;
     }
@@ -301,6 +340,7 @@ class _AuthorCreditsPageState extends State<AuthorCreditsPage> {
       title: strings.appTitle,
       tagline: strings.appTagline,
       version: versionLabel,
+      onVersionTap: service == null ? null : _onVersionPillTap,
     );
     final developerGroup = SettingsGroup(
       title: strings.developer,
@@ -425,6 +465,7 @@ class _AuthorCreditsPageState extends State<AuthorCreditsPage> {
                 actionIcon = Icons.refresh_rounded;
               }
               return SettingTile(
+                key: _updateCheckKey,
                 icon: Icons.system_update_outlined,
                 title: strings.updateCheck,
                 subtitle: subtitle,
@@ -528,11 +569,17 @@ class _AuthorCreditsPageState extends State<AuthorCreditsPage> {
 }
 
 class _Hero extends StatelessWidget {
-  const _Hero({required this.title, required this.tagline, this.version});
+  const _Hero({
+    required this.title,
+    required this.tagline,
+    this.version,
+    this.onVersionTap,
+  });
 
   final String title;
   final String tagline;
   final String? version;
+  final VoidCallback? onVersionTap;
 
   @override
   Widget build(BuildContext context) {
@@ -581,20 +628,46 @@ class _Hero extends StatelessWidget {
           ),
           AnimatedReveal(
             visible: version != null,
-            child: Container(
-              margin: const EdgeInsets.only(top: 14),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-              decoration: BoxDecoration(
-                color: scheme.primary,
-                borderRadius: BorderRadius.circular(999),
-              ),
-              child: Text(
-                'v$version',
-                style: theme.textTheme.labelLarge?.copyWith(
-                  color: scheme.onPrimary,
-                ),
-              ),
-            ),
+            child: onVersionTap == null
+                ? Container(
+                    margin: const EdgeInsets.only(top: 14),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: scheme.primary,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      'v$version',
+                      style: theme.textTheme.labelLarge?.copyWith(
+                        color: scheme.onPrimary,
+                      ),
+                    ),
+                  )
+                : Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: SpringButton(
+                      builder: (states) => FilledButton(
+                        key: const ValueKey('about-version-pill'),
+                        statesController: states,
+                        onPressed: onVersionTap,
+                        style: FilledButton.styleFrom(
+                          backgroundColor: scheme.primary,
+                          foregroundColor: scheme.onPrimary,
+                          minimumSize: Size.zero,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 6,
+                          ),
+                          tapTargetSize: MaterialTapTargetSize.padded,
+                          textStyle: theme.textTheme.labelLarge,
+                        ),
+                        child: Text('v$version'),
+                      ),
+                    ),
+                  ),
           ),
         ],
       ),

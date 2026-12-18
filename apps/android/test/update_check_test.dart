@@ -23,6 +23,7 @@ class _ManualCheck extends UpdateService {
   final started = Completer<void>();
   String? downloaded;
   bool? manual;
+  int checkCount = 0;
 
   @override
   AppVersion get appVersion =>
@@ -33,6 +34,7 @@ class _ManualCheck extends UpdateService {
 
   @override
   Future<UpdateCheckResult> check({required bool manual}) async {
+    checkCount += 1;
     this.manual = manual;
     await started.future;
     return result;
@@ -116,4 +118,112 @@ void main() {
       service.dispose();
     });
   }
+
+  testWidgets(
+    'Tapping hero version pill scrolls to update check tile and starts checking',
+    (tester) async {
+      tester.view.physicalSize = const Size(400, 700);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final service = _ManualCheck(UpdateCheckResult.upToDate());
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AuthorCreditsPage(strings: strings, updateService: service),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final scrollable = tester.state<ScrollableState>(
+        find
+            .descendant(
+              of: find.byType(CustomScrollView),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      expect(scrollable.position.pixels, 0);
+
+      final versionPill = find.byKey(const ValueKey('about-version-pill'));
+      expect(versionPill, findsOneWidget);
+      expect(find.text('v1.2.0 (2)'), findsOneWidget);
+
+      await tester.tap(versionPill);
+      await tester.pump();
+      expect(service.manual, isTrue);
+      expect(service.checkCount, 1);
+
+      // Advance past the scroll animation while the check is still in flight.
+      await tester.pump(const Duration(milliseconds: 900));
+      expect(scrollable.position.pixels, greaterThan(0));
+      final updateTileRect = tester.getRect(find.text(strings.updateCheck));
+      expect(updateTileRect.top, greaterThanOrEqualTo(0));
+      expect(updateTileRect.bottom, lessThanOrEqualTo(700));
+      expect(find.text(strings.updateChecking), findsOneWidget);
+      expect(find.byType(AlertDialog), findsNothing);
+
+      service.started.complete();
+      await tester.pumpAndSettle();
+
+      final dialog = find.byType(AlertDialog);
+      expect(dialog, findsOneWidget);
+      expect(
+        find.descendant(
+          of: dialog,
+          matching: find.text(strings.updateUpToDate('1.2.0 (2)')),
+        ),
+        findsOneWidget,
+      );
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      service.dispose();
+    },
+  );
+
+  testWidgets(
+    'Tapping hero version pill waits for scroll before showing instant result dialog',
+    (tester) async {
+      tester.view.physicalSize = const Size(400, 700);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final service = _ManualCheck(
+        UpdateCheckResult.updateAvailable(
+          version: 'v1.3',
+          downloadUrl: _download,
+        ),
+      )..started.complete();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AuthorCreditsPage(strings: strings, updateService: service),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final scrollable = tester.state<ScrollableState>(
+        find
+            .descendant(
+              of: find.byType(CustomScrollView),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+
+      await tester.tap(find.byKey(const ValueKey('about-version-pill')));
+      await tester.pumpAndSettle();
+
+      expect(service.manual, isTrue);
+      expect(scrollable.position.pixels, greaterThan(0));
+      final updateTileRect = tester.getRect(find.text(strings.updateCheck));
+      expect(updateTileRect.top, greaterThanOrEqualTo(0));
+      expect(updateTileRect.bottom, lessThanOrEqualTo(700));
+      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(find.text(strings.updateAvailable('v1.3')), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      service.dispose();
+    },
+  );
 }
