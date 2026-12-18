@@ -6,7 +6,7 @@ use std::{
     sync::{
         Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
-        mpsc::{Receiver, TryRecvError, sync_channel},
+        mpsc::{Receiver, TryRecvError, channel, sync_channel},
     },
     thread,
     time::{Duration, Instant},
@@ -31,7 +31,7 @@ use crate::{
         step_field_number, valid_field_number,
     },
     task::{self, TaskFinished, TaskStatus, WorkerEvent, WorkerEventSender},
-    updates::{self, UpdateCheckError},
+    updates::{self, DownloadEvent, DownloadOutcome, UpdateCheckError, UpdateDownloadError},
 };
 
 include!(concat!(env!("OUT_DIR"), "/licenses.rs"));
@@ -170,6 +170,18 @@ impl Drop for UpdateCheck {
     }
 }
 
+struct UpdateDownload {
+    receiver: Receiver<DownloadEvent>,
+    cancel: updates::CancelSignal,
+    version: String,
+}
+
+impl Drop for UpdateDownload {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct OsVisualEnv {
     system_dark: bool,
@@ -206,7 +218,8 @@ enum DialogAction {
     Close,
     Recovery(Box<AppOptions>),
     Retention(Box<AppOptions>),
-    Download(String),
+    Download(dvda_core::updates::Update),
+    RevealFile(PathBuf),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -263,6 +276,7 @@ impl Drop for NativeDialogGuard<'_> {
 )]
 struct AppState {
     lang: Lang,
+    language_arg: Option<String>,
     base: Option<AppOptions>,
     default_profile: DefaultProfileStore,
     logs: LogStore,
@@ -284,6 +298,7 @@ struct AppState {
     native_dialog_open: bool,
     update_check: Option<UpdateCheck>,
     update: Option<(dvda_core::updates::Update, String)>,
+    update_download: Option<UpdateDownload>,
     cleanup: Option<Receiver<Result<(), String>>>,
     export: Option<ExportJob>,
     stage_key: &'static str,
@@ -299,6 +314,13 @@ struct AppState {
 }
 
 impl AppState {
+    fn request_close(&mut self) {
+        self.close_when_done = true;
+        if let Some(download) = &self.update_download {
+            download.cancel.cancel();
+        }
+    }
+
     // A task can finish while the user is reading the stop-and-exit prompt.
     // Keep any accepted exit request and unrelated dialogs intact.
     fn expire_close_prompt(&mut self) -> bool {
@@ -311,10 +333,16 @@ impl AppState {
         false
     }
 
-    fn new(lang: Lang, base: Option<AppOptions>, default_profile: DefaultProfileStore) -> Self {
+    fn new(
+        lang: Lang,
+        language_arg: Option<&str>,
+        base: Option<AppOptions>,
+        default_profile: DefaultProfileStore,
+    ) -> Self {
         let (sender, receiver) = std::sync::mpsc::channel();
         Self {
             lang,
+            language_arg: language_arg.map(str::to_owned),
             base,
             default_profile,
             logs: LogStore::new(),
@@ -336,6 +364,7 @@ impl AppState {
             native_dialog_open: false,
             update_check: None,
             update: None,
+            update_download: None,
             cleanup: None,
             export: None,
             stage_key: "",
@@ -390,6 +419,7 @@ pub(crate) fn run(profile: Option<PathBuf>, language: Option<&str>) -> Result<()
         .select()
         .map_err(|error| error.to_string())?;
     let window = AppWindow::new().map_err(|error| error.to_string())?;
+    updates::cleanup_replaced_executable();
     window.set_ui_font_family(native::ui_font_family().into());
     window.set_mono_font_family(native::mono_font_family().into());
     window.set_version(updates::display_version().as_str().into());
@@ -398,6 +428,7 @@ pub(crate) fn run(profile: Option<PathBuf>, language: Option<&str>) -> Result<()
     window.set_activity_text(tr(lang, "ready_hint").into());
     let state = Rc::new(RefCell::new(AppState::new(
         lang,
+        language,
         Some(options),
         default_profile,
     )));
@@ -447,6 +478,7 @@ pub(crate) fn run(profile: Option<PathBuf>, language: Option<&str>) -> Result<()
         state_ref.poll_timer.stop();
         state_ref.log_scroll_sync_timer.stop();
         state_ref.update_check = None;
+        state_ref.update_download = None;
     }
     autosave(&state, &window);
     state.borrow_mut().logs.flush();
@@ -467,6 +499,7 @@ fn configure_poll_timer(state: &SharedState, window: &AppWindow, force: bool) {
         let state_ref = state.borrow();
         state_ref.busy
             || state_ref.update_check.is_some()
+            || state_ref.update_download.is_some()
             || state_ref.cleanup.is_some()
             || state_ref.export.is_some()
     };
@@ -670,6 +703,14 @@ fn bind_callbacks(window: &AppWindow, state: &SharedState) {
     window.on_check_updates(bind(state, window, |state, window| {
         start_update_check(state, window, true);
     }));
+    window.on_cancel_update_download({
+        let state = Rc::clone(state);
+        move || {
+            if let Some(download) = state.borrow().update_download.as_ref() {
+                download.cancel.cancel();
+            }
+        }
+    });
     window.on_open_project(bind(state, window, |state, window| {
         let url = tr(state.borrow().lang, "project_url");
         if let Err(error) = native::open_url(url) {
@@ -697,22 +738,26 @@ fn bind_close_handler(window: &AppWindow, state: &SharedState) {
             let Some(window) = window.upgrade() else {
                 return CloseRequestResponse::HideWindow;
             };
-            let (busy, native_dialog_open) = {
-                let state_ref = state.borrow();
-                (state_ref.busy, state_ref.native_dialog_open)
+            let busy = {
+                let mut data = state.borrow_mut();
+                if data.native_dialog_open
+                    || window.get_dialog_open()
+                    || !data.pending_dialogs.is_empty()
+                    || data.cleanup.is_some()
+                    || data.export.is_some()
+                    || data.close_when_done
+                {
+                    return CloseRequestResponse::KeepWindowShown;
+                }
+                if !data.busy && data.update_download.is_some() {
+                    data.request_close();
+                    return CloseRequestResponse::KeepWindowShown;
+                }
+                data.busy
             };
-            if native_dialog_open
-                || window.get_dialog_open()
-                || !state.borrow().pending_dialogs.is_empty()
-                || state.borrow().cleanup.is_some()
-                || state.borrow().export.is_some()
-                || state.borrow().close_when_done
-            {
-                return CloseRequestResponse::KeepWindowShown;
-            }
             if busy {
                 if state.borrow().cancelling {
-                    state.borrow_mut().close_when_done = true;
+                    state.borrow_mut().request_close();
                 } else {
                     show_close_confirmation(&state, &window);
                 }
@@ -1468,6 +1513,9 @@ fn poll(state: &SharedState, window: &AppWindow) {
     if state.borrow().update_check.is_some() {
         poll_update(state, window);
     }
+    if state.borrow().update_download.is_some() {
+        poll_update_download(state, window);
+    }
     let (log_deferred, hold_active) = {
         let state_ref = state.borrow();
         (
@@ -2109,9 +2157,12 @@ fn resolve_dialog(state: &SharedState, window: &AppWindow, outcome: DialogOutcom
         (DialogAction::None, _)
         | (DialogAction::Recovery(_), DialogOutcome::Dismiss)
         | (DialogAction::Retention(_), DialogOutcome::Primary | DialogOutcome::Dismiss)
-        | (DialogAction::Download(_), DialogOutcome::Secondary | DialogOutcome::Dismiss) => {}
+        | (
+            DialogAction::Download(_) | DialogAction::RevealFile(_),
+            DialogOutcome::Secondary | DialogOutcome::Dismiss,
+        ) => {}
         (DialogAction::Close, DialogOutcome::Primary) => {
-            state.borrow_mut().close_when_done = true;
+            state.borrow_mut().request_close();
             cancel_task(state, window);
         }
         (DialogAction::Close, DialogOutcome::Secondary | DialogOutcome::Dismiss) => {
@@ -2129,20 +2180,19 @@ fn resolve_dialog(state: &SharedState, window: &AppWindow, outcome: DialogOutcom
         (DialogAction::Retention(options), DialogOutcome::Secondary) => {
             discard_progress(state, window, options);
         }
-        (DialogAction::Download(url), DialogOutcome::Primary) => match native::open_url(&url) {
-            Ok(()) => {
-                window.set_update_version("".into());
-                state.borrow_mut().update = None;
-            }
-            Err(error) => {
+        (DialogAction::Download(update), DialogOutcome::Primary) => {
+            start_update_download(state, window, update);
+        }
+        (DialogAction::RevealFile(path), DialogOutcome::Primary) => {
+            if let Err(error) = native::reveal_in_explorer(&path) {
                 let lang = state.borrow().lang;
                 show_error(
                     state,
                     window,
-                    tr(lang, "update_open_failed").replace("{0}", &error),
+                    format!("{}: {error}", tr(lang, "update_open_folder")),
                 );
             }
-        },
+        }
     }
     service_dialogs(state, window);
 }
@@ -2158,7 +2208,11 @@ fn service_dialogs(state: &SharedState, window: &AppWindow) {
     }
     let should_quit = {
         let data = state.borrow();
-        data.close_when_done && !data.busy && data.cleanup.is_none() && data.export.is_none()
+        data.close_when_done
+            && !data.busy
+            && data.cleanup.is_none()
+            && data.export.is_none()
+            && data.update_download.is_none()
     };
     if should_quit {
         let _ = slint::quit_event_loop();
@@ -2240,7 +2294,204 @@ fn notify_text(state: &SharedState, window: &AppWindow, text: String, severity: 
     state.borrow_mut().toast_timer = Some(timer);
 }
 
+fn task_is_running(state: &SharedState) -> bool {
+    let data = state.borrow();
+    data.busy || data.cleanup.is_some() || data.export.is_some()
+}
+
+fn show_update_busy_wait(state: &SharedState, window: &AppWindow) {
+    let lang = state.borrow().lang;
+    show_dialog(
+        state,
+        window,
+        tr(lang, "update_available_title").into(),
+        tr(lang, "update_busy_wait").into(),
+        tr(lang, "dialog_ok").into(),
+        None,
+        DialogAction::None,
+    );
+}
+
+fn start_update_download(
+    state: &SharedState,
+    window: &AppWindow,
+    update: dvda_core::updates::Update,
+) {
+    let lang = {
+        let data = state.borrow();
+        if data.update_download.is_some() || data.update_check.is_some() || data.close_when_done {
+            return;
+        }
+        data.lang
+    };
+    if task_is_running(state) {
+        show_update_busy_wait(state, window);
+        return;
+    }
+    let version = update.version.clone();
+    let initial_progress = download_progress(0, update.size);
+    let (sender, receiver) = channel();
+    let worker = updates::CancelSignal::new().and_then(|cancel| {
+        let flag = cancel.clone();
+        thread::Builder::new()
+            .name("update-download".into())
+            .spawn(move || {
+                let result = updates::download_update(&update, &flag, |event| {
+                    if sender.send(event).is_err() {
+                        flag.cancel();
+                    }
+                });
+                let _ = sender.send(DownloadEvent::Finished(result));
+            })?;
+        Ok(cancel)
+    });
+    let cancel = match worker {
+        Ok(cancel) => cancel,
+        Err(error) => {
+            show_error(
+                state,
+                window,
+                tr(lang, "update_open_failed").replace("{0}", &error.to_string()),
+            );
+            return;
+        }
+    };
+    window.set_update_download_text(
+        tr(lang, "update_downloading")
+            .replace("{0}", &version)
+            .into(),
+    );
+    window.set_update_download_progress(initial_progress);
+    state.borrow_mut().update_download = Some(UpdateDownload {
+        receiver,
+        cancel,
+        version,
+    });
+    window.set_downloading_update(true);
+    configure_poll_timer(state, window, false);
+}
+
+fn download_progress(downloaded: u64, total: Option<u64>) -> f32 {
+    let Some(total) = total.filter(|&size| size > 0) else {
+        return -1.0;
+    };
+    let thousandths = u128::from(downloaded.min(total)) * 1000 / u128::from(total);
+    f32::from(u16::try_from(thousandths).unwrap_or(1000)) / 1000.0
+}
+
+fn poll_update_download(state: &SharedState, window: &AppWindow) {
+    let (result, lang) = {
+        let data = state.borrow();
+        let Some(download) = &data.update_download else {
+            return;
+        };
+        let result = loop {
+            match download.receiver.try_recv() {
+                Ok(DownloadEvent::Progress { downloaded, total }) => {
+                    window.set_update_download_progress(download_progress(downloaded, total));
+                }
+                Ok(DownloadEvent::Verifying) => {
+                    window.set_update_download_progress(-1.0);
+                    window.set_update_download_text(
+                        tr(data.lang, "update_verifying")
+                            .replace("{0}", &download.version)
+                            .into(),
+                    );
+                }
+                Ok(DownloadEvent::Finished(result)) => break result,
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => {
+                    break Err(UpdateDownloadError::Transport);
+                }
+            }
+        };
+        (result, data.lang)
+    };
+    let Some(download) = state.borrow_mut().update_download.take() else {
+        return;
+    };
+    configure_poll_timer(state, window, false);
+    if download.cancel.is_cancelled() || matches!(result, Err(UpdateDownloadError::Cancelled)) {
+        drop(result);
+        if !state.borrow().close_when_done {
+            notify_text(
+                state,
+                window,
+                tr(lang, "update_cancelled").into(),
+                Severity::Info,
+            );
+        }
+    } else {
+        finish_update_download(state, window, result, &download.cancel);
+    }
+    window.set_downloading_update(false);
+    window.set_update_download_progress(0.0);
+    window.set_update_download_text("".into());
+}
+
+fn finish_update_download(
+    state: &SharedState,
+    window: &AppWindow,
+    result: Result<DownloadOutcome, UpdateDownloadError>,
+    cancel: &updates::CancelSignal,
+) {
+    let lang = state.borrow().lang;
+    let applied = match result {
+        Ok(DownloadOutcome::ReadyToRestart(staged)) => {
+            if task_is_running(state)
+                || state.borrow().native_dialog_open
+                || window.get_dialog_open()
+            {
+                show_update_busy_wait(state, window);
+                return;
+            }
+            window.set_update_download_text(tr(lang, "update_applying").into());
+            autosave(state, window);
+            updates::apply_staged_update_and_relaunch(
+                staged,
+                state.borrow().language_arg.as_deref(),
+                cancel,
+            )
+        }
+        Ok(DownloadOutcome::SavedReadOnly(saved)) => {
+            Ok(updates::ApplyOutcome::SavedReadOnly(saved))
+        }
+        Err(error) => Err(error.localized(lang)),
+    };
+    let error = match applied {
+        Ok(updates::ApplyOutcome::Relaunched) => {
+            state.borrow_mut().close_when_done = true;
+            let _ = slint::quit_event_loop();
+            return;
+        }
+        Ok(updates::ApplyOutcome::SavedReadOnly(saved)) => {
+            let saved_path = saved.keep();
+            state.borrow_mut().update = None;
+            window.set_update_version("".into());
+            show_dialog(
+                state,
+                window,
+                tr(lang, "update_available_title").into(),
+                tr(lang, "update_saved_readonly").replace("{0}", &saved_path.to_string_lossy()),
+                tr(lang, "update_open_folder").into(),
+                Some(tr(lang, "dialog_close").into()),
+                DialogAction::RevealFile(saved_path),
+            );
+            return;
+        }
+        Err(error) => error,
+    };
+    show_error(
+        state,
+        window,
+        tr(lang, "update_download_failed").replace("{0}", &error),
+    );
+}
+
 fn start_update_check(state: &SharedState, window: &AppWindow, manual: bool) {
+    if state.borrow().update_download.is_some() || state.borrow().close_when_done {
+        return;
+    }
     if state.borrow().update_check.is_some() {
         if manual {
             state.borrow_mut().update_check = None;
@@ -2282,6 +2533,9 @@ fn start_update_check(state: &SharedState, window: &AppWindow, manual: bool) {
 }
 
 fn show_update(state: &SharedState, window: &AppWindow) {
+    if state.borrow().update_download.is_some() || state.borrow().close_when_done {
+        return;
+    }
     let lang = state.borrow().lang;
     let Some((update, notes)) = state.borrow().update.clone() else {
         return;
@@ -2298,7 +2552,7 @@ fn show_update(state: &SharedState, window: &AppWindow) {
         message,
         tr(lang, "update_download").into(),
         Some(tr(lang, "update_later").into()),
-        DialogAction::Download(update.download_url),
+        DialogAction::Download(update),
     );
 }
 
@@ -2457,7 +2711,7 @@ mod tests {
 
     #[test]
     fn task_completion_retires_only_outstanding_stop_prompts() {
-        let mut state = AppState::new(Lang::En, None, DefaultProfileStore::discover());
+        let mut state = AppState::new(Lang::En, None, None, DefaultProfileStore::discover());
         state.dialog_action = DialogAction::Close;
         for action in [DialogAction::None, DialogAction::Close] {
             state.pending_dialogs.push_back(PendingDialog {
@@ -2472,7 +2726,12 @@ mod tests {
         assert!(matches!(state.dialog_action, DialogAction::None));
         assert_eq!(state.pending_dialogs.len(), 1);
         assert!(!state.close_when_done);
-        state.dialog_action = DialogAction::Download(String::new());
+        state.dialog_action = DialogAction::Download(dvda_core::updates::Update {
+            version: "v1.3".into(),
+            download_url: "https://dvda.maphymistry.com/releases/download/v1.3/app.exe".into(),
+            size: Some(65_536),
+            sha256: Some("ab".repeat(32)),
+        });
         state.close_when_done = true;
         assert!(!state.expire_close_prompt());
         assert!(matches!(state.dialog_action, DialogAction::Download(_)));
@@ -2533,6 +2792,45 @@ mod tests {
         };
         drop(check);
         assert!(flag.is_cancelled());
+    }
+
+    #[test]
+    fn closing_cancels_the_worker_and_discards_a_queued_replacement() {
+        let mut state = AppState::new(Lang::En, Some("ja"), None, DefaultProfileStore::discover());
+        assert_eq!(state.language_arg.as_deref(), Some("ja"));
+        let (sender, receiver) = channel();
+        let cancel = updates::CancelSignal::new().unwrap();
+        state.update_download = Some(UpdateDownload {
+            receiver,
+            cancel: cancel.clone(),
+            version: "v1.3".into(),
+        });
+        let staged_path =
+            std::env::temp_dir().join(format!("dvda-queued-{}.tmp", std::process::id()));
+        std::fs::File::create_new(&staged_path).unwrap();
+        sender
+            .send(DownloadEvent::Finished(Ok(
+                DownloadOutcome::ReadyToRestart(updates::StagedExecutable {
+                    file: updates::TempFileGuard::new(&staged_path),
+                    target_exe: staged_path.with_extension("exe"),
+                    version: "v1.3".into(),
+                    sha256: String::new(),
+                }),
+            )))
+            .unwrap();
+        state.request_close();
+        assert!(state.close_when_done);
+        assert!(cancel.is_cancelled());
+        drop(state);
+        assert!(!staged_path.exists());
+    }
+
+    #[test]
+    fn download_progress_handles_unknown_and_extreme_sizes() {
+        assert!(download_progress(1, None) < 0.0);
+        assert!(download_progress(1, Some(0)) < 0.0);
+        assert!((download_progress(1, Some(2)) - 0.5).abs() < f32::EPSILON);
+        assert!((download_progress(u64::MAX, Some(u64::MAX - 1)) - 1.0).abs() < f32::EPSILON);
     }
 
     #[test]

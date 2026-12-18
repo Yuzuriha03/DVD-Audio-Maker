@@ -954,7 +954,7 @@ mod tests {
 
     #[test]
     fn bridge_checks_installed_version_and_only_returns_android_assets() {
-        const LINK: &str = "https://github.com/Yuzuriha03/DVD-Audio-Maker/releases/download/v1.3/DVD-Audio-Maker-v1.3-android-arm64.apk";
+        const LINK: &str = "https://dvda.maphymistry.com/releases/download/v1.3/DVD-Audio-Maker-v1.3-android-arm64.apk";
         let metadata = serde_json::json!({
             "tag_name": "v1.3", "draft": false, "prerelease": false,
             "assets": [{

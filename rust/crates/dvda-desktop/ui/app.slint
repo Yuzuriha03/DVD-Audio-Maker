@@ -181,6 +181,7 @@ export component AppWindow inherits Window {
     callback check-updates();
     callback open-project();
     callback download-update();
+    callback cancel-update-download();
     callback dialog-primary();
     callback dialog-secondary();
     callback dialog-dismiss();
@@ -247,6 +248,9 @@ export component AppWindow inherits Window {
     in-out property <bool> log-autoscroll-paused: false;
     in-out property <bool> checking-updates: false;
     in-out property <string> update-version: "";
+    in-out property <bool> downloading-update: false;
+    in-out property <float> update-download-progress: 0.0;
+    in-out property <string> update-download-text: "";
     in-out property <bool> dialog-open: false;
     in-out property <string> dialog-title: "";
     in-out property <string> dialog-message: "";
@@ -687,23 +691,38 @@ export component AppWindow inherits Window {
             VerticalLayout {
                 spacing: 0px;
 
-                // Update banner (slides down smoothly when available)
+                // Update banner (slides down smoothly when available or downloading)
                 Reveal {
-                    open: root.update-version != "";
+                    open: root.update-version != "" || root.downloading-update;
                     VerticalLayout {
                         padding-left: root.gutter;
                         padding-right: root.gutter;
                         padding-top: 16px;
+                        spacing: 6px;
                         InfoBar {
                             severity: Severity.info;
-                            title: root.lookup("update_available_title", root.language);
-                            message: root.update-version;
-                            action-label: root.lookup("update_download", root.language);
+                            title: root.downloading-update
+                                ? root.update-download-text
+                                : root.lookup("update_available_title", root.language);
+                            message: root.downloading-update
+                                ? (root.update-download-progress >= 0 ? round(root.update-download-progress * 100) + "%" : "")
+                                : root.update-version;
+                            action-label: root.lookup(root.downloading-update ? "cancel_update_download" : "update_download", root.language);
                             close-label: root.lookup("close_notice", root.language);
-                            closable: true;
-                            enabled: root.content-enabled && !root.checking-updates && root.update-version != "";
-                            action => { root.download-update(); }
+                            closable: !root.downloading-update;
+                            enabled: root.content-enabled && (root.downloading-update || (!root.checking-updates && root.update-version != ""));
+                            action => {
+                                if root.downloading-update {
+                                    root.cancel-update-download();
+                                } else {
+                                    root.download-update();
+                                }
+                            }
                             closed => { root.update-version = ""; }
+                        }
+                        if root.downloading-update : ProgressBar {
+                            progress: max(0.0, root.update-download-progress);
+                            indeterminate: root.update-download-progress < 0;
                         }
                     }
                 }
@@ -1573,22 +1592,29 @@ export component AppWindow inherits Window {
                             SettingsCard {
                                 icon: @image-url("icons/update.svg");
                                 title: root.lookup("updates", root.language);
-                                description: (root.update-version != "" ? root.lookup("update_available_title", root.language) + " " + root.update-version : root.lookup("current_version", root.language) + " " + root.version)
-                                    + (root.checking-updates ? " · " + root.lookup("checking_updates", root.language) : "");
+                                description: root.downloading-update
+                                    ? root.update-download-text + (root.update-download-progress >= 0 ? " (" + round(root.update-download-progress * 100) + "%)" : "")
+                                    : (root.update-version != "" ? root.lookup("update_available_title", root.language) + " " + root.update-version : root.lookup("current_version", root.language) + " " + root.version)
+                                        + (root.checking-updates ? " · " + root.lookup("checking_updates", root.language) : "");
                                 enabled: root.content-enabled && root.active-page == 4;
                                 HorizontalLayout {
                                     spacing: 12px;
-                                    if root.checking-updates : VerticalLayout {
+                                    if root.checking-updates || root.downloading-update : VerticalLayout {
                                         alignment: center;
                                         Spinner { width: 20px; height: 20px; indeterminate: true; }
                                     }
-                                    if root.update-version != "" : Button {
+                                    if root.downloading-update : Button {
+                                        text: root.lookup("cancel_update_download", root.language);
+                                        enabled: root.content-enabled && root.active-page == 4;
+                                        clicked => { root.cancel-update-download(); }
+                                    }
+                                    if !root.downloading-update && root.update-version != "" : Button {
                                         text: root.lookup("update_download", root.language);
                                         primary: true;
                                         enabled: root.content-enabled && root.active-page == 4 && !root.checking-updates;
                                         clicked => { root.download-update(); }
                                     }
-                                    Button {
+                                    if !root.downloading-update : Button {
                                         text: root.lookup(root.checking-updates ? "cancel_update" : "check_updates", root.language);
                                         enabled: root.content-enabled && root.active-page == 4;
                                         clicked => { root.check-updates(); }

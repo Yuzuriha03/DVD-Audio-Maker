@@ -8,7 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 const _download =
-    'https://github.com/Yuzuriha03/DVD-Audio-Maker/releases/download/'
+    'https://dvda.maphymistry.com/releases/download/'
     'v1.3/DVD-Audio-Maker-v1.3-android-arm64.apk';
 
 class _ManualCheck extends UpdateService {
@@ -21,7 +21,7 @@ class _ManualCheck extends UpdateService {
 
   final UpdateCheckResult result;
   final started = Completer<void>();
-  String? opened;
+  String? downloaded;
   bool? manual;
 
   @override
@@ -39,8 +39,11 @@ class _ManualCheck extends UpdateService {
   }
 
   @override
-  Future<bool> openDownload(String url) async {
-    opened = url;
+  Future<bool> startDownload(
+    UpdateCheckResult result,
+    AppStrings strings,
+  ) async {
+    downloaded = result.downloadUrl;
     return true;
   }
 }
@@ -101,13 +104,13 @@ void main() {
       );
       if (result.hasUpdate) {
         expect(download, findsOneWidget);
-        expect(service.opened, isNull);
+        expect(service.downloaded, isNull);
         await tester.tap(download);
         await tester.pumpAndSettle();
-        expect(service.opened, _download);
+        expect(service.downloaded, _download);
       } else {
         expect(download, findsNothing);
-        expect(service.opened, isNull);
+        expect(service.downloaded, isNull);
       }
       await tester.pumpWidget(const SizedBox.shrink());
       service.dispose();

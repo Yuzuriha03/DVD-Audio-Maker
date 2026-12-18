@@ -300,6 +300,13 @@ pub(crate) fn ui_text(lang: Lang, key: &str) -> Option<&'static str> {
             "確認を中止",
             "확인 취소",
         ],
+        "cancel_update_download" => &[
+            "取消下载",
+            "取消下載",
+            "Cancel download",
+            "ダウンロードを中止",
+            "다운로드 취소",
+        ],
         "eta_remaining" => &[
             "预计剩余",
             "預估剩餘",
@@ -517,6 +524,7 @@ mod tests {
         "decrement",
         "copy_license_document",
         "cancel_update",
+        "cancel_update_download",
         "eta_remaining",
         "stage_prepare",
         "stage_build",

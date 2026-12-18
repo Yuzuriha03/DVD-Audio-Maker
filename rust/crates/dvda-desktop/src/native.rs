@@ -2,10 +2,14 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
     cell::Cell,
     env,
-    ffi::{OsStr, c_void},
-    os::windows::ffi::OsStrExt,
+    ffi::{OsStr, OsString, c_void},
+    os::windows::{
+        ffi::{OsStrExt, OsStringExt},
+        process::CommandExt,
+    },
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
+    process::{Command, Stdio},
     ptr,
     rc::Rc,
     sync::{
@@ -18,8 +22,61 @@ pub(crate) fn wide(value: &str) -> Vec<u16> {
     wide_os(OsStr::new(value))
 }
 
-fn wide_os(value: &OsStr) -> Vec<u16> {
+pub(crate) fn wide_os(value: &OsStr) -> Vec<u16> {
     value.encode_wide().chain(std::iter::once(0)).collect()
+}
+
+#[repr(C)]
+struct Guid {
+    data1: u32,
+    data2: u16,
+    data3: u16,
+    data4: [u8; 8],
+}
+
+static FOLDERID_DOWNLOADS: Guid = Guid {
+    data1: 0x374D_E290,
+    data2: 0x123F,
+    data3: 0x4565,
+    data4: [0x91, 0x64, 0x39, 0xC4, 0x92, 0x5E, 0x46, 0x7B],
+};
+
+pub(crate) fn downloads_dir() -> PathBuf {
+    let mut raw: *mut u16 = ptr::null_mut();
+    // SAFETY: `FOLDERID_DOWNLOADS` is a valid known-folder ID, no token is
+    // needed, and `raw` points to writable storage for the allocated string.
+    let result = unsafe {
+        SHGetKnownFolderPath(
+            &raw const FOLDERID_DOWNLOADS,
+            0,
+            ptr::null_mut(),
+            &raw mut raw,
+        )
+    };
+    if result >= 0 && !raw.is_null() {
+        // SAFETY: a successful SHGetKnownFolderPath call returns a non-null,
+        // null-terminated UTF-16 string allocated with CoTaskMemAlloc.
+        let path = unsafe {
+            let mut length = 0usize;
+            while *raw.add(length) != 0 {
+                length += 1;
+            }
+            let value = OsString::from_wide(std::slice::from_raw_parts(raw, length));
+            CoTaskMemFree(raw.cast());
+            PathBuf::from(value)
+        };
+        if !path.as_os_str().is_empty() {
+            return path;
+        }
+    } else if !raw.is_null() {
+        // SAFETY: any non-null output from SHGetKnownFolderPath is owned by
+        // the caller even when the call reports an error.
+        unsafe { CoTaskMemFree(raw.cast()) };
+    }
+    if let Some(profile) = env::var_os("USERPROFILE").filter(|value| !value.is_empty()) {
+        return PathBuf::from(profile).join("Downloads");
+    }
+    std::env::temp_dir()
 }
 
 pub(crate) fn default_ui_language() -> u16 {
@@ -414,6 +471,28 @@ pub(crate) fn open_url(url: &str) -> Result<(), String> {
         return Err(std::io::Error::from_raw_os_error(87).to_string());
     }
     open_target(OsStr::new(url))
+}
+
+fn explorer_select_argument(path: &Path) -> OsString {
+    let mut argument = OsString::from("/select,\"");
+    argument.push(path.as_os_str());
+    argument.push("\"");
+    argument
+}
+
+pub(crate) fn reveal_in_explorer(path: &Path) -> Result<(), String> {
+    let root = env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .ok_or("Could not locate the Windows directory")?;
+    Command::new(root.join("explorer.exe"))
+        .raw_arg(explorer_select_argument(path))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(drop)
+        .map_err(|error| error.to_string())
 }
 
 fn open_target(target: &OsStr) -> Result<(), String> {
@@ -1465,6 +1544,17 @@ unsafe extern "system" {
 #[link(name = "shell32")]
 unsafe extern "system" {
     fn ShellExecuteExW(info: *mut ShellExecuteInfoW) -> i32;
+    fn SHGetKnownFolderPath(
+        folder_id: *const Guid,
+        flags: u32,
+        token: *mut c_void,
+        path: *mut *mut u16,
+    ) -> i32;
+}
+
+#[link(name = "ole32")]
+unsafe extern "system" {
+    fn CoTaskMemFree(memory: *mut c_void);
 }
 
 #[link(name = "dwmapi")]

@@ -87,6 +87,15 @@ class AppStrings {
     'updateNotificationTitle': 'Update available',
     'updateNotificationText':
         'Version {version} is available. Tap to download.',
+    'updateDownloading': 'Downloading update {version}…',
+    'updateVerifying': 'Verifying {version}…',
+    'updateReadyTitle': 'Update ready to install',
+    'updateReadyText': 'Version {version} is ready. Tap to install.',
+    'updateInstall': 'Install',
+    'updatePermissionRequired':
+        'Allow installing apps from this source, then tap Install.',
+    'updateDownloadFailed': 'Update download failed. Please try again.',
+    'updateRetry': 'Retry',
     'advancedSettingsHint': 'Controls disc grouping, image prefix, menu fonts and other advanced options.',
     'advancedHint': 'These settings are enough for a first disc. Enable “Show advanced settings” above for work paths, menu fonts and other advanced options.',
     'mlpNote': 'MLP lossless compression suits most DVD-Audio projects. Sample rate and bit depth follow the selected settings.',
@@ -322,6 +331,14 @@ class AppStrings {
     'updateClose': '确定',
     'updateNotificationTitle': '有可用更新',
     'updateNotificationText': '版本 {version} 已发布，点击下载。',
+    'updateDownloading': '正在下载更新 {version}…',
+    'updateVerifying': '正在校验 {version}…',
+    'updateReadyTitle': '更新已下载完成',
+    'updateReadyText': '版本 {version} 已就绪，点击安装。',
+    'updateInstall': '安装',
+    'updatePermissionRequired': '请允许安装来自此来源的应用，然后点击安装。',
+    'updateDownloadFailed': '更新下载失败，请重试。',
+    'updateRetry': '重试',
     'advancedSettingsHint': '控制光盘分组、镜像前缀、菜单字体等进阶选项。',
     'advancedHint': '这些设置已经足够制作第一张光盘。需要光盘分组、菜单字体等高级选项时，请在右上角齿轮中开启“显示高级设置”。',
     'mlpNote': 'MLP 编码会进行无损压缩，适合大多数 DVD-Audio 制作。采样率和位深按所选设置处理。',
@@ -552,6 +569,14 @@ class AppStrings {
     'updateClose': '確定',
     'updateNotificationTitle': '有可用更新',
     'updateNotificationText': '版本 {version} 已發布，點擊下載。',
+    'updateDownloading': '正在下載更新 {version}…',
+    'updateVerifying': '正在校驗 {version}…',
+    'updateReadyTitle': '更新已下載完成',
+    'updateReadyText': '版本 {version} 已就緒，點擊安裝。',
+    'updateInstall': '安裝',
+    'updatePermissionRequired': '請允許安裝來自此來源的應用程式，然後點擊安裝。',
+    'updateDownloadFailed': '更新下載失敗，請重試。',
+    'updateRetry': '重試',
     'advancedSettingsHint': '控制光碟分組、映像前綴、選單字型等進階選項。',
     'advancedHint': '這些設定已足夠製作第一張光碟。需要光碟分組、選單字型等進階選項時，請在右上角齒輪中開啟「顯示進階設定」。',
     'mlpNote': 'MLP 編碼會進行無損壓縮，適合大多數 DVD-Audio 製作。取樣率和位元深度按所選設定處理。',
@@ -783,6 +808,14 @@ class AppStrings {
     'updateClose': 'OK',
     'updateNotificationTitle': 'アップデートがあります',
     'updateNotificationText': 'バージョン {version} が公開されました。タップしてダウンロード。',
+    'updateDownloading': 'アップデート {version} をダウンロード中…',
+    'updateVerifying': '{version} を検証中…',
+    'updateReadyTitle': 'インストールの準備完了',
+    'updateReadyText': 'バージョン {version} の準備ができました。タップしてインストール。',
+    'updateInstall': 'インストール',
+    'updatePermissionRequired': 'この提供元からのアプリインストールを許可してから、インストールをタップしてください。',
+    'updateDownloadFailed': 'アップデートのダウンロードに失敗しました。再試行してください。',
+    'updateRetry': '再試行',
     'advancedSettingsHint': 'ディスクのグループ化、イメージ接頭辞、メニューフォントなどを制御します。',
     'advancedHint': 'これらの設定だけで最初のディスクを作成できます。作業パスやメニューフォントなどを変更する場合は、上部の「詳細設定を表示」を有効にしてください。',
     'mlpNote':
@@ -1015,6 +1048,14 @@ class AppStrings {
     'updateClose': '확인',
     'updateNotificationTitle': '업데이트가 있습니다',
     'updateNotificationText': '버전 {version}이(가) 출시되었습니다. 탭하여 다운로드하세요.',
+    'updateDownloading': '업데이트 {version} 다운로드 중…',
+    'updateVerifying': '{version} 검증 중…',
+    'updateReadyTitle': '업데이트 설치 준비 완료',
+    'updateReadyText': '버전 {version}이(가) 준비되었습니다. 탭하여 설치하세요.',
+    'updateInstall': '설치',
+    'updatePermissionRequired': '이 출처의 앱 설치를 허용한 뒤 설치를 탭하세요.',
+    'updateDownloadFailed': '업데이트 다운로드에 실패했습니다. 다시 시도하세요.',
+    'updateRetry': '다시 시도',
     'advancedSettingsHint': '디스크 그룹, 이미지 접두사, 메뉴 글꼴 등 고급 옵션을 제어합니다.',
     'advancedHint':
         '이 설정만으로 첫 디스크를 만들 수 있습니다. 작업 경로나 메뉴 글꼴 등을 변경하려면 위의 “고급 설정 표시”를 켜세요.',
@@ -1317,6 +1358,25 @@ class AppStrings {
 
   String updateNotificationText(String version) =>
       _text('updateNotificationText').replaceAll('{version}', version);
+
+  String updateDownloading(String version) =>
+      _text('updateDownloading').replaceAll('{version}', version);
+
+  String updateVerifying(String version) =>
+      _text('updateVerifying').replaceAll('{version}', version);
+
+  String get updateReadyTitle => _text('updateReadyTitle');
+
+  String updateReadyText(String version) =>
+      _text('updateReadyText').replaceAll('{version}', version);
+
+  String get updateInstall => _text('updateInstall');
+
+  String get updatePermissionRequired => _text('updatePermissionRequired');
+
+  String get updateDownloadFailed => _text('updateDownloadFailed');
+
+  String get updateRetry => _text('updateRetry');
   String get advancedSettingsHint => _text('advancedSettingsHint');
   String get advancedHint => _text('advancedHint');
   String get mlpNote => _text('mlpNote');

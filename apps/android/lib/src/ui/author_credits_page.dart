@@ -225,7 +225,7 @@ class _AuthorCreditsPageState extends State<AuthorCreditsPage> {
                     Navigator.of(dialogContext).pop();
                     final service = widget.updateService;
                     if (service != null) {
-                      await service.openDownload(result.downloadUrl);
+                      await service.startDownload(result, strings);
                     }
                   },
                   child: Text(strings.updateDownload),
@@ -368,30 +368,84 @@ class _AuthorCreditsPageState extends State<AuthorCreditsPage> {
               : 'DVD-Audio Maker · v$versionLabel',
         ),
         if (service != null)
-          SettingTile(
-            icon: Icons.system_update_outlined,
-            title: strings.updateCheck,
-            subtitle: _checking
-                ? strings.updateChecking
-                : versionLabel == null
-                ? null
-                : strings.updateCurrentVersion(versionLabel),
-            onTap: _checking ? null : _check,
-            trailing: SizedBox.square(
-              dimension: 48,
-              child: FadeScaleSwitch(
-                child: _checking
-                    ? const ExpressiveLoadingIndicator(size: 32)
-                    : SpringButton.icon(
-                        builder: (states) => IconButton.filledTonal(
-                          statesController: states,
-                          tooltip: strings.updateCheck,
-                          onPressed: _check,
-                          icon: const Icon(Icons.refresh_rounded),
-                        ),
-                      ),
-              ),
-            ),
+          AnimatedBuilder(
+            animation: service,
+            builder: (context, _) {
+              final phase = service.downloadPhase;
+              final downloading = service.isDownloading;
+              final readyToInstall =
+                  phase == UpdateDownloadPhase.ready ||
+                  phase == UpdateDownloadPhase.permissionRequired ||
+                  phase == UpdateDownloadPhase.installing;
+              final failed = phase == UpdateDownloadPhase.failed;
+              final progress = service.downloadProgress;
+              final downloadVersion = service.downloadVersion ?? '';
+              final String? subtitle;
+              final VoidCallback? action;
+              final String actionTooltip;
+              final IconData actionIcon;
+              if (_checking) {
+                subtitle = strings.updateChecking;
+                action = null;
+                actionTooltip = strings.updateCheck;
+                actionIcon = Icons.refresh_rounded;
+              } else if (phase == UpdateDownloadPhase.verifying) {
+                subtitle = strings.updateVerifying(downloadVersion);
+                action = null;
+                actionTooltip = strings.updateCheck;
+                actionIcon = Icons.refresh_rounded;
+              } else if (downloading) {
+                final pct =
+                    progress != null ? ' ${(progress * 100).round()}%' : '';
+                subtitle = '${strings.updateDownloading(downloadVersion)}$pct';
+                action = null;
+                actionTooltip = strings.updateCheck;
+                actionIcon = Icons.refresh_rounded;
+              } else if (phase == UpdateDownloadPhase.permissionRequired) {
+                subtitle = strings.updatePermissionRequired;
+                action = () => service.installDownloadedUpdate();
+                actionTooltip = strings.updateInstall;
+                actionIcon = Icons.install_mobile_rounded;
+              } else if (readyToInstall) {
+                subtitle = strings.updateReadyText(downloadVersion);
+                action = () => service.installDownloadedUpdate();
+                actionTooltip = strings.updateInstall;
+                actionIcon = Icons.install_mobile_rounded;
+              } else if (failed) {
+                subtitle = strings.updateDownloadFailed;
+                action = () => service.retryDownload(strings);
+                actionTooltip = strings.updateRetry;
+                actionIcon = Icons.refresh_rounded;
+              } else {
+                subtitle = versionLabel == null
+                    ? null
+                    : strings.updateCurrentVersion(versionLabel);
+                action = _check;
+                actionTooltip = strings.updateCheck;
+                actionIcon = Icons.refresh_rounded;
+              }
+              return SettingTile(
+                icon: Icons.system_update_outlined,
+                title: strings.updateCheck,
+                subtitle: subtitle,
+                onTap: action,
+                trailing: SizedBox.square(
+                  dimension: 48,
+                  child: FadeScaleSwitch(
+                    child: _checking || downloading
+                        ? const ExpressiveLoadingIndicator(size: 32)
+                        : SpringButton.icon(
+                            builder: (states) => IconButton.filledTonal(
+                              statesController: states,
+                              tooltip: actionTooltip,
+                              onPressed: action,
+                              icon: Icon(actionIcon),
+                            ),
+                          ),
+                  ),
+                ),
+              );
+            },
           ),
       ],
     );

@@ -7,14 +7,19 @@ import 'package:dvda_maker/src/services/update_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 const _url =
-    'https://github.com/Yuzuriha03/DVD-Audio-Maker/releases/download/'
+    'https://dvda.maphymistry.com/releases/download/'
     'v1.3/DVD-Audio-Maker-v1.3-android-arm64.apk';
+const _sha256 =
+    '93d23f4621c73b4fbfe80bccbc26e13749637afc4fa6b3cb3ed59eee1f77012d';
 
 class _Platform extends PlatformService {
   _Platform({this.allowNotifications = true});
 
   final bool allowNotifications;
   final posted = <String>[];
+  final startedDownloads = <String>[];
+  bool cancelled = false;
+  bool installed = false;
 
   @override
   Future<AppVersion?> appVersion() async =>
@@ -25,6 +30,13 @@ class _Platform extends PlatformService {
     required String title,
     required String text,
     required String downloadUrl,
+    String? version,
+    String? expectedSha256,
+    int? expectedSize,
+    String? notificationTitle,
+    String? verifyingText,
+    String? readyTitle,
+    String? readyText,
   }) async {
     posted.add(downloadUrl);
     return allowNotifications;
@@ -32,6 +44,44 @@ class _Platform extends PlatformService {
 
   @override
   Future<void> clearUpdateNotification() async {}
+
+  @override
+  Future<bool> startUpdateDownload({
+    required String url,
+    required String version,
+    String? expectedSha256,
+    int? expectedSize,
+    String? notificationTitle,
+    String? verifyingText,
+    String? readyTitle,
+    String? readyText,
+  }) async {
+    startedDownloads.add(url);
+    return true;
+  }
+
+  @override
+  Future<bool> retryUpdateDownload() async {
+    startedDownloads.add('native-retry');
+    return true;
+  }
+
+  @override
+  Future<UpdateDownloadEvent?> getUpdateDownloadState() async => null;
+
+  @override
+  Future<void> clearUpdateDownloadState() async {}
+
+  @override
+  Future<void> cancelUpdateDownload() async {
+    cancelled = true;
+  }
+
+  @override
+  Future<bool> installDownloadedUpdate() async {
+    installed = true;
+    return true;
+  }
 }
 
 class _Headers implements HttpHeaders {
@@ -116,7 +166,7 @@ UpdateService _service(
 }) {
   return UpdateService(
     platform: platform,
-    updateApiUrl: () => 'https://api.github.com/test',
+    updateApiUrl: () => 'https://dvda.maphymistry.com/releases/latest',
     selectUpdate: (version, body) {
       expect(version, '1.2.0');
       if (body != 'fixture') throw const FormatException('invalid fixture');
@@ -218,6 +268,95 @@ void main() {
       await automatic;
       expect(changes, before);
       expect(platform.posted, isEmpty);
+    },
+  );
+
+  test(
+    'startDownload requires SHA-256 and tracks progress, verification and install',
+    () async {
+      final platform = _Platform(allowNotifications: false);
+      final client = _Client(
+        _Request(() async => _Response(200, 'fixture'.codeUnits)),
+      );
+      final service = _service(platform, client, newer: true);
+
+      // Missing SHA-256 is refused before invoking native download.
+      final rejected = await service.startDownload(
+        UpdateCheckResult.updateAvailable(version: 'v1.3', downloadUrl: _url),
+        strings,
+      );
+      expect(rejected, isFalse);
+      expect(platform.startedDownloads, isEmpty);
+      expect(service.downloadPhase, UpdateDownloadPhase.failed);
+
+      final started = await service.startDownload(
+        UpdateCheckResult.updateAvailable(
+          version: 'v1.3',
+          downloadUrl: _url,
+          expectedSha256: _sha256,
+          expectedSize: 100,
+        ),
+        strings,
+      );
+      expect(started, isTrue);
+      expect(platform.startedDownloads, [_url]);
+      expect(service.downloadPhase, UpdateDownloadPhase.downloading);
+
+      platform.onUpdateDownloadProgress?.call(
+        const UpdateDownloadEvent(
+          state: 'downloading',
+          version: 'v1.3',
+          downloaded: 50,
+          total: 100,
+        ),
+      );
+      expect(service.downloadProgress, closeTo(0.5, 0.001));
+
+      platform.onUpdateDownloadProgress?.call(
+        const UpdateDownloadEvent(
+          state: 'verifying',
+          version: 'v1.3',
+          downloaded: 100,
+          total: 100,
+        ),
+      );
+      expect(service.downloadPhase, UpdateDownloadPhase.verifying);
+
+      platform.onUpdateDownloadProgress?.call(
+        const UpdateDownloadEvent(
+          state: 'ready',
+          version: 'v1.3',
+          downloaded: 100,
+          total: 100,
+        ),
+      );
+      expect(service.downloadPhase, UpdateDownloadPhase.ready);
+      expect(await service.installDownloadedUpdate(), isTrue);
+      expect(platform.installed, isTrue);
+
+      await service.cancelDownload();
+      expect(platform.cancelled, isTrue);
+      expect(service.downloadPhase, UpdateDownloadPhase.idle);
+      service.dispose();
+    },
+  );
+
+  test(
+    'parseReleaseBodySha256 matches Rust SHA-256 section rules',
+    () {
+      const apk = 'DVD-Audio-Maker-v1.3-android-arm64.apk';
+      const backtickBody =
+          '## Notes\n\n### SHA-256\n| File | SHA-256 |\n| --- | --- |\n'
+          '| `$apk` | `$_sha256` |\n';
+      const plainBody =
+          '### SHA-256\n| File | SHA-256 |\n| --- | --- |\n'
+          '| $apk | $_sha256 |\n';
+      const wrongHeadingBody =
+          '### Other\n| `$apk` | `$_sha256` |\n### SHA-256\n| File | SHA-256 |\n';
+
+      expect(parseReleaseBodySha256(backtickBody, apk), _sha256);
+      expect(parseReleaseBodySha256(plainBody, apk), _sha256);
+      expect(parseReleaseBodySha256(wrongHeadingBody, apk), isNull);
     },
   );
 }

@@ -186,10 +186,22 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "checking_updates" => "확인 중…",
             "update_available_title" => "새 버전 있음",
             "update_available_message" => {
-                "새 버전이 있습니다: {0}. 이 PC용 Windows 실행 파일(.exe)을 다운로드할까요?"
+                "새 버전이 있습니다: {0}. 이 PC용 Windows 실행 파일(.exe)을 다운로드하여 확인한 뒤 교체하고 다시 시작할까요?"
             }
             "update_download" => "다운로드",
             "update_later" => "나중에",
+            "update_downloading" => "업데이트 {0} 다운로드 중…",
+            "update_verifying" => "{0} 검증 중…",
+            "update_applying" => "업데이트를 적용하고 다시 시작하는 중…",
+            "update_busy_wait" => {
+                "작업이 실행 중입니다. 현재 작업이 끝난 뒤 업데이트를 적용하세요."
+            }
+            "update_saved_readonly" => {
+                "프로그램 폴더가 읽기 전용입니다. 검증된 새 .exe 파일을 다음 위치에 저장했습니다:\n{0}\n\n기존 .exe 파일을 수동으로 교체해 주세요."
+            }
+            "update_download_failed" => "업데이트 다운로드 실패: {0}",
+            "update_cancelled" => "업데이트 다운로드가 취소되었습니다.",
+            "update_open_folder" => "폴더 열기",
             "update_open_failed" => "업데이트 다운로드를 시작할 수 없습니다: {0}",
             "update_none" => "사용 가능한 업데이트가 없습니다.",
             "update_failed" => "업데이트 확인 실패: {0}",
@@ -358,10 +370,20 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "checking_updates" => "正在检查…",
             "update_available_title" => "发现新版本",
             "update_available_message" => {
-                "发现新版本 {0}。是否下载适用于此电脑的 Windows 可执行程序（.exe）？"
+                "发现新版本 {0}。是否下载并校验适用于此电脑的 Windows 可执行程序（.exe），然后自动替换并重启？"
             }
             "update_download" => "下载",
             "update_later" => "稍后",
+            "update_downloading" => "正在下载更新 {0}…",
+            "update_verifying" => "正在校验 {0}…",
+            "update_applying" => "正在替换并重启…",
+            "update_busy_wait" => "当前有任务正在运行，请等待任务完成后再更新并重启。",
+            "update_saved_readonly" => {
+                "程序所在目录只读，已将校验通过的新版 .exe 保存到：\n{0}\n\n请手动替换原有 .exe 文件。"
+            }
+            "update_download_failed" => "下载或更新失败：{0}",
+            "update_cancelled" => "已取消下载更新。",
+            "update_open_folder" => "打开所在文件夹",
             "update_open_failed" => "无法启动更新下载：{0}",
             "update_none" => "当前没有可用更新。",
             "update_failed" => "检查更新失败：{0}",
@@ -527,10 +549,20 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "checking_updates" => "正在檢查…",
             "update_available_title" => "發現新版本",
             "update_available_message" => {
-                "發現新版本 {0}。是否下載適用於這台電腦的 Windows 可執行檔（.exe）？"
+                "發現新版本 {0}。是否下載並校驗適用於這台電腦的 Windows 可執行檔（.exe），然後自動替換並重新啟動？"
             }
             "update_download" => "下載",
             "update_later" => "稍後",
+            "update_downloading" => "正在下載更新 {0}…",
+            "update_verifying" => "正在校驗 {0}…",
+            "update_applying" => "正在替換並重新啟動…",
+            "update_busy_wait" => "目前有工作正在執行，請等待完成後再更新並重新啟動。",
+            "update_saved_readonly" => {
+                "程式所在資料夾為唯讀，已將通過校驗的新版 .exe 儲存至：\n{0}\n\n請手動替換原有的 .exe 檔案。"
+            }
+            "update_download_failed" => "下載或更新失敗：{0}",
+            "update_cancelled" => "已取消下載更新。",
+            "update_open_folder" => "開啟所在資料夾",
             "update_open_failed" => "無法啟動更新下載：{0}",
             "update_none" => "目前沒有可用更新。",
             "update_failed" => "檢查更新失敗：{0}",
@@ -704,10 +736,22 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "checking_updates" => "Checking…",
             "update_available_title" => "Update available",
             "update_available_message" => {
-                "Version {0} is available. Download the Windows executable (.exe) for this PC?"
+                "Version {0} is available. Download and verify the Windows executable (.exe), then replace it and restart?"
             }
             "update_download" => "Download",
             "update_later" => "Later",
+            "update_downloading" => "Downloading update {0}…",
+            "update_verifying" => "Verifying {0}…",
+            "update_applying" => "Applying update and restarting…",
+            "update_busy_wait" => {
+                "A task is currently running. Wait for it to finish before applying the update."
+            }
+            "update_saved_readonly" => {
+                "The program folder is read-only. The verified new .exe was saved to:\n{0}\n\nReplace the existing .exe manually."
+            }
+            "update_download_failed" => "Update download failed: {0}",
+            "update_cancelled" => "Update download cancelled.",
+            "update_open_folder" => "Open folder",
             "update_open_failed" => "Could not start the update download: {0}",
             "update_none" => "No update is available.",
             "update_failed" => "Update check failed: {0}",
@@ -797,7 +841,7 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "about" | "author_page_title" | "dialog_info_title" => "情報",
             "build" => "ディスクを作成",
             "cancel" => "タスクを停止",
-            "open_output" => "フォルダーを開く",
+            "open_output" | "update_open_folder" => "フォルダーを開く",
             "summary" => "タスク概要",
             "detail" => "詳細ログ",
             "issues" => "問題のみ",
@@ -885,10 +929,21 @@ pub(crate) fn tr(lang: Lang, key: &str) -> &'static str {
             "checking_updates" => "確認中…",
             "update_available_title" => "新しいバージョン",
             "update_available_message" => {
-                "新しいバージョン {0} を利用できます。この PC 用の Windows 実行ファイル（.exe）をダウンロードしますか？"
+                "新しいバージョン {0} を利用できます。この PC 用の Windows 実行ファイル（.exe）をダウンロードして検証し、置き換えて再起動しますか？"
             }
             "update_download" => "ダウンロード",
             "update_later" => "後で",
+            "update_downloading" => "更新 {0} をダウンロード中…",
+            "update_verifying" => "{0} を検証中…",
+            "update_applying" => "更新を適用して再起動中…",
+            "update_busy_wait" => {
+                "タスクを実行中です。現在の処理が完了してから更新を適用してください。"
+            }
+            "update_saved_readonly" => {
+                "アプリのフォルダーが読み取り専用のため、検証済みの新しい .exe を次に保存しました：\n{0}\n\n手動で既存の .exe を置き換えてください。"
+            }
+            "update_download_failed" => "更新のダウンロードに失敗しました：{0}",
+            "update_cancelled" => "更新のダウンロードをキャンセルしました。",
             "update_open_failed" => "更新のダウンロードを開始できません：{0}",
             "update_none" => "利用可能な更新はありません。",
             "update_failed" => "更新の確認に失敗しました：{0}",
@@ -1062,6 +1117,14 @@ mod tests {
             "update_available_message",
             "update_download",
             "update_later",
+            "update_downloading",
+            "update_verifying",
+            "update_applying",
+            "update_busy_wait",
+            "update_saved_readonly",
+            "update_download_failed",
+            "update_cancelled",
+            "update_open_folder",
             "update_open_failed",
             "update_none",
             "update_failed",

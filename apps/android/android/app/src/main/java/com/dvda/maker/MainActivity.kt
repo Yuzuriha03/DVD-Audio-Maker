@@ -1,10 +1,7 @@
 package com.dvda.maker
 
 import android.Manifest
-import android.app.Notification
-import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.ContentResolver
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -19,6 +16,7 @@ import android.os.StatFs
 import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
@@ -80,7 +78,6 @@ class MainActivity : FlutterActivity() {
     private var notificationPermissionRequested = false
     private var methodChannel: MethodChannel? = null
     private val activeIoCancellation = AtomicReference<CancellationSignal?>(null)
-
     override fun getFlutterEngineFlags(): List<String> {
         val flags = super.getFlutterEngineFlags()
         // On WSA, Impeller GLES can leave the rail and page body black after
@@ -93,9 +90,11 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        UpdateCoordinator.attach(this)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             createNotificationChannel()
         }
+        handleUpdateIntent(intent)
     }
 
     override fun onRequestPermissionsResult(
@@ -128,6 +127,23 @@ class MainActivity : FlutterActivity() {
         super.onResume()
         applyAdaptiveFrameRate()
         notifySystemPaletteChanged()
+        UpdateCoordinator.onResume(this)
+    }
+
+    override fun onPause() {
+        UpdateCoordinator.onPause(this)
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        UpdateCoordinator.detach(this)
+        super.onDestroy()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleUpdateIntent(intent)
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -301,15 +317,23 @@ class MainActivity : FlutterActivity() {
             "saveProfile", "saveTextFile" -> saveTextDocument(call, result)
             "pickFont" -> pickFont(result)
             "appVersion" -> appVersion(result)
-            "showUpdateNotification" -> {
-                if (arguments?.get("title") !is String || arguments?.get("text") !is String ||
-                    arguments?.get("downloadUrl") !is String
-                ) {
-                    return result.error("INVALID_ARGUMENTS", "title, text, and downloadUrl must be strings", null)
-                }
-                showUpdateNotification(call, result)
+            "startUpdateDownload" -> startUpdateDownloadCall(call, result)
+            "cancelUpdateDownload" -> {
+                UpdateCoordinator.cancelUpdateDownload()
+                result.success(null)
             }
-            "clearUpdateNotification" -> clearUpdateNotification(result)
+            "getUpdateDownloadState" -> result.success(UpdateCoordinator.snapshot())
+            "retryUpdateDownload" -> result.success(UpdateCoordinator.retryUpdateDownload())
+            "clearUpdateDownloadState" -> {
+                UpdateCoordinator.clearUpdateDownloadState()
+                result.success(null)
+            }
+            "installDownloadedUpdate" -> result.success(UpdateCoordinator.installDownloadedUpdate())
+            "showUpdateNotification" -> showUpdateNotification(call, result)
+            "clearUpdateNotification" -> {
+                UpdateCoordinator.clearOffer()
+                result.success(null)
+            }
             "openUpdateUrl" -> {
                 if (arguments?.get("url") !is String) {
                     return result.error("INVALID_ARGUMENTS", "url must be a string", null)
@@ -1308,6 +1332,14 @@ class MainActivity : FlutterActivity() {
             deleteTree(directory)
             deleted.add(name)
         }
+        UpdateCoordinator.cleanupIfIdle {
+            val updatesDirectory = File(filesRoot, UpdateDownloader.UPDATES_DIRECTORY)
+            if (updatesDirectory.exists() || isSymlink(updatesDirectory)) {
+                freed += treeBytes(updatesDirectory)
+                UpdateDownloader.clearUpdatesDir(applicationContext)
+                deleted.add(UpdateDownloader.UPDATES_DIRECTORY)
+            }
+        }
         val buildUnfinished = File(File(filesRoot, "build"), "unfinished-task").exists()
         if (activeIoCancellation.get() == null && !buildUnfinished) {
             val journals = File(filesRoot, EXPORT_JOURNAL_DIRECTORY)
@@ -1547,6 +1579,7 @@ class MainActivity : FlutterActivity() {
                     runOnUiThread { result.success(imported) }
                 }
             }
+            REQUEST_INSTALL_UNKNOWN_SOURCES -> UpdateCoordinator.onUnknownSourcesResult()
         }
     }
 
@@ -1606,70 +1639,78 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun showUpdateNotification(call: MethodCall, result: MethodChannel.Result) {
-        val title = call.argument<String>("title").orEmpty()
-        val text = call.argument<String>("text").orEmpty()
-        val downloadUrl = call.argument<String>("downloadUrl").orEmpty()
-        val target = updateDownloadUri(downloadUrl)
-        if (target == null) {
-            result.success(false)
-            return
-        }
-        // Update notices never request the notification permission; when it is
-        // unavailable Dart shows a clickable in-app notice instead.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            result.success(false)
-            return
-        }
-        val manager = getSystemService(NotificationManager::class.java)
-        if (!manager.areNotificationsEnabled()) {
-            result.success(false)
-            return
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            createUpdateChannel(manager)
-            // A channel the user disabled must fall back to the in-app notice.
-            if (manager.getNotificationChannel(UPDATE_CHANNEL_ID)?.importance ==
-                NotificationManager.IMPORTANCE_NONE
-            ) {
-                result.success(false)
-                return
-            }
-        }
-        val contentIntent = PendingIntent.getActivity(
-            this,
-            REQUEST_UPDATE_LINK,
-            Intent(Intent.ACTION_VIEW, target)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Notification.Builder(this, UPDATE_CHANNEL_ID)
-        } else {
-            Notification.Builder(this)
-        }
-        builder
-            .setSmallIcon(R.drawable.ic_stat_dvda)
-            .setContentTitle(title.ifEmpty { "DVD-Audio Maker" })
-            .setContentText(text)
-            .setContentIntent(contentIntent)
-            .setAutoCancel(true)
-            .setOnlyAlertOnce(true)
-            .setCategory(Notification.CATEGORY_EVENT)
-            .setVisibility(Notification.VISIBILITY_PUBLIC)
-        val posted = runCatching {
-            manager.notify(UPDATE_NOTIFICATION_ID, builder.build())
-        }.isSuccess
-        result.success(posted)
+    private fun handleUpdateIntent(intent: Intent?) {
+        val action = intent?.action ?: return
+        if (action != ACTION_START_UPDATE_DOWNLOAD && action != ACTION_INSTALL_UPDATE_APK) return
+        intent.action = null
+        val token = runCatching { intent.getStringExtra(EXTRA_ACTION_TOKEN) }.getOrNull() ?: return
+        UpdateCoordinator.consumeAction(action, token)
     }
 
-    private fun clearUpdateNotification(result: MethodChannel.Result) {
-        // Only the update id is cleared; the task progress notification
-        // (NOTIFICATION_ID) stays untouched.
-        getSystemService(NotificationManager::class.java).cancel(UPDATE_NOTIFICATION_ID)
-        result.success(null)
+    private fun startUpdateDownloadCall(call: MethodCall, result: MethodChannel.Result) {
+        val args = call.arguments as? Map<*, *>
+        val url = args?.get("url") as? String
+        val request = parseUpdateRequest(args, url)
+        result.success(request != null && UpdateCoordinator.startDownload(request))
+    }
+
+    private fun showUpdateNotification(call: MethodCall, result: MethodChannel.Result) {
+        val args = call.arguments as? Map<*, *>
+        val title = args?.get("title")
+        val text = args?.get("text")
+        val url = args?.get("downloadUrl")
+        if (title !is String || text !is String || url !is String) {
+            return result.error("INVALID_ARGUMENTS", "title, text, and downloadUrl must be strings", null)
+        }
+        val request = parseUpdateRequest(args, url)
+        result.success(
+            request != null && UpdateCoordinator.showUpdateNotification(request, title, text),
+        )
+    }
+
+    private fun parseUpdateRequest(args: Map<*, *>?, url: String?): UpdateDownloader.Request? {
+        if (args == null || url == null) return null
+        val validated = UpdateDownloader.validateUpdateUrl(url) ?: return null
+        val version = args["version"]
+        if (version != null && version != validated.version) return null
+        val hash = args["expectedSha256"] as? String ?: return null
+        val size = args["expectedSize"]
+        if (size != null && size !is Int && size !is Long) return null
+        for (key in listOf("notificationTitle", "verifyingText", "readyTitle", "readyText")) {
+            val value = args[key]
+            if (value != null && value !is String) return null
+        }
+        return UpdateDownloader.Request(
+            url = validated.url,
+            version = validated.version,
+            expectedSha256 = hash.lowercase(),
+            expectedSize = (size as? Number)?.toLong(),
+            notificationTitle = (args["notificationTitle"] as? String).orEmpty(),
+            verifyingText = (args["verifyingText"] as? String).orEmpty(),
+            readyTitle = (args["readyTitle"] as? String).orEmpty(),
+            readyText = (args["readyText"] as? String).orEmpty(),
+        ).takeIf { it.isValid() }
+    }
+
+    internal fun emitUpdateProgress(payload: Map<String, Any>) {
+        methodChannel?.invokeMethod("updateDownloadProgress", payload)
+    }
+
+    internal fun openUnknownSourcesSettings() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:$packageName"),
+            )
+            startActivityForResult(intent, REQUEST_INSTALL_UNKNOWN_SOURCES)
+        }
+    }
+
+    internal fun launchPackageInstaller(apk: File) {
+        val intent = Intent(Intent.ACTION_VIEW)
+            .setDataAndType(UpdateApkProvider.uriFor(this, apk), UpdateApkProvider.MIME_TYPE)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        startActivity(intent)
     }
 
     /**
@@ -1727,62 +1768,15 @@ class MainActivity : FlutterActivity() {
 
     /**
      * Only the pinned Android ARM64 release asset:
-     * https://github.com/Yuzuriha03/DVD-Audio-Maker/releases/download/<tag>/DVD-Audio-Maker-<tag>-android-arm64.apk
+     * https://dvda.maphymistry.com/releases/download/<tag>/DVD-Audio-Maker-<tag>-android-arm64.apk
      * with a numeric tag, no query/fragment/userinfo and no encoded path
      * differences. Everything else is rejected so update actions can never
      * open an arbitrary URL.
      */
     private fun updateDownloadUri(raw: String): Uri? {
-        val uri = runCatching { Uri.parse(raw) }.getOrNull() ?: return null
-        if (uri.scheme != "https" || uri.authority != "github.com") {
-            return null
+        return UpdateDownloader.validateUpdateUrl(raw)?.let { validated ->
+            runCatching { Uri.parse(validated.url) }.getOrNull()
         }
-        if (uri.userInfo != null || uri.port != -1 || uri.query != null || uri.fragment != null) {
-            return null
-        }
-        val path = uri.path ?: return null
-        if (uri.encodedPath != path) {
-            return null
-        }
-        val prefix = "/Yuzuriha03/DVD-Audio-Maker/releases/download/"
-        if (!path.startsWith(prefix)) {
-            return null
-        }
-        val parts = path.removePrefix(prefix).split('/')
-        if (parts.size != 2) {
-            return null
-        }
-        val tag = parts[0]
-        if (!isUpdateVersionTag(tag)) {
-            return null
-        }
-        if (parts[1] != "DVD-Audio-Maker-$tag-android-arm64.apk") {
-            return null
-        }
-        return uri
-    }
-
-    /** Mirrors the shared release convention: v?X.Y or v?X.Y.Z, numeric only. */
-    private fun isUpdateVersionTag(tag: String): Boolean {
-        val parts = tag.removePrefix("v").split('.')
-        if (parts.size !in 2..3) {
-            return false
-        }
-        return parts.all { part ->
-            part.isNotEmpty() &&
-                part.all { it in '0'..'9' } &&
-                (part.length == 1 || part[0] != '0')
-        }
-    }
-
-    private fun createUpdateChannel(manager: NotificationManager) {
-        val channel = NotificationChannel(
-            UPDATE_CHANNEL_ID,
-            "App updates",
-            NotificationManager.IMPORTANCE_DEFAULT,
-        )
-        channel.description = "Available application updates"
-        manager.createNotificationChannel(channel)
     }
 
     private fun createNotificationChannel() {
@@ -1842,9 +1836,10 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val CHANNEL = "dvda/platform"
         private const val PROJECT_HOME_URL = "https://github.com/Yuzuriha03/DVD-Audio-Maker"
-        private const val UPDATE_CHANNEL_ID = "dvda-app-update"
-        private const val UPDATE_NOTIFICATION_ID = 1203
-        private const val REQUEST_UPDATE_LINK = 43
+        const val ACTION_START_UPDATE_DOWNLOAD = "com.dvda.maker.action.START_UPDATE_DOWNLOAD"
+        const val ACTION_INSTALL_UPDATE_APK = "com.dvda.maker.action.INSTALL_UPDATE_APK"
+        const val EXTRA_ACTION_TOKEN = "actionToken"
+        private const val REQUEST_INSTALL_UNKNOWN_SOURCES = 45
         private const val REQUEST_NOTIFICATIONS = 16
         private const val DEFAULT_PROFILE_NAME = "dvda-profile.json"
         private const val MAX_PROFILE_BYTES = 2 * 1024 * 1024

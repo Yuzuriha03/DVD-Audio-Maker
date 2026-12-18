@@ -1,17 +1,29 @@
 use std::{
     cell::UnsafeCell,
     ffi::c_void,
-    fmt, mem,
-    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    fmt,
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Write},
+    mem,
+    os::windows::{
+        fs::{MetadataExt, OpenOptionsExt},
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        process::CommandExt,
+    },
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
     ptr,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     },
-    time::{Duration, Instant},
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use dvda_core::updates::{Platform, RELEASE_API_URL, Update, UpdateError, select_update};
+use dvda_core::updates::{
+    Platform, RELEASE_API_URL, Sha256Hasher, Update, UpdateError, select_update,
+};
 
 use crate::i18n::Lang;
 
@@ -43,7 +55,18 @@ const WAIT_TIMEOUT: u32 = 258;
 const FORMAT_MESSAGE_FROM_HMODULE: u32 = 0x0000_0800;
 const FORMAT_MESSAGE_IGNORE_INSERTS: u32 = 0x0000_0200;
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
-const READ_BUFFER_BYTES: usize = 16 * 1024;
+const READ_BUFFER_BYTES: usize = 64 * 1024;
+const MIN_EXECUTABLE_BYTES: u64 = 64 * 1024;
+const MAX_DOWNLOAD_BYTES: u64 = 256 * 1024 * 1024;
+const DOWNLOAD_URL_PREFIX: &str = "https://dvda.maphymistry.com/releases/download/";
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_mins(15);
+const DOWNLOAD_OPERATION_TIMEOUT: Duration = Duration::from_secs(30);
+const DOWNLOAD_PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
+const CLEANUP_ATTEMPTS: u32 = 20;
+const CLEANUP_RETRY_DELAY: Duration = Duration::from_millis(250);
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+const DETACHED_PROCESS: u32 = 0x0000_0008;
+const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 pub(crate) const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 const PRODUCT_VERSION: &str = env!("DVDA_DESKTOP_PRODUCT_VERSION");
 
@@ -53,6 +76,32 @@ pub(crate) fn update_version() -> &'static str {
 
 pub(crate) fn display_version() -> String {
     format!("v{}", update_version())
+}
+
+#[derive(Debug)]
+pub(crate) enum DownloadEvent {
+    Progress { downloaded: u64, total: Option<u64> },
+    Verifying,
+    Finished(Result<DownloadOutcome, UpdateDownloadError>),
+}
+
+#[derive(Debug)]
+pub(crate) enum DownloadOutcome {
+    ReadyToRestart(StagedExecutable),
+    SavedReadOnly(TempFileGuard),
+}
+
+#[derive(Debug)]
+pub(crate) struct StagedExecutable {
+    pub(crate) file: TempFileGuard,
+    pub(crate) target_exe: PathBuf,
+    pub(crate) version: String,
+    pub(crate) sha256: String,
+}
+
+pub(crate) enum ApplyOutcome {
+    Relaunched,
+    SavedReadOnly(TempFileGuard),
 }
 
 /// Waitable cancellation shared by the update UI and its background worker.
@@ -99,7 +148,502 @@ impl CancelSignal {
     }
 }
 
-/// Check GitHub for a newer stable Windows release. Every network operation
+fn executable_backup_path(target_exe: &Path) -> PathBuf {
+    let mut name = target_exe.as_os_str().to_os_string();
+    name.push(".dvda-update.old");
+    PathBuf::from(name)
+}
+
+fn is_regular_update_file(metadata: &fs::Metadata) -> bool {
+    let file_type = metadata.file_type();
+    file_type.is_file()
+        && !file_type.is_symlink()
+        && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+}
+
+fn regular_backup_path(target_exe: &Path) -> Option<PathBuf> {
+    let backup = executable_backup_path(target_exe);
+    let metadata = fs::symlink_metadata(&backup).ok()?;
+    is_regular_update_file(&metadata).then_some(backup)
+}
+
+fn remove_file_with_retries(path: &Path, attempts: u32, delay: Duration) -> bool {
+    let attempts = attempts.max(1);
+    for attempt in 0..attempts {
+        match fs::symlink_metadata(path) {
+            Ok(metadata) if is_regular_update_file(&metadata) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return true,
+            _ => return false,
+        }
+        match fs::remove_file(path) {
+            Ok(()) => return true,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return true,
+            Err(_) if attempt + 1 < attempts => thread::sleep(delay),
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
+/// Remove the previous executable once the replaced process has released its
+/// image handle. This only touches a regular, non-reparse `.dvda-update.old` sibling.
+pub(crate) fn cleanup_replaced_executable() {
+    let Ok(current_exe) = std::env::current_exe() else {
+        return;
+    };
+    let Some(backup) = regular_backup_path(&current_exe) else {
+        return;
+    };
+    let _ = thread::Builder::new()
+        .name("update-cleanup".into())
+        .spawn(move || {
+            let _ = remove_file_with_retries(&backup, CLEANUP_ATTEMPTS, CLEANUP_RETRY_DELAY);
+        });
+}
+
+fn remove_stale_backup(backup: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(backup) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!(
+            "Could not inspect update backup {}: {error}",
+            backup.display()
+        )),
+        Ok(metadata) if !is_regular_update_file(&metadata) => Err(format!(
+            "Cannot replace update backup {} because it is not a regular file",
+            backup.display()
+        )),
+        Ok(_) => fs::remove_file(backup).map_err(|error| {
+            format!(
+                "Could not remove stale update backup {}: {error}",
+                backup.display()
+            )
+        }),
+    }
+}
+
+fn launch_detached_executable(target_exe: &Path, language_arg: Option<&str>) -> Result<(), String> {
+    let mut command = Command::new(target_exe);
+    if let Some(language) = language_arg {
+        command.arg("--language").arg(language);
+    }
+    let child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
+        .spawn()
+        .map_err(|error| format!("Could not restart {}: {error}", target_exe.display()))?;
+    drop(child);
+    Ok(())
+}
+
+// Deny writes while the verified image is being renamed. Open the final
+// path component itself so a reparse point cannot redirect verification.
+fn verify_staged_file(path: &Path, expected: &str) -> Result<File, UpdateDownloadError> {
+    const FILE_SHARE_READ: u32 = 1;
+    const FILE_SHARE_DELETE: u32 = 4;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    let failure = |error| io_failure("Could not verify", path, &error);
+    let mut file = File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .map_err(failure)?;
+    let metadata = file.metadata().map_err(failure)?;
+    if !is_regular_update_file(&metadata) {
+        return Err(UpdateDownloadError::NotWindowsExecutable);
+    }
+    if metadata.len() > MAX_DOWNLOAD_BYTES {
+        return Err(UpdateDownloadError::TooLarge);
+    }
+    let mut prefix = [0; 2];
+    file.read_exact(&mut prefix).map_err(failure)?;
+    let mut hasher = Sha256Hasher::new();
+    hasher.update(&prefix);
+    let mut buffer = vec![0; READ_BUFFER_BYTES];
+    loop {
+        let count = file.read(&mut buffer).map_err(failure)?;
+        if count == 0 {
+            break;
+        }
+        hasher.update(&buffer[..count]);
+    }
+    verify_download_integrity(
+        metadata.len(),
+        &prefix,
+        None,
+        expected,
+        &hasher.finalize_hex(),
+    )?;
+    Ok(file)
+}
+
+pub(crate) fn apply_staged_update_and_relaunch(
+    mut staged: StagedExecutable,
+    language_arg: Option<&str>,
+    cancel: &CancelSignal,
+) -> Result<ApplyOutcome, String> {
+    let _verified =
+        verify_staged_file(&staged.file.path, &staged.sha256).map_err(|error| error.to_string())?;
+    match apply_staged_update_with_launcher(
+        &staged.file.path,
+        &staged.target_exe,
+        language_arg,
+        launch_detached_executable,
+    )? {
+        Replacement::Relaunched => {
+            staged.file.disarm();
+            Ok(ApplyOutcome::Relaunched)
+        }
+        Replacement::ReadOnly => {
+            let downloads = crate::native::downloads_dir();
+            fs::create_dir_all(&downloads).map_err(|error| error.to_string())?;
+            save_download(
+                staged.file,
+                &downloads,
+                &staged.version,
+                &staged.sha256,
+                cancel,
+            )
+            .map(ApplyOutcome::SavedReadOnly)
+            .map_err(|error| error.to_string())
+        }
+    }
+}
+
+#[derive(Debug)]
+enum Replacement {
+    Relaunched,
+    ReadOnly,
+}
+
+fn apply_staged_update_with_launcher(
+    staged_path: &Path,
+    target_exe: &Path,
+    language_arg: Option<&str>,
+    launch: impl FnOnce(&Path, Option<&str>) -> Result<(), String>,
+) -> Result<Replacement, String> {
+    let backup = executable_backup_path(target_exe);
+    remove_stale_backup(&backup)?;
+    if let Err(error) = fs::rename(target_exe, &backup) {
+        if is_read_only_directory_error(&error) {
+            return Ok(Replacement::ReadOnly);
+        }
+        return Err(format!(
+            "Could not move {} to {}: {error}",
+            target_exe.display(),
+            backup.display()
+        ));
+    }
+    if let Err(error) = fs::rename(staged_path, target_exe) {
+        fs::rename(&backup, target_exe).map_err(|rollback_error| format!(
+            "Could not install staged update {}: {error}; could not restore {} from {}: {rollback_error}",
+            staged_path.display(), target_exe.display(), backup.display()
+        ))?;
+        if is_read_only_directory_error(&error) {
+            return Ok(Replacement::ReadOnly);
+        }
+        return Err(format!(
+            "Could not install staged update {}: {error}",
+            staged_path.display()
+        ));
+    }
+    let Err(error) = launch(target_exe, language_arg) else {
+        return Ok(Replacement::Relaunched);
+    };
+    let mut rollback_failures = Vec::new();
+    if let Err(move_error) = fs::rename(target_exe, staged_path)
+        && let Err(remove_error) = fs::remove_file(target_exe)
+    {
+        rollback_failures.push(format!(
+            "could not move {} back to {} ({move_error}) or remove it ({remove_error})",
+            target_exe.display(),
+            staged_path.display()
+        ));
+    }
+    if let Err(restore_error) = fs::rename(&backup, target_exe) {
+        rollback_failures.push(format!(
+            "could not restore {} from {}: {restore_error}",
+            target_exe.display(),
+            backup.display()
+        ));
+    }
+    if rollback_failures.is_empty() {
+        Err(error)
+    } else {
+        Err(format!(
+            "{error}; rollback incomplete: {}",
+            rollback_failures.join("; ")
+        ))
+    }
+}
+
+struct StagedTempFile {
+    path: PathBuf,
+    file: File,
+    target_exe: PathBuf,
+    read_only_fallback: Option<PathBuf>,
+}
+
+#[derive(Debug)]
+pub(crate) struct TempFileGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl TempFileGuard {
+    pub(crate) fn new(path: &Path) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            armed: true,
+        }
+    }
+
+    pub(crate) fn keep(mut self) -> PathBuf {
+        self.disarm();
+        mem::take(&mut self.path)
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+fn io_failure(action: &str, path: &Path, error: &io::Error) -> UpdateDownloadError {
+    UpdateDownloadError::Io(format!("{action} {}: {error}", path.display()))
+}
+
+fn create_temp_file_in(directory: &Path) -> io::Result<(PathBuf, File)> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_nanos());
+    for _ in 0..1024 {
+        let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = directory.join(format!(
+            ".dvda-update-{}-{stamp:x}-{sequence}.tmp",
+            std::process::id()
+        ));
+        match OpenOptions::new()
+            .write(true)
+            .share_mode(0)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(file) => return Ok((path, file)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "could not allocate a unique update temporary file",
+    ))
+}
+
+fn is_read_only_directory_error(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::PermissionDenied
+        || error.kind() == io::ErrorKind::ReadOnlyFilesystem
+        || error
+            .raw_os_error()
+            .is_some_and(|code| matches!(code, 5 | 19))
+}
+
+fn create_staging_file() -> Result<StagedTempFile, UpdateDownloadError> {
+    let target_exe = std::env::current_exe().map_err(|error| {
+        UpdateDownloadError::Io(format!("Could not locate the running executable: {error}"))
+    })?;
+    let parent = target_exe
+        .parent()
+        .filter(|directory| !directory.as_os_str().is_empty())
+        .ok_or_else(|| {
+            UpdateDownloadError::Io("The running executable has no parent directory".into())
+        })?;
+    match create_temp_file_in(parent) {
+        Ok((path, file)) => Ok(StagedTempFile {
+            path,
+            file,
+            target_exe,
+            read_only_fallback: None,
+        }),
+        Err(error) if is_read_only_directory_error(&error) => {
+            let downloads = crate::native::downloads_dir();
+            fs::create_dir_all(&downloads).map_err(|error| {
+                io_failure(
+                    "Could not prepare the Downloads directory",
+                    &downloads,
+                    &error,
+                )
+            })?;
+            let (path, file) = create_temp_file_in(&downloads).map_err(|error| {
+                io_failure("Could not create the update file in", &downloads, &error)
+            })?;
+            Ok(StagedTempFile {
+                path,
+                file,
+                target_exe,
+                read_only_fallback: Some(downloads),
+            })
+        }
+        Err(error) => Err(io_failure(
+            "Could not create the update staging file in",
+            parent,
+            &error,
+        )),
+    }
+}
+
+fn is_sha256_hex(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn validate_download_request(
+    update: &Update,
+) -> Result<(String, u16, String, String), UpdateDownloadError> {
+    if !update.download_url.starts_with(DOWNLOAD_URL_PREFIX) {
+        return Err(UpdateDownloadError::InvalidUrl);
+    }
+    let (host, port, path) =
+        parse_https_url(&update.download_url).map_err(|_| UpdateDownloadError::InvalidUrl)?;
+    let expected_sha256 = update
+        .sha256
+        .as_deref()
+        .ok_or(UpdateDownloadError::MissingSha256)?;
+    if !is_sha256_hex(expected_sha256) {
+        return Err(UpdateDownloadError::InvalidSha256);
+    }
+    if update.size.is_some_and(|size| size > MAX_DOWNLOAD_BYTES) {
+        return Err(UpdateDownloadError::TooLarge);
+    }
+    Ok((host, port, path, expected_sha256.to_ascii_lowercase()))
+}
+
+fn verify_download_integrity(
+    downloaded: u64,
+    prefix: &[u8],
+    expected_size: Option<u64>,
+    expected_sha256: &str,
+    actual_sha256: &str,
+) -> Result<(), UpdateDownloadError> {
+    if downloaded < MIN_EXECUTABLE_BYTES {
+        return Err(UpdateDownloadError::TooSmall);
+    }
+    if prefix != b"MZ".as_slice() {
+        return Err(UpdateDownloadError::NotWindowsExecutable);
+    }
+    if let Some(expected) = expected_size
+        && downloaded != expected
+    {
+        return Err(UpdateDownloadError::SizeMismatch {
+            expected,
+            actual: downloaded,
+        });
+    }
+    if !actual_sha256.eq_ignore_ascii_case(expected_sha256) {
+        return Err(UpdateDownloadError::HashMismatch);
+    }
+    Ok(())
+}
+
+fn safe_file_component(value: &str) -> String {
+    let sanitized: String = value
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '_') {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if sanitized.is_empty() || sanitized == "." || sanitized == ".." {
+        "unknown".into()
+    } else {
+        sanitized.replace("..", "_")
+    }
+}
+
+fn saved_download_base_name(version: &str) -> String {
+    let architecture = if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "x64"
+    };
+    format!(
+        "DVD-Audio-Maker-{}-{architecture}",
+        safe_file_component(version)
+    )
+}
+
+fn save_download(
+    mut staged: TempFileGuard,
+    downloads: &Path,
+    version: &str,
+    sha256: &str,
+    cancel: &CancelSignal,
+) -> Result<TempFileGuard, UpdateDownloadError> {
+    // A different volume needs a private copy on the destination volume.
+    // Publish only after checking that copy, using the same exclusive move.
+    let mut verified_copy = None;
+    let base = saved_download_base_name(version);
+    for suffix in 0..=9999_u32 {
+        let destination = if suffix == 0 {
+            downloads.join(format!("{base}.exe"))
+        } else {
+            downloads.join(format!("{base}-{suffix}.exe"))
+        };
+        let to = crate::native::wide_os(destination.as_os_str());
+        loop {
+            let from = crate::native::wide_os(staged.path.as_os_str());
+            if cancel.is_cancelled() {
+                return Err(UpdateDownloadError::Cancelled);
+            }
+            // SAFETY: both paths are NUL-terminated and live through the call.
+            // Zero flags prohibit replacement even if another writer races us.
+            if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } != 0 {
+                staged.path = destination;
+                return Ok(staged);
+            }
+            let error = io::Error::last_os_error();
+            match error.raw_os_error() {
+                Some(80 | 183) => break,
+                Some(17) if verified_copy.is_none() => {
+                    let failure = |error| io_failure("Could not copy update to", downloads, &error);
+                    let (path, file) = create_temp_file_in(downloads).map_err(failure)?;
+                    let copy = TempFileGuard::new(&path);
+                    let mut output = file;
+                    io::copy(&mut File::open(&staged.path).map_err(failure)?, &mut output)
+                        .map_err(failure)?;
+                    output.sync_all().map_err(failure)?;
+                    drop(output);
+                    verified_copy = Some(verify_staged_file(&path, sha256)?);
+                    staged = copy;
+                }
+                _ => {
+                    return Err(io_failure(
+                        "Could not save update file to",
+                        &destination,
+                        &error,
+                    ));
+                }
+            }
+        }
+    }
+    Err(UpdateDownloadError::Io(format!(
+        "No free filename remains for {base}"
+    )))
+}
+
+/// Check the update server for a newer stable Windows release. Every network operation
 /// shares one fifteen-second deadline. Asynchronous `WinHTTP` completions and
 /// cancellation are awaited together, so cancellation promptly wakes an
 /// in-flight request without periodic polling.
@@ -213,7 +757,7 @@ fn check_with_timeout(
     // WinHTTP phase may use the remaining wall-clock budget without premature
     // 7.5s connect timeouts on high-latency links.
     set_timeouts(request.0, cancel, deadline)?;
-    let headers = wide("Accept: application/vnd.github+json\r\n");
+    let headers = wide("Accept: application/json\r\n");
     ensure_active(cancel, deadline)?;
     completion.arm();
     if unsafe {
@@ -265,6 +809,355 @@ fn check_with_timeout(
     Ok(update.map(|update| {
         let notes = release_notes(&response);
         (update, notes)
+    }))
+}
+
+fn download_network_error(
+    stage: NetworkStage,
+    cancel: &CancelSignal,
+    deadline: Instant,
+) -> UpdateDownloadError {
+    network_error(stage, cancel, deadline).into()
+}
+
+fn download_timeout_ms(
+    cancel: &CancelSignal,
+    deadline: Instant,
+) -> Result<i32, UpdateDownloadError> {
+    ensure_active(cancel, deadline)?;
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(UpdateDownloadError::Timeout);
+    }
+    let millis = remaining
+        .as_millis()
+        .max(1)
+        .min(DOWNLOAD_OPERATION_TIMEOUT.as_millis());
+    Ok(i32::try_from(millis).unwrap_or(i32::MAX))
+}
+
+fn set_download_timeouts(
+    handle: HInternet,
+    cancel: &CancelSignal,
+    deadline: Instant,
+) -> Result<(), UpdateDownloadError> {
+    let timeout = download_timeout_ms(cancel, deadline)?;
+    if unsafe { WinHttpSetTimeouts(handle, timeout, timeout, timeout, timeout) } == 0 {
+        return Err(download_network_error(
+            NetworkStage::ConfigureTimeouts,
+            cancel,
+            deadline,
+        ));
+    }
+    Ok(())
+}
+
+fn require_download_http_ok(
+    request: &Request,
+    cancel: &CancelSignal,
+    deadline: Instant,
+) -> Result<(), UpdateDownloadError> {
+    ensure_active(cancel, deadline)?;
+    let mut status = 0_u32;
+    let mut status_len = u32::try_from(size_of::<u32>()).unwrap_or(4);
+    if unsafe {
+        WinHttpQueryHeaders(
+            request.0,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            ptr::null(),
+            (&raw mut status).cast::<c_void>(),
+            &raw mut status_len,
+            ptr::null_mut(),
+        )
+    } == 0
+    {
+        return Err(download_network_error(
+            NetworkStage::QueryHeaders,
+            cancel,
+            deadline,
+        ));
+    }
+    ensure_active(cancel, deadline)?;
+    if status == 200 {
+        Ok(())
+    } else {
+        Err(UpdateDownloadError::Http(status))
+    }
+}
+
+/// Stream a verified Windows executable update into a staging file. The caller
+/// receives throttled progress events, then applies the staging file or reveals
+/// the verified downloads copy when the installation directory is read-only.
+#[allow(
+    clippy::too_many_lines,
+    reason = "The async WinHTTP request lifecycle and staging cleanup remain together for auditability"
+)]
+pub(crate) fn download_update(
+    update: &Update,
+    cancel: &CancelSignal,
+    mut on_event: impl FnMut(DownloadEvent),
+) -> Result<DownloadOutcome, UpdateDownloadError> {
+    let (host, port, path, expected_sha256) = validate_download_request(update)?;
+    let deadline = Instant::now() + DOWNLOAD_TIMEOUT;
+    ensure_active(cancel, deadline)?;
+    let staged = create_staging_file()?;
+    let guard = TempFileGuard::new(&staged.path);
+    let StagedTempFile {
+        path: staged_path,
+        file: mut output,
+        target_exe,
+        read_only_fallback,
+    } = staged;
+
+    let agent = wide("DVD-Audio-Maker");
+    let session = Session(unsafe {
+        WinHttpOpen(
+            agent.as_ptr(),
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            ptr::null(),
+            ptr::null(),
+            WINHTTP_FLAG_ASYNC,
+        )
+    });
+    if session.0.is_null() {
+        return Err(download_network_error(NetworkStage::Open, cancel, deadline));
+    }
+    if unsafe {
+        WinHttpSetStatusCallback(
+            session.0,
+            Some(http_status_callback),
+            WINHTTP_CALLBACK_FLAG_COMPLETIONS,
+            0,
+        )
+    } == usize::MAX
+    {
+        return Err(download_network_error(NetworkStage::Open, cancel, deadline));
+    }
+    set_download_timeouts(session.0, cancel, deadline)?;
+    let host_wide = wide(&host);
+    ensure_active(cancel, deadline)?;
+    let connect = Connect(unsafe { WinHttpConnect(session.0, host_wide.as_ptr(), port, 0) });
+    if connect.0.is_null() {
+        return Err(download_network_error(
+            NetworkStage::Connect,
+            cancel,
+            deadline,
+        ));
+    }
+    ensure_active(cancel, deadline)?;
+    let verb = wide("GET");
+    let path_wide = wide(&path);
+    let completion = Arc::new(Completion::new(cancel, deadline)?);
+    let request = Request(unsafe {
+        WinHttpOpenRequest(
+            connect.0,
+            verb.as_ptr(),
+            path_wide.as_ptr(),
+            ptr::null(),
+            ptr::null(),
+            ptr::null(),
+            WINHTTP_FLAG_SECURE,
+        )
+    });
+    if request.0.is_null() {
+        return Err(download_network_error(
+            NetworkStage::OpenRequest,
+            cancel,
+            deadline,
+        ));
+    }
+    let callback_context = Arc::into_raw(Arc::clone(&completion));
+    let context = callback_context as usize;
+    let context_size = u32::try_from(mem::size_of::<usize>()).unwrap_or(0);
+    if unsafe {
+        WinHttpSetOption(
+            request.0,
+            WINHTTP_OPTION_CONTEXT_VALUE,
+            (&raw const context).cast(),
+            context_size,
+        )
+    } == 0
+    {
+        // SAFETY: the context option failed before WinHTTP took ownership.
+        unsafe {
+            drop(Arc::from_raw(callback_context));
+        }
+        return Err(download_network_error(
+            NetworkStage::ConfigureRequest,
+            cancel,
+            deadline,
+        ));
+    }
+    let disabled = WINHTTP_DISABLE_REDIRECTS;
+    if unsafe {
+        WinHttpSetOption(
+            request.0,
+            WINHTTP_OPTION_DISABLE_FEATURE,
+            (&raw const disabled).cast(),
+            4,
+        )
+    } == 0
+    {
+        return Err(download_network_error(
+            NetworkStage::ConfigureRequest,
+            cancel,
+            deadline,
+        ));
+    }
+    set_download_timeouts(request.0, cancel, deadline)?;
+    let headers = wide("Accept: application/octet-stream\r\n");
+    ensure_active(cancel, deadline)?;
+    completion.arm();
+    if unsafe {
+        WinHttpSendRequest(
+            request.0,
+            headers.as_ptr(),
+            u32::MAX,
+            ptr::null_mut(),
+            0,
+            0,
+            context,
+        )
+    } == 0
+    {
+        return Err(download_network_error(
+            NetworkStage::SendRequest,
+            cancel,
+            deadline,
+        ));
+    }
+    completion.wait(
+        WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE,
+        cancel,
+        deadline,
+        NetworkStage::SendRequest,
+    )?;
+    set_download_timeouts(request.0, cancel, deadline)?;
+    completion.arm();
+    if unsafe { WinHttpReceiveResponse(request.0, ptr::null_mut()) } == 0 {
+        return Err(download_network_error(
+            NetworkStage::ReceiveResponse,
+            cancel,
+            deadline,
+        ));
+    }
+    completion.wait(
+        WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE,
+        cancel,
+        deadline,
+        NetworkStage::ReceiveResponse,
+    )?;
+    require_download_http_ok(&request, cancel, deadline)?;
+
+    let total = update.size;
+    let mut downloaded = 0_u64;
+    let mut prefix = Vec::with_capacity(2);
+    let mut hasher = Sha256Hasher::new();
+    let mut last_progress = Instant::now();
+    on_event(DownloadEvent::Progress { downloaded, total });
+    loop {
+        set_download_timeouts(request.0, cancel, deadline)?;
+        completion.arm();
+        if unsafe { WinHttpQueryDataAvailable(request.0, ptr::null_mut()) } == 0 {
+            return Err(download_network_error(
+                NetworkStage::ReadResponse,
+                cancel,
+                deadline,
+            ));
+        }
+        let available = completion.wait_value(
+            WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE,
+            cancel,
+            deadline,
+            NetworkStage::ReadResponse,
+        )?;
+        if available == 0 {
+            break;
+        }
+        if downloaded.saturating_add(u64::from(available)) > MAX_DOWNLOAD_BYTES {
+            return Err(UpdateDownloadError::TooLarge);
+        }
+        let to_read = usize::try_from(available)
+            .unwrap_or(READ_BUFFER_BYTES)
+            .min(READ_BUFFER_BYTES);
+        completion.arm();
+        if unsafe {
+            WinHttpReadData(
+                request.0,
+                completion.buffer_pointer(),
+                u32::try_from(to_read).unwrap_or(0),
+                ptr::null_mut(),
+            )
+        } == 0
+        {
+            return Err(download_network_error(
+                NetworkStage::ReadResponse,
+                cancel,
+                deadline,
+            ));
+        }
+        let read = usize::try_from(completion.wait_value(
+            WINHTTP_CALLBACK_STATUS_READ_COMPLETE,
+            cancel,
+            deadline,
+            NetworkStage::ReadResponse,
+        )?)
+        .unwrap_or(0)
+        .min(to_read);
+        if read == 0 {
+            return Err(UpdateDownloadError::Transport);
+        }
+        let bytes = completion.read_bytes(read);
+        if prefix.len() < 2 {
+            let needed = 2 - prefix.len();
+            prefix.extend_from_slice(&bytes[..bytes.len().min(needed)]);
+        }
+        hasher.update(bytes);
+        output
+            .write_all(bytes)
+            .map_err(|error| io_failure("Could not write update file", &staged_path, &error))?;
+        downloaded = downloaded
+            .checked_add(u64::try_from(read).unwrap_or(u64::MAX))
+            .ok_or(UpdateDownloadError::TooLarge)?;
+        if last_progress.elapsed() >= DOWNLOAD_PROGRESS_INTERVAL {
+            on_event(DownloadEvent::Progress { downloaded, total });
+            last_progress = Instant::now();
+        }
+    }
+    ensure_active(cancel, deadline)?;
+    on_event(DownloadEvent::Progress { downloaded, total });
+    on_event(DownloadEvent::Verifying);
+    output
+        .flush()
+        .map_err(|error| io_failure("Could not flush update file", &staged_path, &error))?;
+    output
+        .sync_all()
+        .map_err(|error| io_failure("Could not finalize update file", &staged_path, &error))?;
+    let actual_sha256 = hasher.finalize_hex();
+    verify_download_integrity(
+        downloaded,
+        &prefix,
+        update.size,
+        &expected_sha256,
+        &actual_sha256,
+    )?;
+    drop(output);
+    if let Some(downloads_dir) = read_only_fallback {
+        let _verified = verify_staged_file(&staged_path, &expected_sha256)?;
+        return save_download(
+            guard,
+            &downloads_dir,
+            &update.version,
+            &expected_sha256,
+            cancel,
+        )
+        .map(DownloadOutcome::SavedReadOnly);
+    }
+    Ok(DownloadOutcome::ReadyToRestart(StagedExecutable {
+        file: guard,
+        target_exe,
+        version: update.version.clone(),
+        sha256: expected_sha256,
     }))
 }
 
@@ -549,20 +1442,20 @@ impl UpdateCheckError {
             .to_owned(),
             Self::Http(403) => phrase(
                 lang,
-                "GitHub 拒绝了更新检查（HTTP 403），可能已达到 API 请求次数限制。",
-                "GitHub 拒絕了更新檢查（HTTP 403），可能已達到 API 要求次數限制。",
-                "GitHub denied the update check (HTTP 403). The API rate limit may have been reached.",
-                "GitHub が更新確認を拒否しました（HTTP 403）。API の利用回数制限に達した可能性があります。",
-                "GitHub에서 업데이트 확인을 거부했습니다(HTTP 403). API 요청 한도에 도달했을 수 있습니다.",
+                "更新服务器拒绝了更新检查（HTTP 403），可能已达到 API 请求次数限制。",
+                "更新伺服器拒絕了更新檢查（HTTP 403），可能已達到 API 要求次數限制。",
+                "The update server denied the update check (HTTP 403). The API rate limit may have been reached.",
+                "更新サーバーが更新確認を拒否しました（HTTP 403）。API の利用回数制限に達した可能性があります。",
+                "업데이트 서버가 업데이트 확인을 거부했습니다(HTTP 403). API 요청 한도에 도달했을 수 있습니다.",
             )
             .to_owned(),
             Self::Http(429) => phrase(
                 lang,
-                "GitHub 限制了请求频率（HTTP 429），请稍后重试。",
-                "GitHub 限制了要求頻率（HTTP 429），請稍後重試。",
-                "GitHub rate-limited the request (HTTP 429). Try again later.",
-                "GitHub によるリクエスト頻度の制限を受けました（HTTP 429）。しばらくしてから再試行してください。",
-                "GitHub에서 요청 빈도를 제한했습니다(HTTP 429). 잠시 후 다시 시도하세요.",
+                "更新服务器限制了请求频率（HTTP 429），请稍后重试。",
+                "更新伺服器限制了要求頻率（HTTP 429），請稍後重試。",
+                "The update server rate-limited the request (HTTP 429). Try again later.",
+                "更新サーバーによるリクエスト頻度の制限を受けました（HTTP 429）。しばらくしてから再試行してください。",
+                "업데이트 서버가 요청 빈도를 제한했습니다(HTTP 429). 잠시 후 다시 시도하세요.",
             )
             .to_owned(),
             Self::Http(status) => phrase(
@@ -636,6 +1529,209 @@ impl fmt::Display for UpdateCheckError {
         formatter.write_str(&self.localized(Lang::En))
     }
 }
+
+#[derive(Debug)]
+pub(crate) enum UpdateDownloadError {
+    InvalidUrl,
+    MissingSha256,
+    InvalidSha256,
+    TooLarge,
+    TooSmall,
+    NotWindowsExecutable,
+    SizeMismatch {
+        expected: u64,
+        actual: u64,
+    },
+    HashMismatch,
+    Timeout,
+    Cancelled,
+    Http(u32),
+    Transport,
+    Network {
+        stage: NetworkStage,
+        code: Option<u32>,
+        detail: String,
+    },
+    Io(String),
+}
+
+impl From<UpdateCheckError> for UpdateDownloadError {
+    fn from(error: UpdateCheckError) -> Self {
+        match error {
+            UpdateCheckError::Network {
+                stage,
+                code,
+                detail,
+            } => Self::Network {
+                stage,
+                code,
+                detail,
+            },
+            UpdateCheckError::Timeout => Self::Timeout,
+            UpdateCheckError::Cancelled => Self::Cancelled,
+            UpdateCheckError::Http(status) => Self::Http(status),
+            UpdateCheckError::ResponseTooLarge => Self::TooLarge,
+            UpdateCheckError::Transport
+            | UpdateCheckError::InvalidUtf8
+            | UpdateCheckError::Update(_) => Self::Transport,
+        }
+    }
+}
+
+impl UpdateDownloadError {
+    #[allow(
+        clippy::too_many_lines,
+        reason = "All five translations stay adjacent to their download failure cases for review"
+    )]
+    pub(crate) fn localized(&self, lang: Lang) -> String {
+        match self {
+            Self::InvalidUrl => phrase(
+                lang,
+                "更新下载地址无效。",
+                "更新下載位址無效。",
+                "The update download address is invalid.",
+                "更新のダウンロード先が無効です。",
+                "업데이트 다운로드 주소가 올바르지 않습니다.",
+            )
+            .to_owned(),
+            Self::MissingSha256 => phrase(
+                lang,
+                "此版本未提供 SHA-256 校验值，无法安全地自动替换程序。",
+                "此版本未提供 SHA-256 校驗值，無法安全地自動取代程式。",
+                "This release does not provide a SHA-256 checksum, so the update cannot be installed automatically.",
+                "このリリースには SHA-256 チェックサムがないため、自動的に更新できません。",
+                "이 릴리스에는 SHA-256 체크섬이 없어 업데이트를 자동으로 설치할 수 없습니다.",
+            )
+            .to_owned(),
+            Self::InvalidSha256 => phrase(
+                lang,
+                "版本提供的 SHA-256 校验值无效。",
+                "版本提供的 SHA-256 校驗值無效。",
+                "The release provides an invalid SHA-256 checksum.",
+                "リリースが無効な SHA-256 チェックサムを提供しています。",
+                "릴리스가 올바르지 않은 SHA-256 체크섬을 제공합니다.",
+            )
+            .to_owned(),
+            Self::TooLarge => phrase(
+                lang,
+                "更新文件超过 256 MiB 的下载上限。",
+                "更新檔案超過 256 MiB 的下載上限。",
+                "The update exceeds the 256 MiB download limit.",
+                "更新ファイルが 256 MiB のダウンロード上限を超えています。",
+                "업데이트 파일이 256 MiB 다운로드 제한을 초과했습니다.",
+            )
+            .to_owned(),
+            Self::TooSmall => phrase(
+                lang,
+                "下载的文件过小，不是有效的 Windows 可执行文件。",
+                "下載的檔案過小，不是有效的 Windows 執行檔。",
+                "The downloaded file is too small to be a valid Windows executable.",
+                "ダウンロードしたファイルが小さすぎるため、有効な Windows 実行ファイルではありません。",
+                "다운로드한 파일이 너무 작아 올바른 Windows 실행 파일이 아닙니다.",
+            )
+            .to_owned(),
+            Self::NotWindowsExecutable => phrase(
+                lang,
+                "下载的文件不是有效的 Windows 可执行文件。",
+                "下載的檔案不是有效的 Windows 執行檔。",
+                "The downloaded file is not a valid Windows executable.",
+                "ダウンロードしたファイルは有効な Windows 実行ファイルではありません。",
+                "다운로드한 파일이 올바른 Windows 실행 파일이 아닙니다.",
+            )
+            .to_owned(),
+            Self::SizeMismatch { expected, actual } => phrase(
+                lang,
+                "下载文件大小不匹配（预期 {expected} 字节，实际 {actual} 字节）。",
+                "下載檔案大小不符（預期 {expected} 位元組，實際 {actual} 位元組）。",
+                "The downloaded file size did not match the release metadata (expected {expected} bytes, got {actual}).",
+                "ダウンロードしたファイルのサイズがリリース情報と一致しません（予期 {expected} バイト、実際 {actual} バイト）。",
+                "다운로드한 파일 크기가 릴리스 정보와 일치하지 않습니다(예상 {expected}바이트, 실제 {actual}바이트).",
+            )
+            .replace("{expected}", &expected.to_string())
+            .replace("{actual}", &actual.to_string()),
+            Self::HashMismatch => phrase(
+                lang,
+                "下载文件的 SHA-256 校验失败。",
+                "下載檔案的 SHA-256 校驗失敗。",
+                "The downloaded file failed SHA-256 verification.",
+                "ダウンロードしたファイルの SHA-256 検証に失敗しました。",
+                "다운로드한 파일의 SHA-256 검증에 실패했습니다.",
+            )
+            .to_owned(),
+            Self::Timeout => phrase(
+                lang,
+                "下载更新超时，请检查网络连接后重试。",
+                "下載更新逾時，請檢查網路連線後重試。",
+                "The update download timed out. Check your connection and try again.",
+                "更新のダウンロードがタイムアウトしました。ネットワーク接続を確認して再試行してください。",
+                "업데이트 다운로드 시간이 초과되었습니다. 네트워크 연결을 확인한 후 다시 시도하세요.",
+            )
+            .to_owned(),
+            Self::Cancelled => phrase(
+                lang,
+                "已取消下载更新。",
+                "已取消下載更新。",
+                "The update download was cancelled.",
+                "更新のダウンロードをキャンセルしました。",
+                "업데이트 다운로드를 취소했습니다.",
+            )
+            .to_owned(),
+            Self::Http(status) => phrase(
+                lang,
+                "更新服务器返回了 HTTP {status}。",
+                "更新伺服器傳回了 HTTP {status}。",
+                "The update server returned HTTP {status}.",
+                "更新サーバーが HTTP {status} を返しました。",
+                "업데이트 서버가 HTTP {status} 응답을 반환했습니다.",
+            )
+            .replace("{status}", &status.to_string()),
+            Self::Transport => phrase(
+                lang,
+                "无法完成更新下载，请稍后重试。",
+                "無法完成更新下載，請稍後重試。",
+                "The update download could not be completed. Try again later.",
+                "更新のダウンロードを完了できませんでした。しばらくしてから再試行してください。",
+                "업데이트 다운로드를 완료하지 못했습니다. 잠시 후 다시 시도하세요.",
+            )
+            .to_owned(),
+            Self::Network {
+                stage,
+                code,
+                detail,
+            } => phrase(
+                lang,
+                "下载更新时无法连接更新服务器（{stage}，错误代码 {code}）：{detail}",
+                "下載更新時無法連線至更新伺服器（{stage}，錯誤代碼 {code}）：{detail}",
+                "Could not reach the update server while downloading ({stage}, error {code}): {detail}",
+                "更新のダウンロード中に更新サーバーへ接続できません（{stage}、エラー {code}）：{detail}",
+                "업데이트 다운로드 중 업데이트 서버에 연결하지 못했습니다({stage}, 오류 {code}): {detail}",
+            )
+            .replace("{stage}", network_stage_text(*stage, lang))
+            .replace(
+                "{code}",
+                &code.map_or_else(|| "-".to_owned(), |value| value.to_string()),
+            )
+            .replace("{detail}", detail),
+            Self::Io(detail) => phrase(
+                lang,
+                "无法保存或校验更新文件：{detail}",
+                "無法儲存或校驗更新檔案：{detail}",
+                "Could not save or verify the update file: {detail}",
+                "更新ファイルを保存または検証できません：{detail}",
+                "업데이트 파일을 저장하거나 검증하지 못했습니다: {detail}",
+            )
+            .replace("{detail}", detail),
+        }
+    }
+}
+
+impl fmt::Display for UpdateDownloadError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.localized(Lang::En))
+    }
+}
+
+impl std::error::Error for UpdateDownloadError {}
 
 fn network_stage_text(stage: NetworkStage, lang: Lang) -> &'static str {
     match stage {
@@ -755,7 +1851,7 @@ fn parse_https_url(url: &str) -> Result<(String, u16, String), String> {
     Ok((host.to_owned(), port, path.to_owned()))
 }
 
-/// GitHub release bodies are Markdown. Convert the common formatting to plain
+/// Release bodies from the update server are Markdown. Convert the common formatting to plain
 /// display text before handing it to Slint, preserving angle-bracket literals
 /// while stripping control and Unicode bidi-override characters.
 fn release_notes(response_json: &str) -> String {
@@ -772,7 +1868,7 @@ fn release_notes(response_json: &str) -> String {
 }
 
 // Render the release body in a plain selectable field. Preserve paths, URLs
-// and inline code verbatim, and normalize the common GitHub heading/list syntax.
+// and inline code verbatim, and normalize the common Markdown heading/list syntax.
 fn markdown_to_plain_text(markdown: &str) -> String {
     let mut output = Vec::new();
     for line in markdown.lines() {
@@ -819,7 +1915,7 @@ struct Completion {
     value: AtomicU32,
     // WinHttpReadData may still write this buffer after cancellation returns.
     // The callback context keeps the allocation alive through HANDLE_CLOSING.
-    buffer: UnsafeCell<[u8; READ_BUFFER_BYTES]>,
+    buffer: Box<[UnsafeCell<u8>]>,
 }
 
 // The private control flow performs one WinHTTP operation at a time. The
@@ -844,20 +1940,19 @@ impl Completion {
             status: AtomicU32::new(0),
             error: AtomicU32::new(0),
             value: AtomicU32::new(0),
-            buffer: UnsafeCell::new([0; READ_BUFFER_BYTES]),
+            buffer: (0..READ_BUFFER_BYTES).map(|_| UnsafeCell::new(0)).collect(),
         })
     }
 
     fn buffer_pointer(&self) -> *mut c_void {
-        self.buffer.get().cast()
+        self.buffer.as_ptr().cast_mut().cast()
     }
 
     fn read_bytes(&self, length: usize) -> &[u8] {
         debug_assert!(length <= READ_BUFFER_BYTES);
         // SAFETY: wait_value acquired READ_COMPLETE before this call, and no
         // WinHTTP read is started again until the returned slice is consumed.
-        let buffer = unsafe { &*self.buffer.get() };
-        &buffer[..length]
+        unsafe { std::slice::from_raw_parts(self.buffer.as_ptr().cast(), length) }
     }
 
     fn arm(&self) {
@@ -1008,6 +2103,8 @@ impl Drop for Connect {
     }
 }
 
+// Sole owner of the request handle. Closing it once initiates asynchronous
+// teardown. Only HANDLE_CLOSING releases the registered callback reference.
 struct Request(*mut c_void);
 impl Drop for Request {
     fn drop(&mut self) {
@@ -1089,6 +2186,7 @@ unsafe extern "system" {
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
+    fn MoveFileExW(source: *const u16, destination: *const u16, flags: u32) -> i32;
     fn CreateEventW(
         attributes: *const c_void,
         manual_reset: i32,
@@ -1124,8 +2222,12 @@ mod tests {
     fn release_url_parser_only_accepts_https() {
         assert!(parse_https_url("http://example.com/releases").is_err());
         assert_eq!(
-            parse_https_url("https://api.github.com/repos/a/b/releases").unwrap(),
-            ("api.github.com".into(), 443, "/repos/a/b/releases".into())
+            parse_https_url("https://dvda.maphymistry.com/releases/latest").unwrap(),
+            (
+                "dvda.maphymistry.com".into(),
+                443,
+                "/releases/latest".into()
+            )
         );
         assert_eq!(
             parse_https_url("https://example.com:444/releases")
@@ -1323,7 +2425,7 @@ mod tests {
     }
 
     #[test]
-    fn github_http_rate_limit_and_timeout_errors_are_localized() {
+    fn update_server_http_rate_limit_and_timeout_errors_are_localized() {
         let errors = [
             UpdateCheckError::Http(403),
             UpdateCheckError::Http(429),
@@ -1343,6 +2445,15 @@ mod tests {
         let rate = UpdateCheckError::Http(429).localized(Lang::En);
         assert!(rate.contains("429"));
         assert!(rate.contains("rate-limited"));
+        assert!(rate.contains("update server"));
+        let denied = UpdateCheckError::Http(403).localized(Lang::En);
+        assert!(denied.contains("403"));
+        assert!(denied.contains("update server"));
+        for error in [UpdateCheckError::Http(403), UpdateCheckError::Http(429)] {
+            for lang in [Lang::Zh, Lang::ZhHant, Lang::En, Lang::Ja, Lang::Ko] {
+                assert!(!error.localized(lang).contains("GitHub"));
+            }
+        }
         assert!(
             UpdateCheckError::Http(503)
                 .localized(Lang::Ko)
@@ -1379,5 +2490,383 @@ mod tests {
         let text = markdown_to_plain_text("# Title\n* foo_bar\u{202e}\u{0007}");
         assert_eq!(text, "Title\n• foo_bar");
         assert!(!text.contains('\u{202e}'));
+    }
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(label: &str) -> Self {
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "dvda-update-test-{label}-{}-{stamp}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn release_update(sha256: Option<String>) -> Update {
+        Update {
+            version: "v1.3".into(),
+            download_url: format!("{DOWNLOAD_URL_PREFIX}v1.3/DVD-Audio-Maker-v1.3-win-x64.exe"),
+            size: Some(MIN_EXECUTABLE_BYTES),
+            sha256,
+        }
+    }
+
+    #[test]
+    fn download_validation_requires_the_pinned_server_and_a_sha256_digest() {
+        let digest = "ab".repeat(32);
+        let update = release_update(Some(digest.to_ascii_uppercase()));
+        let (host, port, path, normalized) = validate_download_request(&update).unwrap();
+        assert_eq!(host, "dvda.maphymistry.com");
+        assert_eq!(port, 443);
+        assert_eq!(
+            path,
+            "/releases/download/v1.3/DVD-Audio-Maker-v1.3-win-x64.exe"
+        );
+        assert_eq!(normalized, digest);
+
+        for url in [
+            "http://dvda.maphymistry.com/releases/download/v1.3/file.exe",
+            "https://dvda.maphymistry.com/releases/latest",
+            "https://dvda.maphymistry.com.evil.invalid/releases/download/v1.3/file.exe",
+            "https://updates.maphymistry.com/releases/download/v1.3/file.exe",
+        ] {
+            let mut invalid = update.clone();
+            invalid.download_url = url.into();
+            assert!(matches!(
+                validate_download_request(&invalid),
+                Err(UpdateDownloadError::InvalidUrl)
+            ));
+        }
+        assert!(matches!(
+            validate_download_request(&release_update(None)),
+            Err(UpdateDownloadError::MissingSha256)
+        ));
+        for malformed in ["abc".to_owned(), "g".repeat(64), "a".repeat(65)] {
+            assert!(matches!(
+                validate_download_request(&release_update(Some(malformed))),
+                Err(UpdateDownloadError::InvalidSha256)
+            ));
+        }
+        let mut oversized = update;
+        oversized.size = Some(MAX_DOWNLOAD_BYTES + 1);
+        assert!(matches!(
+            validate_download_request(&oversized),
+            Err(UpdateDownloadError::TooLarge)
+        ));
+    }
+
+    #[test]
+    fn cancelled_download_exits_before_network_setup() {
+        let cancel = CancelSignal::new().unwrap();
+        cancel.cancel();
+        let update = release_update(Some("ab".repeat(32)));
+        let result = download_update(&update, &cancel, |_| {});
+        assert!(matches!(result, Err(UpdateDownloadError::Cancelled)));
+    }
+
+    #[test]
+    fn verification_checks_minimum_size_pe_magic_size_and_sha256() {
+        let mut bytes = vec![0_u8; usize::try_from(MIN_EXECUTABLE_BYTES).unwrap()];
+        bytes[..2].copy_from_slice(b"MZ");
+        let digest = dvda_core::updates::sha256_hex(&bytes);
+        assert!(
+            verify_download_integrity(
+                u64::try_from(bytes.len()).unwrap(),
+                &bytes[..2],
+                Some(u64::try_from(bytes.len()).unwrap()),
+                &digest,
+                &digest.to_ascii_uppercase(),
+            )
+            .is_ok()
+        );
+        assert!(matches!(
+            verify_download_integrity(
+                MIN_EXECUTABLE_BYTES - 1,
+                b"MZ",
+                Some(MIN_EXECUTABLE_BYTES - 1),
+                &digest,
+                &digest,
+            ),
+            Err(UpdateDownloadError::TooSmall)
+        ));
+        assert!(matches!(
+            verify_download_integrity(MIN_EXECUTABLE_BYTES, b"PK", None, &digest, &digest,),
+            Err(UpdateDownloadError::NotWindowsExecutable)
+        ));
+        assert!(matches!(
+            verify_download_integrity(
+                MIN_EXECUTABLE_BYTES,
+                b"MZ",
+                Some(MIN_EXECUTABLE_BYTES + 1),
+                &digest,
+                &digest,
+            ),
+            Err(UpdateDownloadError::SizeMismatch { .. })
+        ));
+        assert!(matches!(
+            verify_download_integrity(
+                MIN_EXECUTABLE_BYTES,
+                b"MZ",
+                Some(MIN_EXECUTABLE_BYTES),
+                &digest,
+                &"0".repeat(64),
+            ),
+            Err(UpdateDownloadError::HashMismatch)
+        ));
+    }
+
+    #[test]
+    fn staging_files_are_created_exclusively_in_the_requested_directory() {
+        let directory = TestDir::new("stage");
+        let (first, first_file) = create_temp_file_in(directory.path()).unwrap();
+        let (second, second_file) = create_temp_file_in(directory.path()).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(first.parent(), Some(directory.path()));
+        assert_eq!(second.parent(), Some(directory.path()));
+        assert!(first_file.metadata().unwrap().is_file());
+        assert!(second_file.metadata().unwrap().is_file());
+        drop(first_file);
+        drop(second_file);
+        fs::remove_file(first).unwrap();
+        fs::remove_file(second).unwrap();
+    }
+
+    #[test]
+    fn staged_image_is_checked_again_and_locked_against_writes() {
+        let directory = TestDir::new("verify-staged");
+        let (path, output) = create_temp_file_in(directory.path()).unwrap();
+        assert!(File::open(&path).is_err());
+        drop(output);
+        let mut bytes = vec![0; READ_BUFFER_BYTES];
+        bytes[..2].copy_from_slice(b"MZ");
+        let digest = dvda_core::updates::sha256_hex(&bytes);
+        fs::write(&path, &bytes).unwrap();
+        let verified = verify_staged_file(&path, &digest).unwrap();
+        assert!(File::options().write(true).open(&path).is_err());
+        drop(verified);
+        bytes[2] = 1;
+        fs::write(&path, &bytes).unwrap();
+        assert!(matches!(
+            verify_staged_file(&path, &digest),
+            Err(UpdateDownloadError::HashMismatch)
+        ));
+        bytes[0] = 0;
+        fs::write(&path, &bytes).unwrap();
+        assert!(matches!(
+            verify_staged_file(&path, &digest),
+            Err(UpdateDownloadError::NotWindowsExecutable)
+        ));
+    }
+
+    #[test]
+    fn saved_download_name_uses_numeric_suffixes_without_overwriting() {
+        let directory = TestDir::new("downloads");
+        let base = saved_download_base_name("v1.3");
+        let first = directory.path().join(format!("{base}.exe"));
+        fs::write(&first, b"existing").unwrap();
+        let cancel = CancelSignal::new().unwrap();
+        let save = |version| {
+            let (path, file) = create_temp_file_in(directory.path()).unwrap();
+            drop(file);
+            save_download(
+                TempFileGuard::new(&path),
+                directory.path(),
+                version,
+                "",
+                &cancel,
+            )
+        };
+        let second = save("v1.3").unwrap().keep();
+        assert_eq!(second, directory.path().join(format!("{base}-1.exe")));
+        let third = save("v1.3").unwrap().keep();
+        assert_eq!(third, directory.path().join(format!("{base}-2.exe")));
+        assert_eq!(fs::read(&first).unwrap(), b"existing");
+        let pending = save("v3").unwrap();
+        let pending_path = pending.path.clone();
+        drop(DownloadOutcome::SavedReadOnly(pending));
+        assert!(!pending_path.exists());
+        let sanitized = save("../v2...3").unwrap().keep();
+        cancel.cancel();
+        assert!(matches!(save("v4"), Err(UpdateDownloadError::Cancelled)));
+        assert_eq!(sanitized.parent(), Some(directory.path()));
+        assert!(
+            !sanitized
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .contains('/')
+        );
+        assert!(
+            !sanitized
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .contains("..")
+        );
+    }
+
+    #[test]
+    fn applying_staged_update_backs_up_target_and_passes_language_to_launcher() {
+        let directory = TestDir::new("apply-ok");
+        let target = directory.path().join("DVD-Audio-Maker.exe");
+        let staged = directory.path().join("staged.tmp");
+        fs::write(&target, b"old").unwrap();
+        fs::write(&staged, b"new").unwrap();
+        let mut launched = None;
+        apply_staged_update_with_launcher(&staged, &target, Some("ja"), |exe, language| {
+            launched = Some((exe.to_path_buf(), language.map(str::to_owned)));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"new");
+        assert_eq!(fs::read(executable_backup_path(&target)).unwrap(), b"old");
+        assert!(!staged.exists());
+        assert_eq!(launched, Some((target, Some("ja".into()))));
+    }
+
+    #[test]
+    fn applying_staged_update_restores_target_when_staged_rename_fails() {
+        let directory = TestDir::new("apply-rename-fail");
+        let target = directory.path().join("DVD-Audio-Maker.exe");
+        let staged = directory.path().join("missing.tmp");
+        fs::write(&target, b"old").unwrap();
+        let result = apply_staged_update_with_launcher(&staged, &target, None, |_, _| Ok(()));
+        assert!(result.is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"old");
+        assert!(!executable_backup_path(&target).exists());
+        assert!(!staged.exists());
+    }
+
+    #[test]
+    fn applying_staged_update_rolls_back_when_relaunch_fails() {
+        let directory = TestDir::new("apply-launch-fail");
+        let target = directory.path().join("DVD-Audio-Maker.exe");
+        let staged = directory.path().join("staged.tmp");
+        fs::write(&target, b"old").unwrap();
+        fs::write(&staged, b"new").unwrap();
+        let result =
+            apply_staged_update_with_launcher(&staged, &target, None, |_, _| Err("boom".into()));
+        assert!(result.unwrap_err().contains("boom"));
+        assert_eq!(fs::read(&target).unwrap(), b"old");
+        assert_eq!(fs::read(&staged).unwrap(), b"new");
+        assert!(!executable_backup_path(&target).exists());
+    }
+
+    #[test]
+    fn applying_staged_update_replaces_a_stale_regular_backup_only() {
+        let directory = TestDir::new("apply-stale");
+        let target = directory.path().join("DVD-Audio-Maker.exe");
+        let staged = directory.path().join("staged.tmp");
+        let backup = executable_backup_path(&target);
+        fs::write(&target, b"old").unwrap();
+        fs::write(&staged, b"new").unwrap();
+        fs::write(&backup, b"stale").unwrap();
+        apply_staged_update_with_launcher(&staged, &target, None, |_, _| Ok(())).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"new");
+        assert_eq!(fs::read(&backup).unwrap(), b"old");
+
+        let directory = TestDir::new("apply-dir-backup");
+        let target = directory.path().join("DVD-Audio-Maker.exe");
+        let staged = directory.path().join("staged.tmp");
+        let backup = executable_backup_path(&target);
+        fs::write(&target, b"old").unwrap();
+        fs::write(&staged, b"new").unwrap();
+        fs::create_dir(&backup).unwrap();
+        assert!(apply_staged_update_with_launcher(&staged, &target, None, |_, _| Ok(())).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"old");
+        assert_eq!(fs::read(&staged).unwrap(), b"new");
+        assert!(backup.is_dir());
+    }
+
+    #[test]
+    fn replaced_executable_cleanup_only_targets_regular_old_files() {
+        let directory = TestDir::new("cleanup");
+        let target = directory.path().join("DVD-Audio-Maker.exe");
+        let backup = executable_backup_path(&target);
+        assert_eq!(
+            backup.file_name().unwrap(),
+            "DVD-Audio-Maker.exe.dvda-update.old"
+        );
+        assert_eq!(regular_backup_path(&target), None);
+        fs::write(&backup, b"old").unwrap();
+        assert_eq!(regular_backup_path(&target), Some(backup.clone()));
+        assert!(remove_file_with_retries(
+            &backup,
+            2,
+            Duration::from_millis(1)
+        ));
+        assert!(!backup.exists());
+        fs::create_dir(&backup).unwrap();
+        assert_eq!(regular_backup_path(&target), None);
+    }
+
+    #[test]
+    fn download_operation_timeout_is_capped_at_thirty_seconds() {
+        let cancel = CancelSignal::new().unwrap();
+        let long_deadline = Instant::now() + DOWNLOAD_TIMEOUT;
+        assert_eq!(download_timeout_ms(&cancel, long_deadline).unwrap(), 30_000);
+        let short_deadline = Instant::now() + Duration::from_millis(250);
+        let short = download_timeout_ms(&cancel, short_deadline).unwrap();
+        assert!((1..=250).contains(&short));
+    }
+
+    #[test]
+    fn download_errors_are_localized_for_every_language() {
+        let errors = [
+            UpdateDownloadError::InvalidUrl,
+            UpdateDownloadError::MissingSha256,
+            UpdateDownloadError::InvalidSha256,
+            UpdateDownloadError::TooLarge,
+            UpdateDownloadError::TooSmall,
+            UpdateDownloadError::NotWindowsExecutable,
+            UpdateDownloadError::SizeMismatch {
+                expected: 10,
+                actual: 12,
+            },
+            UpdateDownloadError::HashMismatch,
+            UpdateDownloadError::Timeout,
+            UpdateDownloadError::Cancelled,
+            UpdateDownloadError::Http(503),
+            UpdateDownloadError::Transport,
+            UpdateDownloadError::Network {
+                stage: NetworkStage::ReadResponse,
+                code: Some(12_002),
+                detail: "timed out".into(),
+            },
+            UpdateDownloadError::Io("disk full".into()),
+        ];
+        for error in &errors {
+            for lang in [Lang::Zh, Lang::ZhHant, Lang::En, Lang::Ja, Lang::Ko] {
+                assert_ne!(error.localized(lang).trim(), "");
+            }
+        }
+        let missing = UpdateDownloadError::MissingSha256.localized(Lang::En);
+        assert!(missing.contains("SHA-256"));
+        assert!(missing.contains("cannot be installed automatically"));
+        assert!(
+            UpdateDownloadError::SizeMismatch {
+                expected: 10,
+                actual: 12,
+            }
+            .localized(Lang::En)
+            .contains("expected 10 bytes, got 12")
+        );
     }
 }

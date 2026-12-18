@@ -208,6 +208,50 @@ class CleanupResult {
   }
 }
 
+/// Progress/state event pushed by the Android native APK update downloader.
+class UpdateDownloadEvent {
+  const UpdateDownloadEvent({
+    required this.state,
+    this.version = '',
+    this.downloaded = 0,
+    this.total = -1,
+    this.error = '',
+    this.canRetry = true,
+  });
+
+  final String state;
+  final String version;
+  final int downloaded;
+  final int total;
+  final String error;
+  final bool canRetry;
+
+  static UpdateDownloadEvent? fromMap(Object? raw) {
+    if (raw is! Map) {
+      return null;
+    }
+    final state = raw['state'];
+    if (state is! String || state.isEmpty) {
+      return null;
+    }
+    final version = raw['version'] is String ? raw['version']! as String : '';
+    final downloadedRaw = raw['downloaded'];
+    final totalRaw = raw['total'];
+    final downloaded = downloadedRaw is num ? downloadedRaw.toInt() : 0;
+    final total = totalRaw is num ? totalRaw.toInt() : -1;
+    final error = raw['error'] is String ? raw['error']! as String : '';
+    final canRetry = raw['canRetry'] is bool ? raw['canRetry']! as bool : true;
+    return UpdateDownloadEvent(
+      state: state,
+      version: version,
+      downloaded: downloaded,
+      total: total,
+      error: error,
+      canRetry: canRetry,
+    );
+  }
+}
+
 /// Installed Android package version.
 class AppVersion {
   const AppVersion({required this.version, required this.buildNumber});
@@ -328,9 +372,19 @@ class PlatformService {
   /// when the user returns to the app or changes wallpaper/configuration.
   void Function(SystemDynamicPalette? palette)? onSystemPaletteChanged;
 
+  /// Receives background APK download progress/state events pushed by Android.
+  void Function(UpdateDownloadEvent event)? onUpdateDownloadProgress;
+
   Future<Object?> _handlePlatformCall(MethodCall call) async {
     if (call.method == 'systemPaletteChanged') {
       onSystemPaletteChanged?.call(SystemDynamicPalette.fromMap(call.arguments));
+      return null;
+    }
+    if (call.method == 'updateDownloadProgress') {
+      final event = UpdateDownloadEvent.fromMap(call.arguments);
+      if (event != null) {
+        onUpdateDownloadProgress?.call(event);
+      }
       return null;
     }
     final handler = onProgress;
@@ -578,6 +632,13 @@ class PlatformService {
     required String title,
     required String text,
     required String downloadUrl,
+    String? version,
+    String? expectedSha256,
+    int? expectedSize,
+    String? notificationTitle,
+    String? verifyingText,
+    String? readyTitle,
+    String? readyText,
   }) async {
     final result = await _invoke<Object?>(
       'showUpdateNotification',
@@ -585,6 +646,13 @@ class PlatformService {
         'title': title,
         'text': text,
         'downloadUrl': downloadUrl,
+        if (version != null) 'version': version,
+        if (expectedSha256 != null) 'expectedSha256': expectedSha256,
+        if (expectedSize != null) 'expectedSize': expectedSize,
+        if (notificationTitle != null) 'notificationTitle': notificationTitle,
+        if (verifyingText != null) 'verifyingText': verifyingText,
+        if (readyTitle != null) 'readyTitle': readyTitle,
+        if (readyText != null) 'readyText': readyText,
       },
     );
     return result == true;
@@ -594,6 +662,68 @@ class PlatformService {
   /// its own id/channel and is never touched.
   Future<void> clearUpdateNotification() async {
     await _invoke<Object?>('clearUpdateNotification');
+  }
+
+  /// Starts an in-app background APK download and launches the system package
+  /// installer once verified.
+  Future<bool> startUpdateDownload({
+    required String url,
+    required String version,
+    String? expectedSha256,
+    int? expectedSize,
+    String? notificationTitle,
+    String? verifyingText,
+    String? readyTitle,
+    String? readyText,
+  }) async {
+    if (!url.startsWith('https://')) {
+      return false;
+    }
+    final result = await _invoke<Object?>(
+      'startUpdateDownload',
+      <String, Object?>{
+        'url': url,
+        'version': version,
+        if (expectedSha256 != null) 'expectedSha256': expectedSha256,
+        if (expectedSize != null) 'expectedSize': expectedSize,
+        if (notificationTitle != null) 'notificationTitle': notificationTitle,
+        if (verifyingText != null) 'verifyingText': verifyingText,
+        if (readyTitle != null) 'readyTitle': readyTitle,
+        if (readyText != null) 'readyText': readyText,
+      },
+    );
+    return result == true;
+  }
+
+  /// Retries the most recently authenticated native update download request.
+  Future<bool> retryUpdateDownload() async {
+    final result = await _invoke<Object?>('retryUpdateDownload');
+    return result == true;
+  }
+
+  /// Queries the current native update download/install state snapshot so
+  /// cold-start or recreated activities do not lose progress/ready events.
+  Future<UpdateDownloadEvent?> getUpdateDownloadState() async {
+    final result = await _invoke<Object?>('getUpdateDownloadState');
+    return UpdateDownloadEvent.fromMap(result);
+  }
+
+  /// Clears non-active pending install/permission state on the native side
+  /// when the user dismisses the in-app banner.
+  Future<void> clearUpdateDownloadState() async {
+    await _invoke<Object?>('clearUpdateDownloadState');
+  }
+
+  /// Cancels an active background APK download.
+  Future<void> cancelUpdateDownload() async {
+    await _invoke<Object?>('cancelUpdateDownload');
+  }
+
+  /// Launches the Android package installer for the most recently verified
+  /// downloaded update APK.
+  Future<bool> installDownloadedUpdate() async {
+    final result = await _invoke<Object?>('installDownloadedUpdate');
+    return result == true;
   }
 
   /// Opens the release download URL with Android ACTION_VIEW.

@@ -4,12 +4,12 @@
 //! module decides whether to offer an update and never downloads or opens files.
 
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use std::fmt;
 
-pub const RELEASE_API_URL: &str =
-    "https://api.github.com/repos/Yuzuriha03/DVD-Audio-Maker/releases/latest";
+pub const RELEASE_API_URL: &str = "https://dvda.maphymistry.com/releases/latest";
 
-const DOWNLOAD_ROOT: &str = "https://github.com/Yuzuriha03/DVD-Audio-Maker/releases/download";
+const DOWNLOAD_ROOT: &str = "https://dvda.maphymistry.com/releases/download";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Platform {
@@ -32,6 +32,47 @@ impl Platform {
 pub struct Update {
     pub version: String,
     pub download_url: String,
+    pub size: Option<u64>,
+    pub sha256: Option<String>,
+}
+
+/// Streaming SHA-256 helper shared by the host applications without requiring
+/// them to depend on `sha2` directly.
+#[derive(Default)]
+pub struct Sha256Hasher(Sha256);
+
+impl Sha256Hasher {
+    #[must_use]
+    pub fn new() -> Self {
+        Self(Sha256::new())
+    }
+
+    pub fn update(&mut self, bytes: &[u8]) {
+        self.0.update(bytes);
+    }
+
+    #[must_use]
+    pub fn finalize_hex(self) -> String {
+        let digest: [u8; 32] = self.0.finalize().into();
+        lowercase_hex(&digest)
+    }
+}
+
+#[must_use]
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256Hasher::new();
+    hasher.update(bytes);
+    hasher.finalize_hex()
+}
+
+fn lowercase_hex(bytes: &[u8; 32]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut output = String::with_capacity(64);
+    for byte in bytes {
+        output.push(char::from(HEX[usize::from(byte >> 4)]));
+        output.push(char::from(HEX[usize::from(byte & 0x0f)]));
+    }
+    output
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +102,8 @@ struct Release {
     draft: bool,
     prerelease: bool,
     assets: Vec<Asset>,
+    #[serde(default)]
+    body: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -68,6 +111,10 @@ struct Asset {
     name: String,
     state: String,
     browser_download_url: String,
+    #[serde(default)]
+    size: Option<u64>,
+    #[serde(default)]
+    digest: Option<String>,
 }
 
 /// Parse the release convention (e.g. v1.2) and the packaged version name
@@ -89,11 +136,81 @@ fn version_number(text: &str) -> Option<[u32; 3]> {
     parts.next().is_none().then_some(version)
 }
 
+fn normalize_sha256_hex(value: &str) -> Option<String> {
+    (value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .then(|| value.to_ascii_lowercase())
+}
+
+fn parse_asset_digest(digest: &str) -> Option<String> {
+    let prefix = digest.get(..7)?;
+    if !prefix.eq_ignore_ascii_case("sha256:") {
+        return None;
+    }
+    normalize_sha256_hex(digest.get(7..)?)
+}
+
+fn strip_inline_code(cell: &str) -> &str {
+    let cell = cell.trim();
+    cell.strip_prefix('`')
+        .and_then(|value| value.strip_suffix('`'))
+        .map_or(cell, str::trim)
+}
+
+fn markdown_heading(line: &str) -> Option<(usize, &str)> {
+    let level = line.bytes().take_while(|byte| *byte == b'#').count();
+    if !(1..=6).contains(&level) {
+        return None;
+    }
+    let rest = line.get(level..)?;
+    if !rest.starts_with([' ', '\t']) {
+        return None;
+    }
+    Some((level, rest.trim()))
+}
+
+fn sha256_table_row(line: &str) -> Option<(&str, &str)> {
+    let row = line.trim().strip_prefix('|')?.strip_suffix('|')?;
+    let mut cells = row.split('|').map(str::trim);
+    let filename = strip_inline_code(cells.next()?);
+    let digest = strip_inline_code(cells.next()?);
+    cells.next().is_none().then_some((filename, digest))
+}
+
+fn release_body_sha256(body: Option<&str>, filename: &str) -> Result<Option<String>, UpdateError> {
+    let Some(body) = body else {
+        return Ok(None);
+    };
+    let mut in_sha256_section = false;
+    let mut found = None;
+    for line in body.lines() {
+        let line = line.trim();
+        if let Some((level, title)) = markdown_heading(line) {
+            in_sha256_section = level == 3 && title.eq_ignore_ascii_case("SHA-256");
+            continue;
+        }
+        if !in_sha256_section {
+            continue;
+        }
+        let Some((entry_filename, digest)) = sha256_table_row(line) else {
+            continue;
+        };
+        if entry_filename != filename {
+            continue;
+        }
+        let parsed = normalize_sha256_hex(digest).ok_or(UpdateError::InvalidAsset)?;
+        if found.as_ref().is_some_and(|existing| existing != &parsed) {
+            return Err(UpdateError::InvalidAsset);
+        }
+        found = Some(parsed);
+    }
+    Ok(found)
+}
+
 /// Select a newer stable release with an uploaded asset for this platform.
 ///
 /// Returns no update for equal or older releases, drafts, previews, or a release
 /// that has no uploaded package for this platform. Accept only the exact HTTPS
-/// direct-download URL belonging to the pinned repository, tag and asset name.
+/// direct-download URL belonging to the pinned update server, tag and asset name.
 ///
 /// # Errors
 /// Returns an error for invalid current or release metadata, or an ambiguous or
@@ -133,9 +250,22 @@ pub fn select_update(
     if asset.browser_download_url != expected || candidates.next().is_some() {
         return Err(UpdateError::InvalidAsset);
     }
+    let asset_sha256 = match asset.digest.as_deref() {
+        Some(digest) => Some(parse_asset_digest(digest).ok_or(UpdateError::InvalidAsset)?),
+        None => None,
+    };
+    let body_sha256 = release_body_sha256(release.body.as_deref(), &file)?;
+    let sha256 = match (asset_sha256, body_sha256) {
+        (Some(asset), Some(body)) if asset != body => return Err(UpdateError::InvalidAsset),
+        (Some(asset), _) => Some(asset),
+        (None, Some(body)) => Some(body),
+        (None, None) => None,
+    };
     Ok(Some(Update {
         version: release.tag_name,
         download_url: expected,
+        size: asset.size,
+        sha256,
     }))
 }
 
@@ -166,6 +296,10 @@ mod tests {
         })
     }
 
+    fn hex_digest(fill: u8) -> String {
+        format!("{fill:02x}").repeat(32)
+    }
+
     #[test]
     fn same_tag_does_not_offer_an_update_when_assets_were_replaced() {
         let same = release("v1.2").to_string();
@@ -179,6 +313,14 @@ mod tests {
 
     #[test]
     fn compares_numerically_and_selects_only_the_correct_direct_link() {
+        assert_eq!(
+            RELEASE_API_URL,
+            "https://dvda.maphymistry.com/releases/latest"
+        );
+        assert_eq!(
+            DOWNLOAD_ROOT,
+            "https://dvda.maphymistry.com/releases/download"
+        );
         let latest = release("v1.10").to_string();
         for (platform, suffix) in [
             (Platform::WindowsX64, "win-x64.exe"),
@@ -262,10 +404,14 @@ mod tests {
             );
         }
         for url in [
-            "https://github.com.evil.invalid/Yuzuriha03/DVD-Audio-Maker/releases/download/v1.3/DVD-Audio-Maker-v1.3-win-x64.exe",
-            "https://github.com/another-owner/DVD-Audio-Maker/releases/download/v1.3/DVD-Audio-Maker-v1.3-win-x64.exe",
-            "http://github.com/Yuzuriha03/DVD-Audio-Maker/releases/download/v1.3/DVD-Audio-Maker-v1.3-win-x64.exe",
-            "https://github.com/Yuzuriha03/DVD-Audio-Maker/releases/download/v1.3/DVD-Audio-Maker-v1.3-win-arm64.exe",
+            "https://dvda.maphymistry.com.evil.invalid/releases/download/v1.3/DVD-Audio-Maker-v1.3-win-x64.exe",
+            "https://updates.maphymistry.com/releases/download/v1.3/DVD-Audio-Maker-v1.3-win-x64.exe",
+            "https://github.com/Yuzuriha03/DVD-Audio-Maker/releases/download/v1.3/DVD-Audio-Maker-v1.3-win-x64.exe",
+            "http://dvda.maphymistry.com/releases/download/v1.3/DVD-Audio-Maker-v1.3-win-x64.exe",
+            "https://dvda.maphymistry.com/Yuzuriha03/DVD-Audio-Maker/releases/download/v1.3/DVD-Audio-Maker-v1.3-win-x64.exe",
+            "https://dvda.maphymistry.com/releases/latest/v1.3/DVD-Audio-Maker-v1.3-win-x64.exe",
+            "https://dvda.maphymistry.com/releases/download/v1.3/DVD-Audio-Maker-v1.3-win-arm64.exe",
+            "https://dvda.maphymistry.com/releases/download/v1.4/DVD-Audio-Maker-v1.3-win-x64.exe",
         ] {
             r["assets"][2]["browser_download_url"] = json!(url);
             assert_eq!(
@@ -278,5 +424,120 @@ mod tests {
             select_update("1.2.0", &r.to_string(), Platform::WindowsX64),
             Err(UpdateError::InvalidAsset)
         );
+    }
+
+    #[test]
+    fn exposes_asset_digest_and_size_and_normalizes_sha256() {
+        let digest = hex_digest(0xab);
+        let mut r = release("v1.3");
+        r["assets"][2]["size"] = json!(42_123_u64);
+        r["assets"][2]["digest"] = json!(format!("SHA256:{}", digest.to_ascii_uppercase()));
+        let found = select_update("1.2.0", &r.to_string(), Platform::WindowsX64)
+            .unwrap()
+            .unwrap();
+        assert_eq!(found.size, Some(42_123));
+        assert_eq!(found.sha256.as_deref(), Some(digest.as_str()));
+
+        let minimal = select_update("1.2.0", &release("v1.3").to_string(), Platform::WindowsX64)
+            .unwrap()
+            .unwrap();
+        assert_eq!(minimal.size, None);
+        assert_eq!(minimal.sha256, None);
+    }
+
+    #[test]
+    fn falls_back_to_the_release_body_sha256_table() {
+        let filename = "DVD-Audio-Maker-v1.3-win-x64.exe";
+        let expected = hex_digest(0x5a);
+        let mut r = release("v1.3");
+        r["body"] = json!(format!(
+            "## Changes\n\n- Fixed playback\n\n### SHA-256\n\n| File | SHA-256 |\n| --- | --- |\n| `DVD-Audio-Maker-v1.3-win-arm64.exe` | `{}` |\n| `{filename}` | `{}` |\n\n### Notes\n| `{filename}` | `{}` |",
+            hex_digest(0x11),
+            expected.to_ascii_uppercase(),
+            "not-a-hash"
+        ));
+        let found = select_update("1.2.0", &r.to_string(), Platform::WindowsX64)
+            .unwrap()
+            .unwrap();
+        assert_eq!(found.sha256.as_deref(), Some(expected.as_str()));
+
+        let mut without_match = release("v1.3");
+        without_match["body"] = json!(format!(
+            "### SHA-256\n\n| File | SHA-256 |\n| --- | --- |\n| `other.exe` | `{}` |\n",
+            hex_digest(0x22)
+        ));
+        let found = select_update("1.2.0", &without_match.to_string(), Platform::WindowsX64)
+            .unwrap()
+            .unwrap();
+        assert_eq!(found.sha256, None);
+    }
+
+    #[test]
+    fn rejects_malformed_asset_digests() {
+        let valid = hex_digest(0x7c);
+        let malformed = [
+            String::new(),
+            "sha256:".into(),
+            "sha256:abc".into(),
+            format!("sha512:{valid}"),
+            format!("md5:{valid}"),
+            format!("sha256:{}g", &valid[..63]),
+            format!("sha256:{valid}0"),
+            format!(" sha256:{valid}"),
+            format!("sha256: {valid}"),
+        ];
+        for digest in malformed {
+            let mut r = release("v1.3");
+            r["assets"][2]["digest"] = json!(digest);
+            assert_eq!(
+                select_update("1.2.0", &r.to_string(), Platform::WindowsX64),
+                Err(UpdateError::InvalidAsset)
+            );
+        }
+    }
+
+    #[test]
+    fn accepts_matching_sources_and_rejects_conflicts() {
+        let filename = "DVD-Audio-Maker-v1.3-win-x64.exe";
+        let asset_digest = hex_digest(0x3d);
+        let body_digest = hex_digest(0x4e);
+        let body = |digest: &str| {
+            format!(
+                "### SHA-256\n\n| File | SHA-256 |\n| --- | --- |\n| `{filename}` | `{digest}` |\n"
+            )
+        };
+
+        let mut matching = release("v1.3");
+        matching["assets"][2]["digest"] = json!(format!("sha256:{asset_digest}"));
+        matching["body"] = json!(body(&asset_digest.to_ascii_uppercase()));
+        let found = select_update("1.2.0", &matching.to_string(), Platform::WindowsX64)
+            .unwrap()
+            .unwrap();
+        assert_eq!(found.sha256.as_deref(), Some(asset_digest.as_str()));
+
+        let mut conflicting = release("v1.3");
+        conflicting["assets"][2]["digest"] = json!(format!("sha256:{asset_digest}"));
+        conflicting["body"] = json!(body(&body_digest));
+        assert_eq!(
+            select_update("1.2.0", &conflicting.to_string(), Platform::WindowsX64),
+            Err(UpdateError::InvalidAsset)
+        );
+
+        let mut malformed_body = release("v1.3");
+        malformed_body["body"] = json!(body("not-a-sha256-digest"));
+        assert_eq!(
+            select_update("1.2.0", &malformed_body.to_string(), Platform::WindowsX64),
+            Err(UpdateError::InvalidAsset)
+        );
+    }
+
+    #[test]
+    fn streaming_and_one_shot_sha256_helpers_match_the_standard_vector() {
+        let expected = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert_eq!(sha256_hex(b"abc"), expected);
+        let mut hasher = Sha256Hasher::new();
+        hasher.update(b"a");
+        hasher.update(b"bc");
+        assert_eq!(hasher.finalize_hex(), expected);
     }
 }
