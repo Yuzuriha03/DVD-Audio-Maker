@@ -277,7 +277,7 @@ class AppTheme {
           ),
         ),
       ),
-      sliderTheme: const SliderThemeData(
+      sliderTheme: SliderThemeData(
         // ignore: deprecated_member_use
         year2023: false,
         showValueIndicator: ShowValueIndicator.onDrag,
