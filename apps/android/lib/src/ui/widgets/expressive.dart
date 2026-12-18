@@ -9,11 +9,12 @@ import 'common.dart';
 import 'motion.dart';
 import 'spring_button.dart';
 
-/// Color of a list item inside a [SettingsGroup]. Items sit one step above
-/// the page background so groups read as stacked cards.
+/// Color of a list item or grouped card on the `surfaceContainer` page canvas.
+/// Uses crisp `#FFFFFF` (`surfaceContainerLowest`) in light mode and
+/// `surfaceContainerHigh` in dark mode, matching Gmail & Android 16 MD3E cards.
 Color groupItemColor(ColorScheme scheme) => scheme.brightness == Brightness.dark
     ? scheme.surfaceContainerHigh
-    : scheme.surfaceBright;
+    : scheme.surfaceContainerLowest;
 
 /// Material 3 Expressive segmented list: items stacked with small gaps, the
 /// outer corners large and the inner corners small, as in Android 16 settings.
@@ -275,6 +276,7 @@ class SettingTile extends StatelessWidget {
     this.dimBelow = true,
     this.onTap,
     this.enabled = true,
+    this.selected = false,
     this.destructive = false,
     this.highlightPulse = 0,
     this.highlightDelay = Duration.zero,
@@ -296,6 +298,7 @@ class SettingTile extends StatelessWidget {
   final bool dimBelow;
   final VoidCallback? onTap;
   final bool enabled;
+  final bool selected;
   final bool destructive;
   final int highlightPulse;
   final Duration highlightDelay;
@@ -322,8 +325,12 @@ class SettingTile extends StatelessWidget {
         Text(
           title,
           style: theme.textTheme.bodyLarge?.copyWith(
-            fontWeight: FontWeight.w500,
-            color: destructive ? scheme.error : scheme.onSurface,
+            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+            color: destructive
+                ? scheme.error
+                : selected
+                ? scheme.primary
+                : scheme.onSurface,
           ),
         ),
         FadeThroughSwap(
@@ -1173,8 +1180,11 @@ class _SegmentState extends State<_Segment> {
     final scheme = theme.colorScheme;
     final enabled = widget.onPressed != null;
     final selected = widget.selected;
-    var background = selected ? scheme.primary : scheme.surfaceContainerHighest;
-    var foreground = selected ? scheme.onPrimary : scheme.onSurfaceVariant;
+    final unselectedFill = scheme.brightness == Brightness.dark
+        ? scheme.surfaceContainerHighest
+        : scheme.surfaceContainer;
+    var background = selected ? scheme.secondary : unselectedFill;
+    var foreground = selected ? scheme.onSecondary : scheme.onSurfaceVariant;
     if (!enabled) {
       background = selected
           ? scheme.onSurface.withAlpha(31)
@@ -1790,7 +1800,7 @@ class _ExpressiveLoadingIndicatorState extends State<ExpressiveLoadingIndicator>
         );
       },
     );
-    final inner = widget.contained ? widget.size * 0.62 : widget.size;
+    final inner = widget.contained ? widget.size * (38 / 48) : widget.size;
     return Semantics(
       label: widget.semanticsLabel,
       child: SizedBox.square(
@@ -2125,14 +2135,13 @@ class StatBlock extends StatelessWidget {
             scheme.onTertiary,
             t,
           );
+          final idleFill = scheme.brightness == Brightness.dark
+              ? scheme.surfaceContainerLowest.withAlpha(150)
+              : scheme.surfaceContainer.withAlpha(185);
           return Container(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
             decoration: BoxDecoration(
-              color: Color.lerp(
-                scheme.surfaceContainerLowest.withAlpha(150),
-                scheme.tertiary,
-                t,
-              ),
+              color: Color.lerp(idleFill, scheme.tertiary, t),
               borderRadius: BorderRadius.circular(20),
             ),
             child: Column(

@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../services/app_controller.dart';
 import 'common.dart';
+import 'expressive.dart';
 import 'expressive_navigation.dart';
 import 'motion.dart';
 import 'spring_button.dart';
@@ -36,6 +37,7 @@ class LogSearchField extends StatelessWidget {
     required this.clearLabel,
     required this.onChanged,
     this.fieldKey,
+    this.elevatedOnCanvas = false,
   });
 
   final String query;
@@ -43,15 +45,19 @@ class LogSearchField extends StatelessWidget {
   final String clearLabel;
   final ValueChanged<String> onChanged;
   final Key? fieldKey;
+  final bool elevatedOnCanvas;
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
     return Semantics(
       label: placeholder,
       child: SettingTextField(
         key: fieldKey,
         value: query,
         hint: placeholder,
+        borderRadius: BorderRadius.circular(28),
+        fillColor: elevatedOnCanvas ? groupItemColor(scheme) : null,
         prefixIcon: const Icon(Icons.search_rounded),
         suffixIcon: query.isEmpty
             ? null
@@ -101,12 +107,17 @@ class LogPanel extends StatelessWidget {
     final bounds = expand
         ? const BoxConstraints()
         : BoxConstraints(maxHeight: maxHeight, minHeight: 120);
+    final panelColor = expand
+        ? groupItemColor(scheme)
+        : (scheme.brightness == Brightness.dark
+              ? scheme.surfaceContainerLowest.withAlpha(150)
+              : scheme.surfaceContainer);
     return Container(
       width: double.infinity,
       constraints: bounds,
       decoration: BoxDecoration(
-        color: scheme.surfaceContainerHighest.withAlpha(140),
-        borderRadius: BorderRadius.circular(18),
+        color: panelColor,
+        borderRadius: BorderRadius.circular(expand ? 28 : 20),
       ),
       clipBehavior: Clip.antiAlias,
       child: FadeThroughSwap(
@@ -367,6 +378,7 @@ class _LogViewerPageState extends State<LogViewerPage> {
                     query: _query,
                     placeholder: strings.logSearchPlaceholder,
                     clearLabel: strings.clearSearch,
+                    elevatedOnCanvas: true,
                     onChanged: _setQuery,
                   ),
                 ),

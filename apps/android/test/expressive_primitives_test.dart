@@ -364,4 +364,60 @@ void main() {
       await tester.pumpAndSettle();
     },
   );
+
+  testWidgets(
+    'WavyLinearProgress interpolates determinate values, supports indeterminate mode, and flattens under reduced motion',
+    (tester) async {
+      Future<void> show(
+        double? target, {
+        bool animating = true,
+        bool reduced = false,
+      }) => tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light(),
+          home: Scaffold(
+            body: _frame(
+              SizedBox(
+                width: 240,
+                child: WavyLinearProgress(
+                  value: target,
+                  animating: animating,
+                ),
+              ),
+              reduced: reduced,
+            ),
+          ),
+        ),
+      );
+
+      dynamic wave() => tester
+          .widget<CustomPaint>(
+            find.descendant(
+              of: find.byType(WavyLinearProgress),
+              matching: find.byType(CustomPaint),
+            ),
+          )
+          .painter;
+
+      await show(0.25, animating: false);
+      await tester.pumpAndSettle();
+      expect(wave().value, closeTo(0.25, 1e-6));
+      expect(wave().amplitude, 0);
+
+      await show(0.75, animating: true);
+      await tester.pump(const Duration(milliseconds: 48));
+      expect(wave().value as double, inExclusiveRange(0.25, 0.75));
+      expect(wave().amplitude as double, greaterThan(0));
+
+      await show(null, animating: true);
+      await tester.pump(const Duration(milliseconds: 48));
+      expect(wave().value, isNull);
+      expect(wave().amplitude as double, greaterThan(0));
+
+      await show(0.5, animating: true, reduced: true);
+      await tester.pumpAndSettle();
+      expect(wave().value, closeTo(0.5, 1e-6));
+      expect(wave().amplitude, 0);
+    },
+  );
 }

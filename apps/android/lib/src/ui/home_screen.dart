@@ -323,7 +323,7 @@ class _HomeScreenState extends State<HomeScreen> {
             subtitle: _pageSubtitle(strings),
             actions: <Widget>[
               SpringButton.icon(
-                builder: (states) => IconButton(
+                builder: (states) => IconButton.filledTonal(
                   statesController: states,
                   tooltip: strings.settings,
                   icon: const Icon(Icons.settings_outlined),
@@ -1074,7 +1074,7 @@ class _RecoveryDialog extends StatelessWidget {
           ),
         ),
         SpringButton(
-          builder: (states) => TextButton(
+          builder: (states) => FilledButton.tonal(
             statesController: states,
             onPressed: () =>
                 Navigator.of(context).pop(RecoveryChoice.restartBuild),
@@ -1125,7 +1125,7 @@ class _RetentionDialog extends StatelessWidget {
       ),
       actions: <Widget>[
         SpringButton(
-          builder: (states) => TextButton(
+          builder: (states) => FilledButton.tonal(
             statesController: states,
             onPressed: () => Navigator.of(context).pop(false),
             child: Text(strings.deleteProgress),

@@ -5,6 +5,7 @@ import '../services/update_service.dart';
 import '../theme/app_theme.dart';
 import 'widgets/motion.dart';
 import 'widgets/spring_button.dart';
+import 'widgets/wavy_progress.dart';
 
 /// Shows the clickable in-app update notice (when a system notification could
 /// not be posted) or live progress for an in-app background APK download.
@@ -195,16 +196,11 @@ class UpdateHost extends StatelessWidget {
                 );
                 final progressBar = isDownloading
                     ? Padding(
-                        padding: const EdgeInsets.fromLTRB(0, 8, 10, 4),
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(4),
-                          child: LinearProgressIndicator(
-                            value: progress,
-                            minHeight: 4,
-                            color: scheme.primary,
-                            backgroundColor: scheme.onTertiaryContainer
-                                .withAlpha(48),
-                          ),
+                        padding: const EdgeInsets.fromLTRB(0, 6, 10, 4),
+                        child: WavyLinearProgress(
+                          value: progress,
+                          color: scheme.primary,
+                          trackColor: scheme.onTertiaryContainer.withAlpha(48),
                         ),
                       )
                     : null;

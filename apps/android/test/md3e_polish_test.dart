@@ -231,6 +231,57 @@ void main() {
       expect(menuShape, isA<RoundedRectangleBorder>());
       final rounded = menuShape! as RoundedRectangleBorder;
       expect(rounded.borderRadius, BorderRadius.circular(20));
+
+      // All standard M3E-capable button themes opt into StyleVariant.material3Expressive.
+      expect(
+        lightTheme.filledButtonTheme.variant,
+        StyleVariant.material3Expressive,
+      );
+      expect(
+        lightTheme.elevatedButtonTheme.variant,
+        StyleVariant.material3Expressive,
+      );
+      expect(
+        lightTheme.outlinedButtonTheme.variant,
+        StyleVariant.material3Expressive,
+      );
+      expect(
+        lightTheme.iconButtonTheme.variant,
+        StyleVariant.material3Expressive,
+      );
+
+      // High-affordance dual-state Switch & tickless M3E gapped Slider.
+      final selectedSwitchIcon = lightTheme.switchTheme.thumbIcon?.resolve(
+        <WidgetState>{WidgetState.selected},
+      );
+      final unselectedSwitchIcon = lightTheme.switchTheme.thumbIcon?.resolve(
+        <WidgetState>{},
+      );
+      expect(selectedSwitchIcon?.icon, Icons.check_rounded);
+      expect(unselectedSwitchIcon?.icon, Icons.close_rounded);
+      expect(
+        lightTheme.sliderTheme.tickMarkShape,
+        SliderTickMarkShape.noTickMark,
+      );
+
+      // Gmail / Android 16 container-on-canvas tonal hierarchy.
+      final darkTheme = AppTheme.dark();
+      expect(
+        groupItemColor(lightTheme.colorScheme),
+        lightTheme.colorScheme.surfaceContainerLowest,
+      );
+      expect(
+        groupItemColor(darkTheme.colorScheme),
+        darkTheme.colorScheme.surfaceContainerHigh,
+      );
+      expect(
+        lightTheme.inputDecorationTheme.fillColor,
+        lightTheme.colorScheme.surfaceContainer,
+      );
+      expect(
+        darkTheme.inputDecorationTheme.fillColor,
+        darkTheme.colorScheme.surfaceContainerHighest,
+      );
     });
 
     test(
@@ -525,6 +576,62 @@ void main() {
         expect(fabRect.top, greaterThan(500.0));
       },
     );
+
+    testWidgets(
+      'ExpressiveNavigationBar docks full-width at 64dp with zero elevation and chromatic active label',
+      (tester) async {
+        tester.view.devicePixelRatio = 1.0;
+        tester.view.physicalSize = const Size(393, 800);
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final theme = AppTheme.light();
+        final scheme = theme.colorScheme;
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: theme,
+            home: Scaffold(
+              body: const SizedBox.expand(),
+              bottomNavigationBar: ExpressiveNavigationBar(
+                selectedIndex: 0,
+                onSelected: (_) {},
+                destinations: const <ExpressiveDestination>[
+                  ExpressiveDestination(
+                    icon: Icons.album_outlined,
+                    selectedIcon: Icons.album,
+                    label: 'Setup',
+                  ),
+                  ExpressiveDestination(
+                    icon: Icons.graphic_eq_rounded,
+                    selectedIcon: Icons.graphic_eq_rounded,
+                    label: 'Audio',
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final barFinder = find.byType(ExpressiveNavigationBar);
+        final barRect = tester.getRect(barFinder);
+        expect(barRect.left, 0);
+        expect(barRect.width, 393);
+        expect(barRect.height, closeTo(64.0, 1.0));
+
+        final barMaterial = tester.widget<Material>(
+          find.descendant(of: barFinder, matching: find.byType(Material)).first,
+        );
+        expect(barMaterial.elevation, 0);
+        expect(barMaterial.color, scheme.surfaceContainerHigh);
+
+        final activeLabel = tester.widget<Text>(find.text('Setup'));
+        expect(activeLabel.style?.color, scheme.onSecondaryContainer);
+        expect(activeLabel.style?.fontWeight, FontWeight.w700);
+      },
+    );
   });
 
   group('ConnectedButtonGroup log filter & LogViewerPage floating toolbar', () {
@@ -605,6 +712,10 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.byType(ExpressiveFloatingToolbar), findsOneWidget);
+        expect(
+          tester.getSize(find.byType(ExpressiveFloatingToolbar)).height,
+          closeTo(64.0, 1.0),
+        );
         expect(find.byTooltip(controller.strings.copyLog), findsOneWidget);
         expect(find.byTooltip(controller.strings.exportLog), findsOneWidget);
         expect(find.textContaining('Scanning tracks'), findsOneWidget);
@@ -626,6 +737,37 @@ void main() {
           find.textContaining('ERROR: corrupt frame header'),
           findsOneWidget,
         );
+
+        // ConnectedButtonGroup uses official M3E Tonal Toggle secondary role.
+        final lightScheme = AppTheme.light().colorScheme;
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light(),
+            home: Scaffold(
+              body: Center(
+                child: ConnectedButtonGroup<String>(
+                  values: const <String>['a', 'b'],
+                  labels: const <String>['Alpha', 'Beta'],
+                  selected: 'a',
+                  onSelected: (_) {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final selectedSegMaterial = tester.widget<Material>(
+          find
+              .ancestor(of: find.text('Alpha'), matching: find.byType(Material))
+              .first,
+        );
+        final unselectedSegMaterial = tester.widget<Material>(
+          find
+              .ancestor(of: find.text('Beta'), matching: find.byType(Material))
+              .first,
+        );
+        expect(selectedSegMaterial.color, lightScheme.secondary);
+        expect(unselectedSegMaterial.color, lightScheme.surfaceContainer);
       },
     );
   });
@@ -828,6 +970,22 @@ void main() {
           ),
           findsOneWidget,
         );
+
+        // Scrolling down shifts PageHeader background smoothly from
+        // surfaceContainer toward surfaceContainerHigh.
+        final scheme = AppTheme.light().colorScheme;
+        Material headerMaterial() => tester.widget<Material>(
+          find
+              .descendant(
+                of: find.byType(PageHeader),
+                matching: find.byType(Material),
+              )
+              .first,
+        );
+        expect(headerMaterial().color, scheme.surfaceContainer);
+        await tester.drag(find.byType(CustomScrollView), const Offset(0, -180));
+        await tester.pumpAndSettle();
+        expect(headerMaterial().color, scheme.surfaceContainerHigh);
       },
     );
 

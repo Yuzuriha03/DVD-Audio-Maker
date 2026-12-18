@@ -155,9 +155,9 @@ class AppTheme {
         centerTitle: false,
       ),
       navigationBarTheme: NavigationBarThemeData(
-        height: 76,
+        height: 64,
         elevation: 0,
-        backgroundColor: scheme.surfaceContainer,
+        backgroundColor: scheme.surfaceContainerHigh,
         indicatorColor: scheme.secondaryContainer,
         indicatorShape: const StadiumBorder(),
         labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
@@ -169,19 +169,19 @@ class AppTheme {
             color: states.contains(WidgetState.disabled)
                 ? scheme.onSurface.withAlpha(97)
                 : states.contains(WidgetState.selected)
-                ? scheme.onSurface
+                ? scheme.onSecondaryContainer
                 : scheme.onSurfaceVariant,
           ),
         ),
       ),
       navigationRailTheme: NavigationRailThemeData(
-        backgroundColor: scheme.surface,
+        backgroundColor: scheme.surfaceContainerHigh,
         indicatorColor: scheme.secondaryContainer,
         indicatorShape: const StadiumBorder(),
         labelType: NavigationRailLabelType.all,
         selectedLabelTextStyle: text.labelMedium?.copyWith(
           fontWeight: FontWeight.w700,
-          color: scheme.onSurface,
+          color: scheme.onSecondaryContainer,
         ),
         unselectedLabelTextStyle: text.labelMedium?.copyWith(
           color: scheme.onSurfaceVariant,
@@ -203,12 +203,18 @@ class AppTheme {
           borderRadius: BorderRadius.all(Radius.circular(20)),
         ),
       ),
-      filledButtonTheme: FilledButtonThemeData(style: buttonStyle),
+      filledButtonTheme: FilledButtonThemeData(
+        style: buttonStyle,
+        variant: StyleVariant.material3Expressive,
+      ),
       elevatedButtonTheme: ElevatedButtonThemeData(
         style: buttonStyle,
         variant: StyleVariant.material3Expressive,
       ),
-      outlinedButtonTheme: OutlinedButtonThemeData(style: buttonStyle),
+      outlinedButtonTheme: OutlinedButtonThemeData(
+        style: buttonStyle,
+        variant: StyleVariant.material3Expressive,
+      ),
       textButtonTheme: TextButtonThemeData(style: buttonStyle),
       iconButtonTheme: IconButtonThemeData(
         style: ButtonStyle(
@@ -245,7 +251,9 @@ class AppTheme {
       cardTheme: CardThemeData(
         elevation: 0,
         margin: EdgeInsets.zero,
-        color: scheme.surfaceContainerLow,
+        color: brightness == Brightness.dark
+            ? scheme.surfaceContainerHigh
+            : scheme.surfaceContainerLowest,
         shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.all(Radius.circular(28)),
         ),
@@ -262,15 +270,18 @@ class AppTheme {
       ),
       switchTheme: SwitchThemeData(
         thumbIcon: WidgetStateProperty.resolveWith(
-          (states) => states.contains(WidgetState.selected)
-              ? const Icon(Icons.check_rounded)
-              : null,
+          (states) => Icon(
+            states.contains(WidgetState.selected)
+                ? Icons.check_rounded
+                : Icons.close_rounded,
+          ),
         ),
       ),
       sliderTheme: const SliderThemeData(
         // ignore: deprecated_member_use
         year2023: false,
         showValueIndicator: ShowValueIndicator.onDrag,
+        tickMarkShape: SliderTickMarkShape.noTickMark,
       ),
       progressIndicatorTheme: const ProgressIndicatorThemeData(
         // ignore: deprecated_member_use
@@ -278,7 +289,9 @@ class AppTheme {
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: scheme.surfaceContainerHighest,
+        fillColor: brightness == Brightness.dark
+            ? scheme.surfaceContainerHighest
+            : scheme.surfaceContainer,
         contentPadding: const EdgeInsets.symmetric(
           horizontal: 16,
           vertical: 16,

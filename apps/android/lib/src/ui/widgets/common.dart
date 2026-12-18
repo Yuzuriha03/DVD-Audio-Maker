@@ -21,6 +21,8 @@ class SettingTextField extends StatefulWidget {
     this.textAlign = TextAlign.start,
     this.dense = false,
     this.textInputAction,
+    this.borderRadius,
+    this.fillColor,
   });
 
   final String? label;
@@ -38,6 +40,8 @@ class SettingTextField extends StatefulWidget {
   final TextAlign textAlign;
   final bool dense;
   final TextInputAction? textInputAction;
+  final BorderRadius? borderRadius;
+  final Color? fillColor;
 
   @override
   State<SettingTextField> createState() => _SettingTextFieldState();
@@ -67,6 +71,22 @@ class _SettingTextFieldState extends State<SettingTextField> {
 
   @override
   Widget build(BuildContext context) {
+    final radius = widget.borderRadius;
+    final unfocusedBorder = radius == null
+        ? null
+        : OutlineInputBorder(
+            borderRadius: radius,
+            borderSide: BorderSide.none,
+          );
+    final focusedBorder = radius == null
+        ? null
+        : OutlineInputBorder(
+            borderRadius: radius,
+            borderSide: BorderSide(
+              color: Theme.of(context).colorScheme.primary,
+              width: 2,
+            ),
+          );
     final field = TextField(
       controller: _controller,
       enabled: widget.enabled,
@@ -87,8 +107,16 @@ class _SettingTextFieldState extends State<SettingTextField> {
         suffixIcon: widget.suffixIcon,
         prefixIcon: widget.prefixIcon,
         isDense: widget.dense,
+        fillColor: widget.fillColor,
+        border: unfocusedBorder,
+        enabledBorder: unfocusedBorder,
+        disabledBorder: unfocusedBorder,
+        focusedBorder: focusedBorder,
         contentPadding: widget.dense
-            ? const EdgeInsets.symmetric(horizontal: 8, vertical: 12)
+            ? EdgeInsets.symmetric(
+                horizontal: radius == null ? 8 : 16,
+                vertical: 12,
+              )
             : null,
       ),
     );

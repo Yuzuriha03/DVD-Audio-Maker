@@ -281,6 +281,7 @@ class _LanguageTile extends StatelessWidget {
       child: SettingTile(
         title: language.label,
         enabled: enabled,
+        selected: selected,
         onTap: selected ? null : onSelected,
         trailing: FadeScaleSwitch(
           child: selected
@@ -289,7 +290,11 @@ class _LanguageTile extends StatelessWidget {
                   key: const ValueKey('selected'),
                   color: scheme.primary,
                 )
-              : const SizedBox(key: ValueKey('idle'), width: 24, height: 24),
+              : Icon(
+                  Icons.radio_button_unchecked_rounded,
+                  key: const ValueKey('idle'),
+                  color: scheme.outlineVariant,
+                ),
         ),
       ),
     );

@@ -139,7 +139,7 @@ class _HeaderMetrics {
     final text = Theme.of(context).textTheme;
     final large = text.headlineLarge ?? const TextStyle(fontSize: 32);
     final small = text.titleLarge ?? const TextStyle(fontSize: 22);
-    final subtitle = text.bodyLarge ?? const TextStyle(fontSize: 16);
+    final subtitle = text.bodyMedium ?? const TextStyle(fontSize: 14);
 
     return _HeaderMetrics(
       topPadding: media.padding.top,
@@ -370,8 +370,12 @@ class _PageHeaderDelegate extends SliverPersistentHeaderDelegate {
             subtitleOpacity > 0 &&
             safeWidth > _left + actionsReserve + 12;
 
+        final surfaceColor = background == scheme.surfaceContainer
+            ? Color.lerp(background, scheme.surfaceContainerHigh, eased)!
+            : background;
+
         return Material(
-          color: background,
+          color: surfaceColor,
           animationDuration: Duration.zero,
           child: ClipRect(
             child: Stack(

@@ -26,10 +26,13 @@ class ExpressiveDestination {
   final Widget Function(Widget icon)? decorate;
 }
 
-/// Material 3 Expressive floating navigation capsule for compact screens.
+/// Material 3 Expressive docked flexible navigation bar for compact screens.
 ///
-/// Sits elevated in a floating stadium pill above the system navigation inset
-/// while the active indicator stretches open on a fast spatial spring.
+/// Follows the official M3E Flexible Navigation Bar pattern used across Google
+/// workspace apps (such as Gmail): full-width zero-elevation tonal chrome
+/// (`64dp` content height + system bottom inset) so top-level destinations
+/// ground the viewport without colliding visually with a floating FAB, while
+/// the active pill stretches open on a fast spatial spring.
 class ExpressiveNavigationBar extends StatelessWidget {
   const ExpressiveNavigationBar({
     super.key,
@@ -45,26 +48,22 @@ class ExpressiveNavigationBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final capsuleColor = scheme.brightness == Brightness.dark
-        ? scheme.surfaceContainerHigh
-        : scheme.surfaceBright;
-    return SafeArea(
-      top: false,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-        child: Material(
-          color: capsuleColor,
-          animationDuration: Duration.zero,
-          elevation: 3,
-          shadowColor: scheme.shadow,
-          shape: StadiumBorder(
-            side: BorderSide(color: scheme.outlineVariant.withAlpha(110)),
+    return Material(
+      color: scheme.surfaceContainerHigh,
+      animationDuration: Duration.zero,
+      elevation: 0,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          border: Border(
+            top: BorderSide(color: scheme.outlineVariant.withAlpha(90)),
           ),
-          clipBehavior: Clip.antiAlias,
+        ),
+        child: SafeArea(
+          top: false,
           child: ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: 72),
+            constraints: const BoxConstraints(minHeight: 64),
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 8),
               child: Row(
                 children: <Widget>[
                   for (var index = 0; index < destinations.length; index++)
@@ -285,7 +284,7 @@ class _NavItemState extends State<_NavItem> {
     final compact = widget.compact;
     final expansion = widget.expansion;
     final stacked = 1 - expansion;
-    final top = (compact ? 10 : 8) * stacked;
+    final top = (compact ? 6 : 8) * stacked;
     final indicatorHeight = 32 + 20 * expansion;
     final indicatorWidth = 56 + (width - 56) * expansion;
     final iconStart = (width - 24) / 2 * stacked + 16 * expansion;
@@ -293,11 +292,7 @@ class _NavItemState extends State<_NavItem> {
     // Move the label past the icon before lifting it onto the same baseline.
     final across = (expansion * 2).clamp(0.0, 1.0);
     final below = (stacked * 2).clamp(0.0, 1.0);
-    final highlight = Color.lerp(
-      scheme.onSurface,
-      scheme.onSecondaryContainer,
-      expansion,
-    );
+    final highlight = scheme.onSecondaryContainer;
     final style = TextStyle.lerp(
       theme.textTheme.labelMedium,
       theme.textTheme.labelLarge,
@@ -305,7 +300,7 @@ class _NavItemState extends State<_NavItem> {
     );
 
     return ConstrainedBox(
-      constraints: BoxConstraints(minHeight: 52 + (compact ? 22 : 18) * below),
+      constraints: BoxConstraints(minHeight: 52 + (compact ? 12 : 18) * below),
       child: Stack(
         alignment: Alignment.center,
         clipBehavior: Clip.none,
@@ -353,9 +348,9 @@ class _NavItemState extends State<_NavItem> {
           Padding(
             padding: EdgeInsetsDirectional.fromSTEB(
               4 + (iconStart + 32) * across,
-              (compact ? 46 : 44) * below,
+              (compact ? 42 : 44) * below,
               4 + 12 * expansion,
-              (compact ? 12 : 10) * below,
+              (compact ? 6 : 10) * below,
             ),
             child: Align(
               heightFactor: 1,
@@ -401,7 +396,7 @@ class ExpressiveToolbarAction {
 }
 
 /// Material 3 Expressive floating toolbar: detached pill-shaped contextual
-/// action bar (`60dp` height) with spring-morphing action buttons.
+/// action bar (`64dp` height) with spring-morphing action buttons.
 class ExpressiveFloatingToolbar extends StatelessWidget {
   const ExpressiveFloatingToolbar({
     super.key,
@@ -425,14 +420,16 @@ class ExpressiveFloatingToolbar extends StatelessWidget {
       animationDuration: Duration.zero,
       elevation: 4,
       shadowColor: scheme.shadow,
-      shape: StadiumBorder(
-        side: BorderSide(color: scheme.outlineVariant.withAlpha(80)),
-      ),
+      shape: vibrant
+          ? const StadiumBorder()
+          : StadiumBorder(
+              side: BorderSide(color: scheme.outlineVariant.withAlpha(80)),
+            ),
       clipBehavior: Clip.antiAlias,
       child: ConstrainedBox(
-        constraints: const BoxConstraints(minHeight: 60),
+        constraints: const BoxConstraints(minHeight: 64),
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          padding: const EdgeInsets.all(8),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[

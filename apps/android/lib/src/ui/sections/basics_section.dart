@@ -409,7 +409,7 @@ class ReadinessCard extends StatelessWidget {
       builder: (context, amount, _) {
         final progress = amount.clamp(0.0, 1.0);
         final background = Color.lerp(
-          scheme.surfaceContainerHigh,
+          groupItemColor(scheme),
           scheme.primaryContainer,
           progress,
         )!;
@@ -418,8 +418,11 @@ class ReadinessCard extends StatelessWidget {
           scheme.onPrimaryContainer,
           progress,
         )!;
+        final baseChipFill = scheme.brightness == Brightness.dark
+            ? scheme.surfaceContainerHighest
+            : scheme.surfaceContainer;
         final chipFill = Color.lerp(
-          scheme.surfaceContainerHighest,
+          baseChipFill,
           scheme.primary.withAlpha(36),
           progress,
         )!;

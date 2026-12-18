@@ -286,7 +286,7 @@ class TaskStatusHero extends StatelessWidget {
         scheme.secondaryContainer,
         scheme.onSecondaryContainer,
       ),
-      TaskPhase.idle => (scheme.surfaceContainerHigh, scheme.onSurface),
+      TaskPhase.idle => (groupItemColor(scheme), scheme.onSurface),
     };
     final detail = controller.progressText.isNotEmpty
         ? controller.progressText
