@@ -10,7 +10,7 @@
 
 - 自动检查更新与安装包下载切换至独立的更新分发服务，避免部分网络环境下 GitHub 不可达或 API 限流导致更新失败。
 - Windows 版支持应用内直接下载并校验 SHA-256，校验通过后自动原地替换并重启（程序目录只读时自动保存到系统「下载」目录并可一键打开所在文件夹）。
-- Android 版支持应用内后台下载 APK，完成 SHA-256 与包身份校验后自动拉起系统安装界面（不再跳转外部浏览器）。
+- Android 版支持应用内后台下载 APK，完成 SHA-256 与包身份校验后自动拉起系统安装界面（不再跳转外部浏览器）；在「关于」页点击顶部版本号胶囊可直接跳转到「检查更新」并立即开始检查。
 
 **制作性能与验证**
 
@@ -30,7 +30,8 @@
 **界面、图标与日常使用**
 
 - Windows 版主窗口采用 Mica Alt 材质，控件与运行图标实时跟随系统主题色；优化小窗口布局、键盘导航、高对比度与无障碍支持，程序目录只读时也能正常保存设置和日志。
-- Android 版应用图标统一为 Google 最新四色渐变白底家族风格（保留 Android 13+ 单色主题图标）；后台制作支持前台服务与通知栏进度展示，全面打磨 Material 3 Expressive 按钮/菜单回弹动效及窄屏、折叠屏适配，并修复 WSA 冷启动黑块问题。
+- Android 版按官方 Material 3 Expressive 规范重构界面与配色体系：Android 14+ 直接读取系统动态配色角色并与系统应用保持一致，优化卡片表面层级与组件语义色，升级 64dp 底部导航栏、浮动工具栏、波浪形进度条、双图标开关、无刻度滑块与弹簧交互动效，并完善窄屏与折叠屏适配。
+- Android 版应用图标统一为 Google 最新四色渐变白底家族风格（保留 Android 13+ 单色主题图标）；后台制作支持前台服务与通知栏进度展示，并修复 WSA 冷启动黑块问题。
 
 **升级提示**
 
@@ -44,7 +45,7 @@ Upgrading from v1.3.2 brings faster and more reliable disc creation, direct in-a
 
 - Switched update checks and package downloads to a dedicated update distribution endpoint to avoid GitHub connectivity issues and API rate limits.
 - On Windows, the app now downloads updates in-app with progress, verifies SHA-256 integrity, and replaces itself and restarts automatically (falling back to the Downloads folder with an Open Folder prompt when the app directory is read-only).
-- On Android, updates now download in the background inside the app, verify SHA-256 and package identity, and launch the system package installer automatically instead of opening an external browser.
+- On Android, updates now download in the background inside the app, verify SHA-256 and package identity, and launch the system package installer automatically instead of opening an external browser; tapping the version badge on the About page scrolls directly to **Check for updates** and starts checking immediately.
 
 **Disc creation and verification**
 
@@ -64,7 +65,8 @@ Upgrading from v1.3.2 brings faster and more reliable disc creation, direct in-a
 **Interface, icon, and everyday use**
 
 - On Windows, the main window uses the Mica Alt backdrop and live system accent coloring across controls and the app icon, with improved small-window layouts, keyboard navigation, accessibility, and read-only folder settings/log persistence.
-- On Android, the app icon adopts the unified Google four-color gradient white-background family style (while keeping the Android 13+ monochrome themed layer), background builds report progress via a foreground service notification, Material 3 Expressive spring transitions and narrow/foldable layouts are polished, and cold-start black regions on WSA are fixed.
+- On Android, the interface and color system are aligned with official Material 3 Expressive guidelines: Android 14+ reads system dynamic color roles directly to stay consistent with first-party Google apps, with refined card surface hierarchy and semantic component colors, 64dp flexible navigation bar and floating toolbar, wavy progress indicators, dual-icon switches, tickless sliders, spring transitions, and polished narrow/foldable layouts.
+- On Android, the app icon adopts the unified Google four-color gradient white-background family style (while keeping the Android 13+ monochrome themed layer), background builds report progress via a foreground service notification, and cold-start black regions on WSA are fixed.
 
 **Updating**
 
@@ -78,7 +80,7 @@ v1.3.2 からのアップデートでは、ディスク作成の高速化と安�
 
 - 更新確認とパッケージのダウンロード先を専用のアップデート配信サービスへ切り替え、GitHub 接続不良や API 回数制限による更新失敗を回避しました。
 - Windows 版はアプリ内で進捗表示付きダウンロードと SHA-256 検証を行い、自動で置き換えて再起動します（フォルダーが読み取り専用の場合は「ダウンロード」フォルダーへ保存し、フォルダーを開く案内を表示します）。
-- Android 版は外部ブラウザーを開かず、アプリ内で APK をバックグラウンドダウンロードし、SHA-256 とパッケージ署名の整合性を確認したうえでシステムインストーラーを自動起動します。
+- Android 版は外部ブラウザーを開かず、アプリ内で APK をバックグラウンドダウンロードし、SHA-256 とパッケージ署名の整合性を確認したうえでシステムインストーラーを自動起動します。「このアプリについて」画面の上部バージョンバッジをタップすると「アップデートを確認」へ自動スクロールして即座に確認を開始します。
 
 **ディスク作成と検証**
 
@@ -98,7 +100,8 @@ v1.3.2 からのアップデートでは、ディスク作成の高速化と安�
 **画面・アイコンと操作性**
 
 - Windows 版はメインウィンドウに Mica Alt マテリアルを採用し、コントロールや実行中アイコンがシステムのアクセントカラーに連動します。小ウィンドウ表示、キーボード操作、アクセシビリティ、読み取り専用フォルダーでの設定・ログ保存も改善しました。
-- Android 版のアプリアイコンを Google 最新の 4 色グラデーション白背景ファミリースタイルへ統一しました（Android 13 以降のモノクロテーマアイコンにも対応）。バックグラウンド制作時の通知進捗表示、Material 3 Expressive のスプリングアニメーション、狭画面・折りたたみ端末レイアウトを磨き上げ、WSA コールドスタート時の黒画面も修正しています。
+- Android 版は公式 Material 3 Expressive ガイドラインに沿って UI と配色体系を刷新しました。Android 14 以降ではシステムのダイナミックカラーロールを直接読み込んでシステムアプリと統一感を保ち、カード階層やコンポーネント配色、64dp ナビゲーションバー／フローティングツールバー、波形プログレスバー、デュアルアイコンスイッチ、目盛りなしスライダー、スプリングアニメーション、狭画面・折りたたみ端末レイアウトを磨き上げています。
+- Android 版のアプリアイコンを Google 最新の 4 色グラデーション白背景ファミリースタイルへ統一しました（Android 13 以降のモノクロテーマアイコンにも対応）。バックグラウンド制作時の通知進捗表示に対応し、WSA コールドスタート時の黒画面も修正しています。
 
 **更新方法**
 
