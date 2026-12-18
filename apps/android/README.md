@@ -114,8 +114,8 @@ prepare → 编码 → author → verify 链路需要单独在设备上执行。
 - Android NDK：`build/android-ndk-r30`；`tools/android/ndk-env.ps1` 设置
   `ANDROID_NDK_ROOT`、API 24 的 clang/linker 与 `DVDA_FFMPEG_PREFIX`。
 - Rust：stable，target `aarch64-linux-android`。
-- 图标：Android 采用 MD3E 自适应矢量图标（`mipmap-anydpi-v26/ic_launcher.xml`
-  配合 `values-v31` 系统莫奈动态取色与 `ic_launcher_monochrome.xml` 单色主题图层），
+- 图标：Android 采用 Google 四色渐变白底家族风格自适应矢量图标（`mipmap-anydpi-v26/ic_launcher.xml`
+  纯白底板搭配红/黄/绿/蓝四色流光渐变前景，并保留 `ic_launcher_monochrome.xml` 单色主题图层），
   传统密度 mipmap、通知栏小图标与 `assets/branding/app_icon.png` 由
   `tools/android/generate-icons.py` 渲染生成（不改变桌面端 `assets/dvd-audio-maker.png`）。
 - 菜单字体：复用项目既有已准备字体 `DvdaNotoCJK-Regular.ttc`

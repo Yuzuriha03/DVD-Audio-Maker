@@ -1072,9 +1072,9 @@ void main() {
     });
   });
 
-  group('MD3E dynamic app logo & adaptive launcher resources', () {
+  group('Google 4-color gradient app logo & adaptive launcher resources', () {
     testWidgets(
-      'ExpressiveAppLogo renders in AuthorCreditsPage, bounces on tap, and updates palette across light, dark, and 5-seed schemes',
+      'ExpressiveAppLogo renders in AuthorCreditsPage, bounces on tap, and keeps unified Google 4-color white-background branding across themes',
       (tester) async {
         final controller = await _createController();
         addTearDown(controller.dispose);
@@ -1097,6 +1097,12 @@ void main() {
         final lightPainter =
             tester.widget<CustomPaint>(customPaintFinder).painter!
                 as ExpressiveAppLogoPainter;
+        expect(lightPainter.palette.background, const Color(0xFFFFFFFF));
+        expect(lightPainter.palette.discRed, const Color(0xFFEA4335));
+        expect(lightPainter.palette.discYellow, const Color(0xFFFBBC05));
+        expect(lightPainter.palette.discGreen, const Color(0xFF34A853));
+        expect(lightPainter.palette.badgeMid, const Color(0xFF4285F4));
+        expect(lightPainter.palette.bars, const Color(0xFFFFFFFF));
 
         await tester.tap(logoFinder);
         await tester.pump();
@@ -1113,13 +1119,12 @@ void main() {
         final darkPainter =
             tester.widget<CustomPaint>(customPaintFinder).painter!
                 as ExpressiveAppLogoPainter;
-        expect(darkPainter.palette, isNot(lightPainter.palette));
-        expect(darkPainter.palette.disc, AppTheme.dark().colorScheme.primary);
-        expect(darkPainter.palette.badge, AppTheme.dark().colorScheme.tertiary);
-        expect(
-          darkPainter.palette.sheenPeak.a,
-          greaterThan(lightPainter.palette.sheenPeak.a),
-        );
+        expect(darkPainter.palette.background, const Color(0xFFFFFFFF));
+        expect(darkPainter.palette.discRed, lightPainter.palette.discRed);
+        expect(darkPainter.palette.discYellow, lightPainter.palette.discYellow);
+        expect(darkPainter.palette.discGreen, lightPainter.palette.discGreen);
+        expect(darkPainter.palette.badgeMid, lightPainter.palette.badgeMid);
+        expect(darkPainter.palette.border, isNot(lightPainter.palette.border));
 
         const greenPalette = SystemDynamicPalette(
           primary: Color(0xFF2E7D32),
@@ -1138,80 +1143,89 @@ void main() {
         final dynamicPainter =
             tester.widget<CustomPaint>(customPaintFinder).painter!
                 as ExpressiveAppLogoPainter;
-        expect(dynamicPainter.palette, isNot(lightPainter.palette));
-        expect(
-          dynamicPainter.palette.disc,
-          AppTheme.light(palette: greenPalette).colorScheme.primary,
-        );
-        expect(
-          dynamicPainter.palette.badge,
-          AppTheme.light(palette: greenPalette).colorScheme.tertiary,
-        );
+        expect(dynamicPainter.palette.background, const Color(0xFFFFFFFF));
+        expect(dynamicPainter.palette.discRed, const Color(0xFFEA4335));
+        expect(dynamicPainter.palette.badgeMid, const Color(0xFF4285F4));
       },
     );
 
-    test('Adaptive launcher XML, Material You v31 dynamic color bindings, and monochrome silhouette are valid', () {
-      final dirs = _resolveDirectories();
-      final resDir = Directory(
-        '${dirs.androidDir.path}/android/app/src/main/res',
-      );
-
-      final adaptiveXml = File(
-        '${resDir.path}/mipmap-anydpi-v26/ic_launcher.xml',
-      ).readAsStringSync();
-      expect(adaptiveXml, contains('<adaptive-icon'));
-      expect(adaptiveXml, contains('@drawable/ic_launcher_background'));
-      expect(adaptiveXml, contains('@drawable/ic_launcher_foreground'));
-      expect(adaptiveXml, contains('<monochrome'));
-      expect(adaptiveXml, contains('@drawable/ic_launcher_monochrome'));
-
-      final bgXml = File('${resDir.path}/drawable/ic_launcher_background.xml')
-          .readAsStringSync();
-      expect(bgXml, contains('@color/ic_logo_bg'));
-      expect(bgXml, isNot(contains('ic_logo_bg_halo')));
-
-      final fgXml = File('${resDir.path}/drawable/ic_launcher_foreground.xml')
-          .readAsStringSync();
-      expect(fgXml, contains('@color/ic_logo_disc'));
-      expect(fgXml, contains('@color/ic_logo_ambient_light'));
-      expect(fgXml, contains('@color/ic_logo_sheen_peak'));
-      expect(fgXml, contains('@color/ic_logo_sheen_mid'));
-      expect(fgXml, contains('@color/ic_logo_sheen_base'));
-      expect(fgXml, contains('@color/ic_logo_sheen_low'));
-      expect(fgXml, contains('@color/ic_logo_track_ring'));
-      expect(fgXml, contains('@color/ic_logo_hub_start'));
-      expect(fgXml, contains('android:type="linear"'));
-      expect(fgXml, contains('android:type="sweep"'));
-      expect(fgXml, contains('@color/ic_logo_badge'));
-      expect(fgXml, contains('@color/ic_logo_bars'));
-      expect(fgXml, isNot(contains('stroke')));
-
-      final monoXml = File('${resDir.path}/drawable/ic_launcher_monochrome.xml')
-          .readAsStringSync();
-      expect(monoXml, contains('#FFFFFFFF'));
-      expect(monoXml, contains('android:fillType="evenOdd"'));
-      expect(monoXml, isNot(contains('stroke')));
-
-      for (final folder in <String>[
-        'values',
-        'values-night',
-        'values-v31',
-        'values-night-v31',
-      ]) {
-        expect(File('${resDir.path}/$folder/colors.xml').existsSync(), isTrue);
-      }
-      for (final v31Folder in <String>['values-v31', 'values-night-v31']) {
-        final v31Colors = File('${resDir.path}/$v31Folder/colors.xml')
-            .readAsStringSync();
-        expect(v31Colors, contains('@android:color/system_accent1_'));
-        expect(v31Colors, contains('@android:color/system_accent3_'));
-        expect(v31Colors, contains('@android:color/system_neutral1_'));
-        expect(
-          File('${resDir.path}/$v31Folder/styles.xml').readAsStringSync(),
-          contains('windowSplashScreenBackground'),
+    test(
+      'Adaptive launcher XML uses Google 4-color gradient on pure white background with monochrome themed layer',
+      () {
+        final dirs = _resolveDirectories();
+        final resDir = Directory(
+          '${dirs.androidDir.path}/android/app/src/main/res',
         );
-      }
-    });
+
+        final adaptiveXml = File(
+          '${resDir.path}/mipmap-anydpi-v26/ic_launcher.xml',
+        ).readAsStringSync();
+        expect(adaptiveXml, contains('<adaptive-icon'));
+        expect(adaptiveXml, contains('@drawable/ic_launcher_background'));
+        expect(adaptiveXml, contains('@drawable/ic_launcher_foreground'));
+        expect(adaptiveXml, contains('<monochrome'));
+        expect(adaptiveXml, contains('@drawable/ic_launcher_monochrome'));
+
+        final bgXml = File('${resDir.path}/drawable/ic_launcher_background.xml')
+            .readAsStringSync();
+        expect(bgXml, contains('@color/ic_logo_bg'));
+        expect(bgXml, isNot(contains('ic_logo_bg_halo')));
+
+        final fgXml = File('${resDir.path}/drawable/ic_launcher_foreground.xml')
+            .readAsStringSync();
+        expect(fgXml, contains('@color/ic_logo_disc_red'));
+        expect(fgXml, contains('@color/ic_logo_disc_yellow'));
+        expect(fgXml, contains('@color/ic_logo_disc_green'));
+        expect(fgXml, contains('@color/ic_logo_disc_teal'));
+        expect(fgXml, contains('@color/ic_logo_ambient_light'));
+        expect(fgXml, contains('@color/ic_logo_sheen_peak'));
+        expect(fgXml, contains('@color/ic_logo_sheen_mid'));
+        expect(fgXml, contains('@color/ic_logo_sheen_base'));
+        expect(fgXml, contains('@color/ic_logo_sheen_low'));
+        expect(fgXml, contains('@color/ic_logo_track_ring'));
+        expect(fgXml, contains('@color/ic_logo_hub_start'));
+        expect(fgXml, contains('android:type="linear"'));
+        expect(fgXml, contains('android:type="sweep"'));
+        expect(fgXml, contains('@color/ic_logo_badge_start'));
+        expect(fgXml, contains('@color/ic_logo_badge_mid'));
+        expect(fgXml, contains('@color/ic_logo_badge_end'));
+        expect(fgXml, contains('@color/ic_logo_bars'));
+        expect(fgXml, isNot(contains('stroke')));
+
+        final monoXml = File(
+          '${resDir.path}/drawable/ic_launcher_monochrome.xml',
+        ).readAsStringSync();
+        expect(monoXml, contains('#FFFFFFFF'));
+        expect(monoXml, contains('android:fillType="evenOdd"'));
+        expect(monoXml, isNot(contains('stroke')));
+
+        for (final folder in <String>[
+          'values',
+          'values-night',
+          'values-v31',
+          'values-night-v31',
+        ]) {
+          final colorsXml = File('${resDir.path}/$folder/colors.xml')
+              .readAsStringSync();
+          expect(colorsXml, contains('<color name="ic_logo_bg">#FFFFFF</color>'));
+        }
+        final baseColors = File('${resDir.path}/values/colors.xml')
+            .readAsStringSync();
+        expect(baseColors, contains('#EA4335'));
+        expect(baseColors, contains('#FBBC05'));
+        expect(baseColors, contains('#34A853'));
+        expect(baseColors, contains('#4285F4'));
+        for (final v31Folder in <String>['values-v31', 'values-night-v31']) {
+          final v31Colors = File('${resDir.path}/$v31Folder/colors.xml')
+              .readAsStringSync();
+          expect(v31Colors, contains('@android:color/system_neutral1_'));
+          expect(
+            File('${resDir.path}/$v31Folder/styles.xml').readAsStringSync(),
+            contains('windowSplashScreenBackground'),
+          );
+        }
+      },
+    );
   });
 }
 

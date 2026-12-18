@@ -6,15 +6,13 @@ import 'package:material_ui/material_ui.dart';
 import '../../theme/app_theme.dart';
 import 'motion.dart';
 
-/// Dynamic Google-style rounded-square brand mark for DVD-Audio Maker.
+/// Google 4-color gradient white-background rounded-square brand mark for
+/// DVD-Audio Maker.
 ///
-/// Mirrors the Android 108dp adaptive launcher icon geometry (flat tonal
-/// rounded-square tile + smooth circular optical disc with subtle angled
-/// specular reflections and clean spindle cutout + negative-space moat +
-/// rounded-square 4-bar equalizer badge) while binding every tone live to
-/// [ThemeData.colorScheme] so the emblem updates instantaneously with 5-seed
-/// Material You wallpaper changes, light/dark mode, and the Dynamic Color
-/// toggle.
+/// Mirrors the Android 108dp adaptive launcher icon geometry and palette
+/// (pure white tile + flowing Google Red/Yellow/Green/Teal-Blue optical disc
+/// with subtle specular reflections and clean spindle cutout + negative-space
+/// moat + Google Blue gradient 4-bar equalizer badge).
 class ExpressiveAppLogo extends StatefulWidget {
   const ExpressiveAppLogo({
     super.key,
@@ -54,21 +52,8 @@ class _ExpressiveAppLogoState extends State<ExpressiveAppLogo> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final dark = scheme.brightness == Brightness.dark;
-    final palette = ExpressiveLogoPalette(
-      background: dark ? scheme.onPrimary : scheme.surfaceContainerLow,
-      disc: scheme.primary,
-      ambientLight: dark ? const Color(0x28FFFFFF) : const Color(0x22FFFFFF),
-      ambientShadow: dark ? const Color(0x24000000) : const Color(0x1A000000),
-      sheenPeak: dark ? const Color(0x6BFFFFFF) : const Color(0x5CFFFFFF),
-      sheenMid: dark ? const Color(0x36FFFFFF) : const Color(0x2EFFFFFF),
-      sheenBase: dark ? const Color(0x14FFFFFF) : const Color(0x10FFFFFF),
-      sheenLow: dark ? const Color(0x0AFFFFFF) : const Color(0x08FFFFFF),
-      trackRing: dark ? const Color(0x38FFFFFF) : const Color(0x2CFFFFFF),
-      hubStart: dark ? const Color(0x54FFFFFF) : const Color(0x5CFFFFFF),
-      hubEnd: dark ? const Color(0x20FFFFFF) : const Color(0x24FFFFFF),
-      badge: scheme.tertiary,
-      bars: scheme.onTertiary,
-      border: scheme.outlineVariant.withAlpha(dark ? 110 : 80),
+    final palette = ExpressiveLogoPalette.googleFamily(
+      border: scheme.outlineVariant.withAlpha(dark ? 96 : 80),
     );
 
     Widget logo = CustomPaint(
@@ -111,7 +96,13 @@ class _ExpressiveAppLogoState extends State<ExpressiveAppLogo> {
 class ExpressiveLogoPalette {
   const ExpressiveLogoPalette({
     required this.background,
-    required this.disc,
+    required this.discRed,
+    required this.discOrange,
+    required this.discYellow,
+    required this.discLime,
+    required this.discGreen,
+    required this.discTeal,
+    required this.discSeam,
     required this.ambientLight,
     required this.ambientShadow,
     required this.sheenPeak,
@@ -121,13 +112,48 @@ class ExpressiveLogoPalette {
     required this.trackRing,
     required this.hubStart,
     required this.hubEnd,
-    required this.badge,
+    required this.badgeStart,
+    required this.badgeMid,
+    required this.badgeEnd,
     required this.bars,
     required this.border,
   });
 
+  /// Canonical Google 4-color gradient white-background family palette.
+  factory ExpressiveLogoPalette.googleFamily({required Color border}) =>
+      ExpressiveLogoPalette(
+        background: const Color(0xFFFFFFFF),
+        discRed: const Color(0xFFEA4335),
+        discOrange: const Color(0xFFF97A1F),
+        discYellow: const Color(0xFFFBBC05),
+        discLime: const Color(0xFFA0C926),
+        discGreen: const Color(0xFF34A853),
+        discTeal: const Color(0xFF2D96D8),
+        discSeam: const Color(0xFF4285F4),
+        ambientLight: const Color(0x1AFFFFFF),
+        ambientShadow: const Color(0x10000000),
+        sheenPeak: const Color(0x3AFFFFFF),
+        sheenMid: const Color(0x1CFFFFFF),
+        sheenBase: const Color(0x0AFFFFFF),
+        sheenLow: const Color(0x06FFFFFF),
+        trackRing: const Color(0x36FFFFFF),
+        hubStart: const Color(0x62FFFFFF),
+        hubEnd: const Color(0x2AFFFFFF),
+        badgeStart: const Color(0xFF5394FF),
+        badgeMid: const Color(0xFF4285F4),
+        badgeEnd: const Color(0xFF1B6EF3),
+        bars: const Color(0xFFFFFFFF),
+        border: border,
+      );
+
   final Color background;
-  final Color disc;
+  final Color discRed;
+  final Color discOrange;
+  final Color discYellow;
+  final Color discLime;
+  final Color discGreen;
+  final Color discTeal;
+  final Color discSeam;
   final Color ambientLight;
   final Color ambientShadow;
   final Color sheenPeak;
@@ -137,7 +163,9 @@ class ExpressiveLogoPalette {
   final Color trackRing;
   final Color hubStart;
   final Color hubEnd;
-  final Color badge;
+  final Color badgeStart;
+  final Color badgeMid;
+  final Color badgeEnd;
   final Color bars;
   final Color border;
 
@@ -146,7 +174,13 @@ class ExpressiveLogoPalette {
       identical(this, other) ||
       other is ExpressiveLogoPalette &&
           other.background == background &&
-          other.disc == disc &&
+          other.discRed == discRed &&
+          other.discOrange == discOrange &&
+          other.discYellow == discYellow &&
+          other.discLime == discLime &&
+          other.discGreen == discGreen &&
+          other.discTeal == discTeal &&
+          other.discSeam == discSeam &&
           other.ambientLight == ambientLight &&
           other.ambientShadow == ambientShadow &&
           other.sheenPeak == sheenPeak &&
@@ -156,14 +190,22 @@ class ExpressiveLogoPalette {
           other.trackRing == trackRing &&
           other.hubStart == hubStart &&
           other.hubEnd == hubEnd &&
-          other.badge == badge &&
+          other.badgeStart == badgeStart &&
+          other.badgeMid == badgeMid &&
+          other.badgeEnd == badgeEnd &&
           other.bars == bars &&
           other.border == border;
 
   @override
-  int get hashCode => Object.hash(
+  int get hashCode => Object.hashAll(<Object?>[
     background,
-    disc,
+    discRed,
+    discOrange,
+    discYellow,
+    discLime,
+    discGreen,
+    discTeal,
+    discSeam,
     ambientLight,
     ambientShadow,
     sheenPeak,
@@ -173,10 +215,12 @@ class ExpressiveLogoPalette {
     trackRing,
     hubStart,
     hubEnd,
-    badge,
+    badgeStart,
+    badgeMid,
+    badgeEnd,
     bars,
     border,
-  );
+  ]);
 }
 
 class ExpressiveAppLogoPainter extends CustomPainter {
@@ -225,7 +269,7 @@ class ExpressiveAppLogoPainter extends CustomPainter {
     canvas.save();
     canvas.clipRRect(tileRRect);
 
-    // 1. Flat tonal rounded-square background
+    // 1. Crisp pure-white rounded-square family background
     canvas.drawRect(tileRect, Paint()..color = palette.background);
 
     // 2. Smooth circular optical disc minus clean center spindle hole & moat
@@ -245,9 +289,39 @@ class ExpressiveAppLogoPainter extends CustomPainter {
       Path.combine(PathOperation.difference, outerDiscPath, spindleHolePath),
       moatPath,
     );
-    canvas.drawPath(discPath, Paint()..color = palette.disc);
 
-    // 2b. Windows-matched optical reflections, track ring, and clamping hub
+    // 2a. Flowing Google 4-color gradient across the optical disc
+    canvas.drawPath(
+      discPath,
+      Paint()
+        ..shader = ui.Gradient.sweep(
+          discCenter,
+          <Color>[
+            palette.discRed,
+            palette.discSeam,
+            palette.discTeal,
+            palette.discGreen,
+            palette.discLime,
+            palette.discYellow,
+            palette.discOrange,
+            palette.discRed,
+            palette.discRed,
+          ],
+          const <double>[
+            0.0,
+            0.125,
+            0.215,
+            0.315,
+            0.435,
+            0.545,
+            0.675,
+            0.815,
+            1.0,
+          ],
+        ),
+    );
+
+    // 2b. Subtle neutral optical reflections, track ring, and clamping hub
     // clipped strictly to the disc silhouette (no strokes, crisp moat gap).
     canvas.save();
     canvas.clipPath(discPath);
@@ -306,14 +380,24 @@ class ExpressiveAppLogoPainter extends CustomPainter {
     );
     canvas.restore();
 
-    // 3. Rounded-square audio equalizer badge
+    // 3. Rounded-square Google Blue gradient audio equalizer badge
+    final badgeRect = mapRect(59.0, 59.0, 79.0, 79.0);
     final badgeRRect = RRect.fromRectAndRadius(
-      mapRect(59.0, 59.0, 79.0, 79.0),
+      badgeRect,
       Radius.circular(6.2 * scale),
     );
-    canvas.drawRRect(badgeRRect, Paint()..color = palette.badge);
+    canvas.drawRRect(
+      badgeRRect,
+      Paint()
+        ..shader = ui.Gradient.linear(
+          badgeRect.topLeft,
+          badgeRect.bottomRight,
+          <Color>[palette.badgeStart, palette.badgeMid, palette.badgeEnd],
+          const <double>[0.0, 0.45, 1.0],
+        ),
+    );
 
-    // 4. Four crisp vertical pill equalizer bars
+    // 4. Four crisp white vertical pill equalizer bars
     final barPaint = Paint()..color = palette.bars;
     final barRadius = Radius.circular(1.1 * scale);
     for (final rect in _barRects) {
@@ -328,7 +412,7 @@ class ExpressiveAppLogoPainter extends CustomPainter {
 
     canvas.restore();
 
-    // Crisp hairline border so the rounded-square tile separates cleanly from cards
+    // Crisp hairline border so the white rounded-square tile separates cleanly from cards
     canvas.drawRRect(
       tileRRect.deflate(0.5),
       Paint()

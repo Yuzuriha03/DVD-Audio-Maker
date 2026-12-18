@@ -1,17 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="ic_logo_bg">#EAF5FC</color>
-    <color name="ic_logo_disc">#006685</color>
-    <color name="ic_logo_ambient_light">#22FFFFFF</color>
-    <color name="ic_logo_ambient_shadow">#1A000000</color>
-    <color name="ic_logo_sheen_peak">#5CFFFFFF</color>
-    <color name="ic_logo_sheen_mid">#2EFFFFFF</color>
-    <color name="ic_logo_sheen_base">#10FFFFFF</color>
-    <color name="ic_logo_sheen_low">#08FFFFFF</color>
-    <color name="ic_logo_track_ring">#2CFFFFFF</color>
-    <color name="ic_logo_hub_start">#5CFFFFFF</color>
-    <color name="ic_logo_hub_end">#24FFFFFF</color>
-    <color name="ic_logo_badge">#475E8A</color>
+    <color name="ic_logo_bg">#FFFFFF</color>
+    <color name="ic_logo_disc_red">#EA4335</color>
+    <color name="ic_logo_disc_orange">#F97A1F</color>
+    <color name="ic_logo_disc_yellow">#FBBC05</color>
+    <color name="ic_logo_disc_lime">#A0C926</color>
+    <color name="ic_logo_disc_green">#34A853</color>
+    <color name="ic_logo_disc_teal">#2D96D8</color>
+    <color name="ic_logo_disc_seam">#4285F4</color>
+    <color name="ic_logo_ambient_light">#1AFFFFFF</color>
+    <color name="ic_logo_ambient_shadow">#10000000</color>
+    <color name="ic_logo_sheen_peak">#3AFFFFFF</color>
+    <color name="ic_logo_sheen_mid">#1CFFFFFF</color>
+    <color name="ic_logo_sheen_base">#0AFFFFFF</color>
+    <color name="ic_logo_sheen_low">#06FFFFFF</color>
+    <color name="ic_logo_track_ring">#36FFFFFF</color>
+    <color name="ic_logo_hub_start">#62FFFFFF</color>
+    <color name="ic_logo_hub_end">#2AFFFFFF</color>
+    <color name="ic_logo_badge_start">#5394FF</color>
+    <color name="ic_logo_badge_mid">#4285F4</color>
+    <color name="ic_logo_badge_end">#1B6EF3</color>
     <color name="ic_logo_bars">#FFFFFF</color>
-    <color name="ic_splash_bg">#F4FAFF</color>
+    <color name="ic_splash_bg">#FFFFFF</color>
 </resources>

@@ -1,7 +1,7 @@
-"""Generate Google-style rounded-square Android branding, launcher, and notification icons.
+"""Generate Google 4-color gradient white-background Android branding, launcher, and notification icons.
 
 Windows desktop icons continue to derive from assets/dvd-audio-maker.png.
-Android derives its API 26+ adaptive & Material You dynamic icons from vector
+Android derives its API 26+ adaptive & Android 13+ themed icons from vector
 XMLs in res/, and uses this script to render high-resolution supersampled PNGs
 for:
   - apps/android/assets/branding/app_icon.png (512x512)
@@ -41,34 +41,53 @@ BAR_RECTS = (
     (73.30, 66.20, 75.50, 71.80),
 )
 
-# Light Google-style fallback palette matching res/values/colors.xml
-LIGHT_BG = (0xEA, 0xF5, 0xFC, 255)
-LIGHT_DISC = (0x00, 0x66, 0x85, 255)
-LIGHT_BADGE = (0x47, 0x5E, 0x8A, 255)
-LIGHT_BARS = (0xFF, 0xFF, 0xFF, 255)
+# Google 4-color gradient white-background family palette matching res/values/colors.xml
+TILE_BG = (0xFF, 0xFF, 0xFF, 255)
+BARS_COLOR = (0xFF, 0xFF, 0xFF, 255)
 
-# Neutral pure-white continuous anisotropic optical disc reflection, track ring, and hub.
+# Flowing clockwise Google 4-color disc sweep (0.0 = 3 o'clock):
+# Red (top/right) -> Orange -> Yellow (left) -> Lime -> Green (bottom) -> Teal-Blue
+# kissing the Google Blue equalizer badge; seam hidden inside the 4:30 white moat.
+DISC_SWEEP_STOPS = (
+    (0.000, (0xEA, 0x43, 0x35, 255)),
+    (0.125, (0x42, 0x85, 0xF4, 255)),
+    (0.215, (0x2D, 0x96, 0xD8, 255)),
+    (0.315, (0x34, 0xA8, 0x53, 255)),
+    (0.435, (0xA0, 0xC9, 0x26, 255)),
+    (0.545, (0xFB, 0xBC, 0x05, 255)),
+    (0.675, (0xF9, 0x7A, 0x1F, 255)),
+    (0.815, (0xEA, 0x43, 0x35, 255)),
+    (1.000, (0xEA, 0x43, 0x35, 255)),
+)
+
+BADGE_GRADIENT_STOPS = (
+    (0.00, (0x53, 0x94, 0xFF, 255)),
+    (0.45, (0x42, 0x85, 0xF4, 255)),
+    (1.00, (0x1B, 0x6E, 0xF3, 255)),
+)
+
+# Subtle neutral white optical disc reflections, track ring, and clamping hub.
 # Mirrors res/drawable/ic_launcher_foreground.xml & res/values/colors.xml.
 AMBIENT_STOPS = (
-    (0.0, (0xFF, 0xFF, 0xFF, 0x22)),
+    (0.0, (0xFF, 0xFF, 0xFF, 0x1A)),
     (0.5, (0xFF, 0xFF, 0xFF, 0x00)),
-    (1.0, (0x00, 0x00, 0x00, 0x1A)),
+    (1.0, (0x00, 0x00, 0x00, 0x10)),
 )
 SWEEP_STOPS = (
-    (0.000, (0xFF, 0xFF, 0xFF, 0x10)),
-    (0.125, (0xFF, 0xFF, 0xFF, 0x2E)),
-    (0.250, (0xFF, 0xFF, 0xFF, 0x08)),
-    (0.375, (0xFF, 0xFF, 0xFF, 0x2E)),
-    (0.500, (0xFF, 0xFF, 0xFF, 0x08)),
-    (0.625, (0xFF, 0xFF, 0xFF, 0x5C)),
-    (0.750, (0xFF, 0xFF, 0xFF, 0x08)),
-    (0.875, (0xFF, 0xFF, 0xFF, 0x2E)),
-    (1.000, (0xFF, 0xFF, 0xFF, 0x10)),
+    (0.000, (0xFF, 0xFF, 0xFF, 0x0A)),
+    (0.125, (0xFF, 0xFF, 0xFF, 0x1C)),
+    (0.250, (0xFF, 0xFF, 0xFF, 0x06)),
+    (0.375, (0xFF, 0xFF, 0xFF, 0x1C)),
+    (0.500, (0xFF, 0xFF, 0xFF, 0x06)),
+    (0.625, (0xFF, 0xFF, 0xFF, 0x3A)),
+    (0.750, (0xFF, 0xFF, 0xFF, 0x06)),
+    (0.875, (0xFF, 0xFF, 0xFF, 0x1C)),
+    (1.000, (0xFF, 0xFF, 0xFF, 0x0A)),
 )
-TRACK_RING_COLOR = (0xFF, 0xFF, 0xFF, 0x2C)
+TRACK_RING_COLOR = (0xFF, 0xFF, 0xFF, 0x36)
 HUB_STOPS = (
-    (0.0, (0xFF, 0xFF, 0xFF, 0x5C)),
-    (1.0, (0xFF, 0xFF, 0xFF, 0x24)),
+    (0.0, (0xFF, 0xFF, 0xFF, 0x62)),
+    (1.0, (0xFF, 0xFF, 0xFF, 0x2A)),
 )
 
 
@@ -127,20 +146,23 @@ def _sweep_gradient_rgba(
     center_xy: tuple[float, float],
     stops: tuple[tuple[float, tuple[int, int, int, int]], ...],
     grid_size: int = 256,
+    smoothstep: bool = True,
 ) -> Image.Image:
     """Render a continuous clockwise sweep gradient matching Android/Flutter SweepGradient."""
     ratio = grid_size / canvas_size
     cx, cy = center_xy[0] * ratio, center_xy[1] * ratio
 
     lut: list[tuple[int, int, int, int]] = []
-    for i in range(360):
-        t = i / 360.0
+    steps = 720
+    for i in range(steps):
+        t = i / float(steps)
         for s_idx in range(len(stops) - 1):
             t0, c0 = stops[s_idx]
             t1, c1 = stops[s_idx + 1]
             if t <= t1 or s_idx == len(stops) - 2:
                 f = 0.0 if t1 <= t0 else max(0.0, min(1.0, (t - t0) / (t1 - t0)))
-                f = f * f * (3.0 - 2.0 * f)
+                if smoothstep:
+                    f = f * f * (3.0 - 2.0 * f)
                 lut.append(
                     (
                         int(round(c0[0] + (c1[0] - c0[0]) * f)),
@@ -161,7 +183,7 @@ def _sweep_gradient_rgba(
             angle = math.atan2(dy, dx)
             if angle < 0.0:
                 angle += two_pi
-            idx = int(angle / two_pi * 360.0) % 360
+            idx = int(angle / two_pi * steps) % steps
             r, g, b, a = lut[idx]
             buf[offset] = r
             buf[offset + 1] = g
@@ -184,7 +206,7 @@ def _composite_masked_gradient(
 
 
 def render_master_launcher(canvas_size: int = SUPERSAMPLE) -> Image.Image:
-    """Render the clean Google-style rounded-square launcher icon at supersampled size."""
+    """Render the Google 4-color gradient white-background rounded-square launcher icon."""
     # Map the central 72dp window ([18..90]) onto the 92% rounded-square container
     crop_min = 18.0
     crop_span = 72.0
@@ -207,7 +229,7 @@ def render_master_launcher(canvas_size: int = SUPERSAMPLE) -> Image.Image:
         fill=255,
     )
 
-    comp = Image.new("RGBA", (canvas_size, canvas_size), LIGHT_BG)
+    comp = Image.new("RGBA", (canvas_size, canvas_size), TILE_BG)
 
     # Pure circular optical disc minus single clean spindle hole & lower-right moat
     disc_alpha = Image.new("L", (canvas_size, canvas_size), 0)
@@ -215,9 +237,11 @@ def render_master_launcher(canvas_size: int = SUPERSAMPLE) -> Image.Image:
     dd.ellipse(box(DISC_CX - DISC_R, DISC_CY - DISC_R, DISC_CX + DISC_R, DISC_CY + DISC_R), fill=255)
     dd.ellipse(box(DISC_CX - SPINDLE_R, DISC_CY - SPINDLE_R, DISC_CX + SPINDLE_R, DISC_CY + SPINDLE_R), fill=0)
     dd.rounded_rectangle(box(MOAT[0], MOAT[1], MOAT[2], MOAT[3]), radius=MOAT[4] * scale, fill=0)
-    disc_layer = Image.new("RGBA", (canvas_size, canvas_size), LIGHT_DISC[:3] + (0,))
-    disc_layer.putalpha(disc_alpha)
-    comp = Image.alpha_composite(comp, disc_layer)
+
+    disc_grad = _sweep_gradient_rgba(
+        canvas_size, px(DISC_CX, DISC_CY), DISC_SWEEP_STOPS, smoothstep=False
+    )
+    comp = _composite_masked_gradient(comp, disc_alpha, disc_grad)
 
     # 120-degree ambient lighting sheen clipped to the disc silhouette
     ambient_grad = _linear_gradient_rgba(
@@ -256,11 +280,18 @@ def render_master_launcher(canvas_size: int = SUPERSAMPLE) -> Image.Image:
     hub_grad = _linear_gradient_rgba(canvas_size, px(47.19, 45.61), px(60.81, 62.39), HUB_STOPS)
     comp = _composite_masked_gradient(comp, hub_clipped, hub_grad)
 
-    # Rounded-square equalizer badge + 4 crisp vertical pill bars
+    # Rounded-square Google Blue gradient equalizer badge + 4 crisp white vertical pill bars
+    badge_alpha = Image.new("L", (canvas_size, canvas_size), 0)
+    bd = ImageDraw.Draw(badge_alpha)
+    bd.rounded_rectangle(box(BADGE[0], BADGE[1], BADGE[2], BADGE[3]), radius=BADGE[4] * scale, fill=255)
+    badge_grad = _linear_gradient_rgba(
+        canvas_size, px(BADGE[0], BADGE[1]), px(BADGE[2], BADGE[3]), BADGE_GRADIENT_STOPS
+    )
+    comp = _composite_masked_gradient(comp, badge_alpha, badge_grad)
+
     fg = ImageDraw.Draw(comp)
-    fg.rounded_rectangle(box(BADGE[0], BADGE[1], BADGE[2], BADGE[3]), radius=BADGE[4] * scale, fill=LIGHT_BADGE)
     for l, t, r, b in BAR_RECTS:
-        fg.rounded_rectangle(box(l, t, r, b), radius=BAR_R * scale, fill=LIGHT_BARS)
+        fg.rounded_rectangle(box(l, t, r, b), radius=BAR_R * scale, fill=BARS_COLOR)
 
     final = Image.new("RGBA", (canvas_size, canvas_size), (0, 0, 0, 0))
     final.paste(comp, (0, 0), mask)
