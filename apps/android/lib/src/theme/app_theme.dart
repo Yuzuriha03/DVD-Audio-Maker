@@ -44,32 +44,30 @@ class AppTheme {
     SystemDynamicPalette? palette,
   ) {
     if (palette != null && palette.multiPalette) {
-      final p = ColorScheme.fromSeed(
+      // Android's own Material You engine derives every role from the
+      // wallpaper source with the Tonal Spot variant: standard tones (T40
+      // accents, T90 containers, T94-T98 neutral surfaces) and low-chroma
+      // secondary / near-neutral surfaces. The previous per-seed `fidelity`
+      // schemes pinned containers to the mid-tone seed itself, producing
+      // saturated mid-tone blobs that no Google app shows.
+      final base = ColorScheme.fromSeed(
         seedColor: palette.primary,
         brightness: brightness,
-        dynamicSchemeVariant: DynamicSchemeVariant.fidelity,
+        dynamicSchemeVariant: DynamicSchemeVariant.tonalSpot,
       );
+      // Honor distinct wallpaper secondary / tertiary hues while keeping the
+      // standard Tonal Spot tone mapping for each role.
       final s = ColorScheme.fromSeed(
         seedColor: palette.secondary,
         brightness: brightness,
-        dynamicSchemeVariant: DynamicSchemeVariant.fidelity,
+        dynamicSchemeVariant: DynamicSchemeVariant.tonalSpot,
       );
       final t = ColorScheme.fromSeed(
         seedColor: palette.tertiary,
         brightness: brightness,
-        dynamicSchemeVariant: DynamicSchemeVariant.fidelity,
+        dynamicSchemeVariant: DynamicSchemeVariant.tonalSpot,
       );
-      final n = ColorScheme.fromSeed(
-        seedColor: palette.neutral,
-        brightness: brightness,
-        dynamicSchemeVariant: DynamicSchemeVariant.neutral,
-      );
-      final nv = ColorScheme.fromSeed(
-        seedColor: palette.neutralVariant,
-        brightness: brightness,
-        dynamicSchemeVariant: DynamicSchemeVariant.neutral,
-      );
-      return p.copyWith(
+      final blended = base.copyWith(
         secondary: s.secondary,
         onSecondary: s.onSecondary,
         secondaryContainer: s.secondaryContainer,
@@ -78,34 +76,100 @@ class AppTheme {
         secondaryFixedDim: s.secondaryFixedDim,
         onSecondaryFixed: s.onSecondaryFixed,
         onSecondaryFixedVariant: s.onSecondaryFixedVariant,
-        tertiary: t.tertiary,
-        onTertiary: t.onTertiary,
-        tertiaryContainer: t.tertiaryContainer,
-        onTertiaryContainer: t.onTertiaryContainer,
-        tertiaryFixed: t.tertiaryFixed,
-        tertiaryFixedDim: t.tertiaryFixedDim,
-        onTertiaryFixed: t.onTertiaryFixed,
-        onTertiaryFixedVariant: t.onTertiaryFixedVariant,
-        surface: n.surface,
-        onSurface: n.onSurface,
-        surfaceDim: n.surfaceDim,
-        surfaceBright: n.surfaceBright,
-        surfaceContainerLowest: n.surfaceContainerLowest,
-        surfaceContainerLow: n.surfaceContainerLow,
-        surfaceContainer: n.surfaceContainer,
-        surfaceContainerHigh: n.surfaceContainerHigh,
-        surfaceContainerHighest: n.surfaceContainerHighest,
-        inverseSurface: n.inverseSurface,
-        onInverseSurface: n.onInverseSurface,
-        onSurfaceVariant: nv.onSurfaceVariant,
-        outline: nv.outline,
-        outlineVariant: nv.outlineVariant,
+        tertiary: t.primary,
+        onTertiary: t.onPrimary,
+        tertiaryContainer: t.primaryContainer,
+        onTertiaryContainer: t.onPrimaryContainer,
+        tertiaryFixed: t.primaryFixed,
+        tertiaryFixedDim: t.primaryFixedDim,
+        onTertiaryFixed: t.onPrimaryFixed,
+        onTertiaryFixedVariant: t.onPrimaryFixedVariant,
       );
+      // Android 14+ publishes the exact system role colors (the same ones
+      // Gmail and Settings render). Prefer them whenever available.
+      final roles = brightness == Brightness.dark
+          ? palette.darkRoles
+          : palette.lightRoles;
+      return roles.isEmpty ? blended : _applySystemRoles(blended, roles);
     }
     return ColorScheme.fromSeed(
       seedColor: seed ?? palette?.primary ?? brandSeed,
       brightness: brightness,
       dynamicSchemeVariant: DynamicSchemeVariant.vibrant,
+    );
+  }
+
+  /// Overlays Android 14+ system dynamic color roles onto [base].
+  static ColorScheme _applySystemRoles(
+    ColorScheme base,
+    Map<String, Color> roles,
+  ) {
+    Color pick(String name, Color fallback) => roles[name] ?? fallback;
+    return base.copyWith(
+      primary: pick('primary', base.primary),
+      onPrimary: pick('onPrimary', base.onPrimary),
+      primaryContainer: pick('primaryContainer', base.primaryContainer),
+      onPrimaryContainer: pick('onPrimaryContainer', base.onPrimaryContainer),
+      primaryFixed: pick('primaryFixed', base.primaryFixed),
+      primaryFixedDim: pick('primaryFixedDim', base.primaryFixedDim),
+      onPrimaryFixed: pick('onPrimaryFixed', base.onPrimaryFixed),
+      onPrimaryFixedVariant: pick(
+        'onPrimaryFixedVariant',
+        base.onPrimaryFixedVariant,
+      ),
+      secondary: pick('secondary', base.secondary),
+      onSecondary: pick('onSecondary', base.onSecondary),
+      secondaryContainer: pick('secondaryContainer', base.secondaryContainer),
+      onSecondaryContainer: pick(
+        'onSecondaryContainer',
+        base.onSecondaryContainer,
+      ),
+      secondaryFixed: pick('secondaryFixed', base.secondaryFixed),
+      secondaryFixedDim: pick('secondaryFixedDim', base.secondaryFixedDim),
+      onSecondaryFixed: pick('onSecondaryFixed', base.onSecondaryFixed),
+      onSecondaryFixedVariant: pick(
+        'onSecondaryFixedVariant',
+        base.onSecondaryFixedVariant,
+      ),
+      tertiary: pick('tertiary', base.tertiary),
+      onTertiary: pick('onTertiary', base.onTertiary),
+      tertiaryContainer: pick('tertiaryContainer', base.tertiaryContainer),
+      onTertiaryContainer: pick(
+        'onTertiaryContainer',
+        base.onTertiaryContainer,
+      ),
+      tertiaryFixed: pick('tertiaryFixed', base.tertiaryFixed),
+      tertiaryFixedDim: pick('tertiaryFixedDim', base.tertiaryFixedDim),
+      onTertiaryFixed: pick('onTertiaryFixed', base.onTertiaryFixed),
+      onTertiaryFixedVariant: pick(
+        'onTertiaryFixedVariant',
+        base.onTertiaryFixedVariant,
+      ),
+      error: pick('error', base.error),
+      onError: pick('onError', base.onError),
+      errorContainer: pick('errorContainer', base.errorContainer),
+      onErrorContainer: pick('onErrorContainer', base.onErrorContainer),
+      surface: pick('surface', base.surface),
+      onSurface: pick('onSurface', base.onSurface),
+      surfaceDim: pick('surfaceDim', base.surfaceDim),
+      surfaceBright: pick('surfaceBright', base.surfaceBright),
+      surfaceContainerLowest: pick(
+        'surfaceContainerLowest',
+        base.surfaceContainerLowest,
+      ),
+      surfaceContainerLow: pick('surfaceContainerLow', base.surfaceContainerLow),
+      surfaceContainer: pick('surfaceContainer', base.surfaceContainer),
+      surfaceContainerHigh: pick(
+        'surfaceContainerHigh',
+        base.surfaceContainerHigh,
+      ),
+      surfaceContainerHighest: pick(
+        'surfaceContainerHighest',
+        base.surfaceContainerHighest,
+      ),
+      onSurfaceVariant: pick('onSurfaceVariant', base.onSurfaceVariant),
+      outline: pick('outline', base.outline),
+      outlineVariant: pick('outlineVariant', base.outlineVariant),
     );
   }
 

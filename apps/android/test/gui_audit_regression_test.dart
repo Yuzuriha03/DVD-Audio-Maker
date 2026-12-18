@@ -794,7 +794,7 @@ void main() {
 
   group('P3 token alignment, LogViewer sync, semantics & polish', () {
     testWidgets(
-      'ChoiceCard uses tertiaryContainer and AudioSection uses DESIGN.md shapes and guards empty picks',
+      'ChoiceCard uses secondaryContainer selection and AudioSection uses DESIGN.md shapes and guards empty picks',
       (tester) async {
         final platform = _StubPlatform(
           pickedDirectory: const DirectorySelection(
@@ -851,7 +851,7 @@ void main() {
               )
               .first,
         );
-        expect(cardMaterial.color, scheme.tertiaryContainer);
+        expect(cardMaterial.color, scheme.secondaryContainer);
 
         // Tapping external folder with empty DirectorySelection preserves existing path.
         await tester.tap(find.byKey(const ValueKey('external-folder')));

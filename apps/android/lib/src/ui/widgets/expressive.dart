@@ -1183,8 +1183,10 @@ class _SegmentState extends State<_Segment> {
     final unselectedFill = scheme.brightness == Brightness.dark
         ? scheme.surfaceContainerHighest
         : scheme.surfaceContainer;
-    var background = selected ? scheme.secondary : unselectedFill;
-    var foreground = selected ? scheme.onSecondary : scheme.onSurfaceVariant;
+    // M3E filled toggle button colors (Compose ToggleButton defaults):
+    // checked primary / onPrimary, unchecked surfaceContainer.
+    var background = selected ? scheme.primary : unselectedFill;
+    var foreground = selected ? scheme.onPrimary : scheme.onSurfaceVariant;
     if (!enabled) {
       background = selected
           ? scheme.onSurface.withAlpha(31)
@@ -1382,8 +1384,8 @@ class _ChoiceCardState extends State<ChoiceCard> {
         shape: selected
             ? (widget.selectedShape ?? MaterialShapes.cookie9Sided)
             : MaterialShapes.circle,
-        background: selected ? scheme.tertiary : scheme.surfaceContainerHighest,
-        foreground: selected ? scheme.onTertiary : scheme.onSurfaceVariant,
+        background: selected ? scheme.primary : scheme.surfaceContainerHighest,
+        foreground: selected ? scheme.onPrimary : scheme.onSurfaceVariant,
       ),
     );
     final indicator = FadeScaleSwitch(
@@ -1392,7 +1394,7 @@ class _ChoiceCardState extends State<ChoiceCard> {
             ? Icons.check_circle_rounded
             : Icons.radio_button_unchecked_rounded,
         key: ValueKey(selected),
-        color: selected ? scheme.tertiary : scheme.outline,
+        color: selected ? scheme.primary : scheme.outline,
       ),
     );
     return Semantics(
@@ -1409,13 +1411,15 @@ class _ChoiceCardState extends State<ChoiceCard> {
           spring: SpringCurve.fastEffects,
           builder: (context, amount, _) {
             final t = amount.clamp(0.0, 1.0);
+            // Selection uses the secondary container role, like navigation
+            // indicators and selected chips; tertiary stays for accents.
             final fill = Color.lerp(
               groupItemColor(scheme),
-              scheme.tertiaryContainer,
+              scheme.secondaryContainer,
               t,
             )!;
             final stateTint = selected
-                ? scheme.onTertiaryContainer
+                ? scheme.onSecondaryContainer
                 : scheme.onSurface;
             final labels = Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -1425,7 +1429,7 @@ class _ChoiceCardState extends State<ChoiceCard> {
                   style: theme.textTheme.titleMedium?.copyWith(
                     color: Color.lerp(
                       scheme.onSurface,
-                      scheme.onTertiaryContainer,
+                      scheme.onSecondaryContainer,
                       t,
                     ),
                   ),
@@ -1436,7 +1440,7 @@ class _ChoiceCardState extends State<ChoiceCard> {
                   style: theme.textTheme.bodyMedium?.copyWith(
                     color: Color.lerp(
                       scheme.onSurfaceVariant,
-                      scheme.onTertiaryContainer.withAlpha(204),
+                      scheme.onSecondaryContainer,
                       t,
                     ),
                   ),
@@ -1526,7 +1530,7 @@ class NoteCard extends StatelessWidget {
     final scheme = theme.colorScheme;
     final (background, foreground, defaultIcon) = switch (tone) {
       NoteTone.info => (
-        scheme.secondaryContainer.withAlpha(150),
+        scheme.secondaryContainer,
         scheme.onSecondaryContainer,
         Icons.info_outline_rounded,
       ),

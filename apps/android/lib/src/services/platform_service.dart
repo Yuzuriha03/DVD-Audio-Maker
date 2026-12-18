@@ -1,5 +1,8 @@
 import 'dart:io' show Platform;
+
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/services.dart';
+
 import '../../bridge.dart';
 import 'saf_documents.dart';
 
@@ -14,6 +17,8 @@ class SystemDynamicPalette {
     required this.neutral,
     required this.neutralVariant,
     this.multiPalette = true,
+    this.lightRoles = const <String, Color>{},
+    this.darkRoles = const <String, Color>{},
   });
 
   factory SystemDynamicPalette.fromAccent(Color accent) {
@@ -33,6 +38,23 @@ class SystemDynamicPalette {
   final Color neutral;
   final Color neutralVariant;
   final bool multiPalette;
+  final Map<String, Color> lightRoles;
+  final Map<String, Color> darkRoles;
+
+  static Map<String, Color> _parseRoles(Object? raw) {
+    if (raw is! Map) {
+      return const <String, Color>{};
+    }
+    final roles = <String, Color>{};
+    for (final entry in raw.entries) {
+      final name = entry.key;
+      final value = entry.value;
+      if (name is String && value is int) {
+        roles[name] = Color(value.toUnsigned(32));
+      }
+    }
+    return roles;
+  }
 
   static SystemDynamicPalette? fromMap(Object? raw) {
     if (raw is! Map) {
@@ -50,6 +72,13 @@ class SystemDynamicPalette {
         neutralVariant is! int) {
       return null;
     }
+    final roles = raw['roles'];
+    final lightRoles = roles is Map
+        ? _parseRoles(roles['light'])
+        : const <String, Color>{};
+    final darkRoles = roles is Map
+        ? _parseRoles(roles['dark'])
+        : const <String, Color>{};
     return SystemDynamicPalette(
       primary: Color(primary),
       secondary: Color(secondary),
@@ -57,6 +86,8 @@ class SystemDynamicPalette {
       neutral: Color(neutral),
       neutralVariant: Color(neutralVariant),
       multiPalette: true,
+      lightRoles: lightRoles,
+      darkRoles: darkRoles,
     );
   }
 
@@ -69,7 +100,9 @@ class SystemDynamicPalette {
           other.tertiary == tertiary &&
           other.neutral == neutral &&
           other.neutralVariant == neutralVariant &&
-          other.multiPalette == multiPalette;
+          other.multiPalette == multiPalette &&
+          mapEquals(other.lightRoles, lightRoles) &&
+          mapEquals(other.darkRoles, darkRoles);
 
   @override
   int get hashCode => Object.hash(
@@ -79,6 +112,16 @@ class SystemDynamicPalette {
     neutral,
     neutralVariant,
     multiPalette,
+    Object.hashAllUnordered(
+      lightRoles.entries.map(
+        (entry) => Object.hash(entry.key, entry.value),
+      ),
+    ),
+    Object.hashAllUnordered(
+      darkRoles.entries.map(
+        (entry) => Object.hash(entry.key, entry.value),
+      ),
+    ),
   );
 }
 

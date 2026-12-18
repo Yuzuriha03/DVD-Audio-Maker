@@ -328,6 +328,55 @@ void main() {
         );
       },
     );
+
+    test(
+      'dynamic palette keeps Tonal Spot tones and prefers Android 14+ system roles',
+      () {
+        const seed = Color(0xFF4285F4);
+        const palette = SystemDynamicPalette(
+          primary: seed,
+          secondary: seed,
+          tertiary: seed,
+          neutral: Color(0xFF5F6368),
+          neutralVariant: Color(0xFF5F6368),
+        );
+        final tonal = ColorScheme.fromSeed(
+          seedColor: seed,
+          dynamicSchemeVariant: DynamicSchemeVariant.tonalSpot,
+        );
+        final scheme = AppTheme.light(palette: palette).colorScheme;
+        // Containers stay at the light T90 tone instead of the mid-tone seed.
+        expect(scheme.primaryContainer, tonal.primaryContainer);
+        expect(scheme.secondaryContainer, tonal.secondaryContainer);
+        expect(scheme.surfaceContainer, tonal.surfaceContainer);
+        expect(
+          scheme.primaryContainer.computeLuminance(),
+          greaterThan(scheme.primary.computeLuminance()),
+        );
+
+        const systemPrimary = Color(0xFF0B57D0);
+        const systemSurface = Color(0xFFF0F4F9);
+        const darkPrimary = Color(0xFFA8C7FA);
+        const withRoles = SystemDynamicPalette(
+          primary: seed,
+          secondary: seed,
+          tertiary: seed,
+          neutral: Color(0xFF5F6368),
+          neutralVariant: Color(0xFF5F6368),
+          lightRoles: <String, Color>{
+            'primary': systemPrimary,
+            'surfaceContainer': systemSurface,
+          },
+          darkRoles: <String, Color>{'primary': darkPrimary},
+        );
+        final light = AppTheme.light(palette: withRoles).colorScheme;
+        final dark = AppTheme.dark(palette: withRoles).colorScheme;
+        expect(light.primary, systemPrimary);
+        expect(light.surfaceContainer, systemSurface);
+        expect(light.secondaryContainer, tonal.secondaryContainer);
+        expect(dark.primary, darkPrimary);
+      },
+    );
   });
 
   group('Live systemPaletteChanged push & lifecycle resume refresh', () {
@@ -738,7 +787,7 @@ void main() {
           findsOneWidget,
         );
 
-        // ConnectedButtonGroup uses official M3E Tonal Toggle secondary role.
+        // ConnectedButtonGroup uses M3E filled toggle roles (primary checked).
         final lightScheme = AppTheme.light().colorScheme;
         await tester.pumpWidget(
           MaterialApp(
@@ -766,7 +815,7 @@ void main() {
               .ancestor(of: find.text('Beta'), matching: find.byType(Material))
               .first,
         );
-        expect(selectedSegMaterial.color, lightScheme.secondary);
+        expect(selectedSegMaterial.color, lightScheme.primary);
         expect(unselectedSegMaterial.color, lightScheme.surfaceContainer);
       },
     );

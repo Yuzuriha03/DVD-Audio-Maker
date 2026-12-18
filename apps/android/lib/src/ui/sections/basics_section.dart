@@ -421,9 +421,11 @@ class ReadinessCard extends StatelessWidget {
         final baseChipFill = scheme.brightness == Brightness.dark
             ? scheme.surfaceContainerHighest
             : scheme.surfaceContainer;
+        // Opaque roles only: on the ready primaryContainer card the chips
+        // sit on the brightest neutral, like Gmail's chips on tonal cards.
         final chipFill = Color.lerp(
           baseChipFill,
-          scheme.primary.withAlpha(36),
+          scheme.surfaceContainerLowest,
           progress,
         )!;
         return Container(

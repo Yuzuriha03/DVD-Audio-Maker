@@ -110,7 +110,7 @@ class LogPanel extends StatelessWidget {
     final panelColor = expand
         ? groupItemColor(scheme)
         : (scheme.brightness == Brightness.dark
-              ? scheme.surfaceContainerLowest.withAlpha(150)
+              ? scheme.surfaceContainerLowest
               : scheme.surfaceContainer);
     return Container(
       width: double.infinity,

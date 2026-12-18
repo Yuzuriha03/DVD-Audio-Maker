@@ -1728,18 +1728,102 @@ class MainActivity : FlutterActivity() {
      * Full 5-palette Material You seeds (Android 12+) so primary, secondary,
      * tertiary, neutral and neutralVariant tones follow the user's wallpaper.
      */
-    private fun systemDynamicPalette(): Map<String, Int>? {
+    private fun systemDynamicPalette(): Map<String, Any>? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
             return null
         }
         return runCatching {
-            mapOf(
+            val palette = mutableMapOf<String, Any>(
                 "primary" to getColor(android.R.color.system_accent1_500),
                 "secondary" to getColor(android.R.color.system_accent2_500),
                 "tertiary" to getColor(android.R.color.system_accent3_500),
                 "neutral" to getColor(android.R.color.system_neutral1_500),
                 "neutralVariant" to getColor(android.R.color.system_neutral2_500),
             )
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                val lightRoles = linkedMapOf<String, Int>()
+                val darkRoles = linkedMapOf<String, Int>()
+
+                fun addRole(
+                    role: String,
+                    resourceName: String,
+                    light: Boolean = true,
+                    dark: Boolean = true,
+                ) {
+                    val resourceId = resources.getIdentifier(resourceName, "color", "android")
+                    if (resourceId == 0) {
+                        return
+                    }
+                    val color = runCatching { getColor(resourceId) }.getOrNull() ?: return
+                    if (light) {
+                        lightRoles[role] = color
+                    }
+                    if (dark) {
+                        darkRoles[role] = color
+                    }
+                }
+
+                val adaptiveRoles = linkedMapOf(
+                    "primary" to "primary",
+                    "onPrimary" to "on_primary",
+                    "primaryContainer" to "primary_container",
+                    "onPrimaryContainer" to "on_primary_container",
+                    "secondary" to "secondary",
+                    "onSecondary" to "on_secondary",
+                    "secondaryContainer" to "secondary_container",
+                    "onSecondaryContainer" to "on_secondary_container",
+                    "tertiary" to "tertiary",
+                    "onTertiary" to "on_tertiary",
+                    "tertiaryContainer" to "tertiary_container",
+                    "onTertiaryContainer" to "on_tertiary_container",
+                    "error" to "error",
+                    "onError" to "on_error",
+                    "errorContainer" to "error_container",
+                    "onErrorContainer" to "on_error_container",
+                    "surface" to "surface",
+                    "onSurface" to "on_surface",
+                    "surfaceDim" to "surface_dim",
+                    "surfaceBright" to "surface_bright",
+                    "surfaceContainerLowest" to "surface_container_lowest",
+                    "surfaceContainerLow" to "surface_container_low",
+                    "surfaceContainer" to "surface_container",
+                    "surfaceContainerHigh" to "surface_container_high",
+                    "surfaceContainerHighest" to "surface_container_highest",
+                    "onSurfaceVariant" to "on_surface_variant",
+                    "outline" to "outline",
+                    "outlineVariant" to "outline_variant",
+                )
+                for ((role, token) in adaptiveRoles) {
+                    addRole(role, "system_${token}_light", light = true, dark = false)
+                    addRole(role, "system_${token}_dark", light = false, dark = true)
+                }
+
+                val fixedRoles = linkedMapOf(
+                    "primaryFixed" to "system_primary_fixed",
+                    "primaryFixedDim" to "system_primary_fixed_dim",
+                    "onPrimaryFixed" to "system_on_primary_fixed",
+                    "onPrimaryFixedVariant" to "system_on_primary_fixed_variant",
+                    "secondaryFixed" to "system_secondary_fixed",
+                    "secondaryFixedDim" to "system_secondary_fixed_dim",
+                    "onSecondaryFixed" to "system_on_secondary_fixed",
+                    "onSecondaryFixedVariant" to "system_on_secondary_fixed_variant",
+                    "tertiaryFixed" to "system_tertiary_fixed",
+                    "tertiaryFixedDim" to "system_tertiary_fixed_dim",
+                    "onTertiaryFixed" to "system_on_tertiary_fixed",
+                    "onTertiaryFixedVariant" to "system_on_tertiary_fixed_variant",
+                )
+                for ((role, resourceName) in fixedRoles) {
+                    addRole(role, resourceName)
+                }
+
+                if (lightRoles.isNotEmpty()) {
+                    palette["roles"] = linkedMapOf(
+                        "light" to lightRoles,
+                        "dark" to darkRoles,
+                    )
+                }
+            }
+            palette
         }.getOrNull()
     }
 
