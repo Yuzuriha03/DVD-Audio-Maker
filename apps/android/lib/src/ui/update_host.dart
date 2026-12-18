@@ -224,7 +224,7 @@ class UpdateHost extends StatelessWidget {
                           ],
                         ],
                       ),
-                      if (progressBar != null) progressBar,
+                      ?progressBar,
                       Padding(
                         padding: const EdgeInsetsDirectional.only(
                           top: 8,
@@ -256,7 +256,7 @@ class UpdateHost extends StatelessWidget {
                         ],
                       ],
                     ),
-                    if (progressBar != null) progressBar,
+                    ?progressBar,
                   ],
                 );
               },
