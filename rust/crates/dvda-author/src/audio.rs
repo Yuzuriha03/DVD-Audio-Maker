@@ -545,20 +545,8 @@ pub(crate) fn append_pcm_pairs(input: &[u8], bits: u8, channels: u8, output: &mu
                 .iter()
                 .zip(tail.as_chunks_mut::<12>().0.iter_mut())
             {
-                *target = [
-                    source[2],
-                    source[1],
-                    source[5],
-                    source[4],
-                    source[8],
-                    source[7],
-                    source[11],
-                    source[10],
-                    source[0],
-                    source[3],
-                    source[6],
-                    source[9],
-                ];
+                let [b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11] = *source;
+                *target = [b2, b1, b5, b4, b8, b7, b11, b10, b0, b3, b6, b9];
             }
         }
         _ => {
