@@ -144,19 +144,26 @@ unsafe extern "system" {
     fn WaitForSingleObject(handle: *mut std::ffi::c_void, milliseconds: u32) -> u32;
     fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
 }
+struct ProcessHandle(*mut std::ffi::c_void);
+impl Drop for ProcessHandle {
+    fn drop(&mut self) {
+        // SAFETY: the guard owns a live process handle from `OpenProcess`.
+        unsafe {
+            CloseHandle(self.0);
+        }
+    }
+}
 fn assert_terminated(path: &std::path::Path) {
     let pid: u32 = fs::read_to_string(path)
         .expect("Fixture did not start")
         .parse()
         .unwrap();
-    let handle = unsafe { OpenProcess(0x10_0000, 0, pid) };
-    if handle.is_null() {
+    let raw = unsafe { OpenProcess(0x10_0000, 0, pid) };
+    if raw.is_null() {
         assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(87));
     } else {
-        let code = unsafe { WaitForSingleObject(handle, 5000) };
-        unsafe {
-            CloseHandle(handle);
-        }
+        let handle = ProcessHandle(raw);
+        let code = unsafe { WaitForSingleObject(handle.0, 5000) };
         assert_eq!(code, 0, "Leaked descendant {pid}");
     }
 }

@@ -126,27 +126,25 @@ fn validate_entries(value: &Value) -> Result<Map<String, Value>, String> {
 /// asset enumeration or hashing fails, or the combined evidence cannot be
 /// serialized.
 pub fn disc_signature(job: &Job, disc: &Disc) -> Result<String, String> {
-    let value = signature::dispatch(
-        "build.disc_signature",
-        json!({
-            "DiscNumber":disc.number, "VolumeId":format!("{} {}",job.title,disc.number),
-            "IsoName":job.iso_name(disc.number), "Title":job.title,
-            "TitleMode":job.diagnostic_title_mode, "GroupLimit":job.group_track_limit,
-            "AuthorPath":"rust-author",
-            "AuthorLibraryDirectory":
-                crate::platform::author_library_directory(&job.media_library),
-            "MenuEnabled":job.menu_enabled, "MenuTracksPerPage":job.menu_tracks_per_page,
-            "MenuIndexMinimumAlbums":job.menu_index_minimum_albums, "MenuStillPictures":job.menu_still_pictures,
-            "MenuLanguage":job.menu_language,
-            "MenuCoverDim":job.menu_cover_dim, "MenuNorm":job.menu_norm, "MenuFont":job.menu_font,
-            "MenuFontJapanese":job.menu_font_japanese, "MenuFontKorean":job.menu_font_korean,
-            "ImageLibraryDirectory":job.image_library.as_ref().and_then(|p| p.parent()),
-            "Tracks":disc.tracks,
-        }),
-    )?;
+    let request = json!({
+        "DiscNumber":disc.number, "VolumeId":format!("{} {}",job.title,disc.number),
+        "IsoName":job.iso_name(disc.number), "Title":job.title,
+        "TitleMode":job.diagnostic_title_mode, "GroupLimit":job.group_track_limit,
+        "AuthorPath":"rust-author",
+        "AuthorLibraryDirectory":
+            crate::platform::author_library_directory(&job.media_library),
+        "MenuEnabled":job.menu_enabled, "MenuTracksPerPage":job.menu_tracks_per_page,
+        "MenuIndexMinimumAlbums":job.menu_index_minimum_albums, "MenuStillPictures":job.menu_still_pictures,
+        "MenuLanguage":job.menu_language,
+        "MenuCoverDim":job.menu_cover_dim, "MenuNorm":job.menu_norm, "MenuFont":job.menu_font,
+        "MenuFontJapanese":job.menu_font_japanese, "MenuFontKorean":job.menu_font_korean,
+        "ImageLibraryDirectory":job.image_library.as_ref().and_then(|p| p.parent()),
+        "Tracks":disc.tracks,
+    });
     // Include the author, source audio and every file affecting menu rendering.
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let author = crate::signature::cached_file_hash(&exe)?;
+    let value = signature::build_disc_signature_with_author(request, &author)?;
     let sources = disc
         .tracks
         .iter()

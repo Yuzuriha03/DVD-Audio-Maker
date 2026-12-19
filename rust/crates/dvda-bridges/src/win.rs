@@ -1,83 +1,10 @@
-#[cfg(windows)]
-use std::ffi::c_char;
 use std::ffi::c_void;
 pub type Handle = *mut c_void;
 #[cfg(windows)]
 #[link(name = "kernel32")]
 unsafe extern "system" {
-    pub fn GetActiveProcessorCount(group: u16) -> u32;
     pub fn GetModuleFileNameW(module: Handle, path: *mut u16, size: u32) -> u32;
     pub fn GetModuleHandleW(name: *const u16) -> Handle;
-    pub fn GetLastError() -> u32;
-    pub fn CloseHandle(h: Handle) -> i32;
-    pub fn CreateJobObjectW(attr: *const c_void, name: *const u16) -> Handle;
-    pub fn SetInformationJobObject(job: Handle, class: u32, info: *const c_void, size: u32) -> i32;
-    pub fn AssignProcessToJobObject(job: Handle, process: Handle) -> i32;
-    pub fn CreateProcessW(
-        app: *const u16,
-        command: *mut u16,
-        pa: *const c_void,
-        ta: *const c_void,
-        inherit: i32,
-        flags: u32,
-        env: *const c_void,
-        dir: *const u16,
-        start: *mut Startup,
-        info: *mut Process,
-    ) -> i32;
-    pub fn ResumeThread(thread: Handle) -> u32;
-    pub fn TerminateProcess(process: Handle, status: u32) -> i32;
-    pub fn WaitForSingleObject(handle: Handle, time: u32) -> u32;
-    pub fn GetExitCodeProcess(process: Handle, code: *mut u32) -> i32;
-    pub fn GetProcAddress(module: Handle, name: *const c_char) -> *mut c_void;
-}
-#[cfg(windows)]
-#[repr(C)]
-pub struct Startup {
-    pub cb: u32,
-    pub reserved: *mut u16,
-    pub desktop: *mut u16,
-    pub title: *mut u16,
-    pub x: u32,
-    pub y: u32,
-    pub xsize: u32,
-    pub ysize: u32,
-    pub xcount: u32,
-    pub ycount: u32,
-    pub fill: u32,
-    pub flags: u32,
-    pub show: u16,
-    pub cb_reserved: u16,
-    pub reserved2: *mut u8,
-    pub input: Handle,
-    pub output: Handle,
-    pub error: Handle,
-}
-#[cfg(windows)]
-#[repr(C)]
-pub struct Process {
-    pub process: Handle,
-    pub thread: Handle,
-    pub pid: u32,
-    pub tid: u32,
-}
-#[cfg(windows)]
-#[repr(C)]
-pub struct Job {
-    pub process_time: i64,
-    pub job_time: i64,
-    pub flags: u32,
-    pub min: usize,
-    pub max: usize,
-    pub active: u32,
-    pub affinity: usize,
-    pub priority: u32,
-    pub scheduling: u32,
-    pub io: [u64; 6],
-    pub process_memory: usize,
-    pub job_memory: usize,
-    pub peak_process: usize,
-    pub peak_job: usize,
 }
 #[must_use]
 pub fn wide(s: &str) -> Vec<u16> {
@@ -136,9 +63,6 @@ fn workers_for(processors: usize, jobs: usize) -> i32 {
 }
 
 pub fn workers() -> i32 {
-    #[cfg(windows)]
-    let processors = unsafe { GetActiveProcessorCount(0xffff) } as usize;
-    #[cfg(not(windows))]
     let processors = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
     let jobs = ACTIVE_MEDIA_JOBS.load(std::sync::atomic::Ordering::Acquire);
     workers_for(processors, jobs)

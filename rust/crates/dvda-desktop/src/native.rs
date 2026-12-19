@@ -90,10 +90,7 @@ pub(crate) fn default_ui_language() -> u16 {
 }
 
 pub(crate) fn local_time() -> (u16, u16, u16) {
-    let mut value = [0u16; 8];
-    // SAFETY: `value` is a writable SYSTEMTIME-sized output buffer.
-    unsafe { GetLocalTime(&raw mut value) };
-    (value[4], value[5], value[6])
+    dvda_core::local_time_hms()
 }
 
 fn fonts_directory() -> PathBuf {
@@ -1519,7 +1516,6 @@ unsafe extern "system" {
     fn SetLastError(code: u32);
     fn GetCurrentThreadId() -> u32;
     fn GetUserDefaultUILanguage() -> u16;
-    fn GetLocalTime(value: *mut [u16; 8]);
     fn FormatMessageW(
         flags: u32,
         source: *const c_void,

@@ -2,8 +2,6 @@
 pub mod direct;
 #[cfg(feature = "media")]
 pub mod ffmpeg;
-#[cfg(feature = "author-iso")]
-pub mod iso;
 #[cfg(feature = "media")]
 pub mod media;
 #[cfg(feature = "media")]
@@ -11,6 +9,7 @@ mod media_convert;
 #[cfg(feature = "media")]
 pub use media_convert::{PcmFormat, PcmSink};
 #[cfg(feature = "menu")]
+#[forbid(unsafe_code)]
 pub mod menu;
 #[cfg(feature = "media")]
 pub mod menu_media;

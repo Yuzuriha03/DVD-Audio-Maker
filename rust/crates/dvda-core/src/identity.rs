@@ -80,28 +80,51 @@ pub fn compute(path: &str) -> io::Result<Value> {
     let mut head = vec![0; SAMPLE_BYTES.min(usize::try_from(size).unwrap_or(usize::MAX))];
     let mut tail = vec![0; head.len()];
     let tail_offset = size.saturating_sub(tail.len() as u64);
-    #[cfg(target_os = "android")]
-    if is_shared_fd {
-        use std::os::unix::fs::FileExt;
+    if tail_offset == 0 {
+        #[cfg(target_os = "android")]
+        if is_shared_fd {
+            use std::os::unix::fs::FileExt;
 
-        file.read_exact_at(&mut head, 0)?;
-        file.read_exact_at(&mut tail, tail_offset)?;
+            file.read_exact_at(&mut head, 0)?;
+        } else {
+            file.read_exact(&mut head)?;
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = is_shared_fd;
+            file.read_exact(&mut head)?;
+        }
     } else {
-        file.read_exact(&mut head)?;
-        file.seek(SeekFrom::Start(tail_offset))?;
-        file.read_exact(&mut tail)?;
+        #[cfg(target_os = "android")]
+        if is_shared_fd {
+            use std::os::unix::fs::FileExt;
+
+            file.read_exact_at(&mut head, 0)?;
+            file.read_exact_at(&mut tail, tail_offset)?;
+        } else {
+            file.read_exact(&mut head)?;
+            file.seek(SeekFrom::Start(tail_offset))?;
+            file.read_exact(&mut tail)?;
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = is_shared_fd;
+            file.read_exact(&mut head)?;
+            file.seek(SeekFrom::Start(tail_offset))?;
+            file.read_exact(&mut tail)?;
+        }
     }
-    #[cfg(not(target_os = "android"))]
-    {
-        let _ = is_shared_fd;
-        file.read_exact(&mut head)?;
-        file.seek(SeekFrom::Start(tail_offset))?;
-        file.read_exact(&mut tail)?;
-    }
+    let head_hash = crate::hash::hex_digest(&head);
+    let tail_hash = if tail_offset == 0 {
+        None
+    } else {
+        Some(crate::hash::hex_digest(&tail))
+    };
+    let tail_hash = tail_hash.as_deref().unwrap_or(head_hash.as_str());
     Ok(
         json!({"Path": path, "Size": size, "LastWriteUtcTicks": ticks,
-        "HeadHash": &crate::hash::hex_digest(&head)[..32],
-        "TailHash": &crate::hash::hex_digest(&tail)[..32]}),
+        "HeadHash": &head_hash[..32],
+        "TailHash": &tail_hash[..32]}),
     )
 }
 

@@ -514,32 +514,37 @@ for ($i = 0; $i -lt 30; $i++) {
         target: &Path,
         existing: Option<&fs::Metadata>,
     ) -> Result<fs::File, String> {
-        let mut freshly_written = false;
-        if existing.is_none() || open_locked_entry(target, entry, true)?.is_none() {
-            let data = dvda_native::compression::decompress(compressed, entry.size)
-                .map_err(|e| e.to_string())?;
-            if hash::hex_digest(&data) != entry.sha256 {
-                return Err(format!("Runtime checksum mismatch: {}", entry.path));
+        if existing.is_some()
+            && let Some((file, permissions)) = open_locked_entry(target, entry, true)?
+        {
+            if !permissions.readonly() {
+                set_readonly(target, permissions, true).map_err(|e| e.to_string())?;
             }
+            return Ok(file);
+        }
+        let data = dvda_native::compression::decompress(compressed, entry.size)
+            .map_err(|e| e.to_string())?;
+        if hash::hex_digest(&data) != entry.sha256 {
+            return Err(format!("Runtime checksum mismatch: {}", entry.path));
+        }
+        if let Some(metadata) = existing {
+            set_readonly(target, metadata.permissions(), false).map_err(|e| e.to_string())?;
+        }
+        if let Err(error) = state::write_bytes(target, &data) {
             if let Some(metadata) = existing {
-                set_readonly(target, metadata.permissions(), false).map_err(|e| e.to_string())?;
+                let _ = fs::set_permissions(target, metadata.permissions());
             }
-            if let Err(error) = state::write_bytes(target, &data) {
-                if let Some(metadata) = existing {
-                    let _ = fs::set_permissions(target, metadata.permissions());
-                }
-                return Err(format!(
-                    "Cannot write runtime file {}: {}",
-                    target.display(),
-                    error.message
-                ));
-            }
-            freshly_written = true;
+            return Err(format!(
+                "Cannot write runtime file {}: {}",
+                target.display(),
+                error.message
+            ));
         }
         let metadata = fs::symlink_metadata(target).map_err(|e| e.to_string())?;
         check_reparse_point(&metadata)?;
         set_readonly(target, metadata.permissions(), true).map_err(|e| e.to_string())?;
-        open_locked_entry(target, entry, !freshly_written)?
+        open_locked_entry(target, entry, false)?
+            .map(|(file, _permissions)| file)
             .ok_or_else(|| format!("Runtime checksum mismatch: {}", entry.path))
     }
 
@@ -547,7 +552,7 @@ for ($i = 0; $i -lt 30; $i++) {
         target: &Path,
         entry: &Entry,
         verify_hash: bool,
-    ) -> Result<Option<fs::File>, String> {
+    ) -> Result<Option<(fs::File, fs::Permissions)>, String> {
         let file = fs::OpenOptions::new()
             .read(true)
             .share_mode(1) // FILE_SHARE_READ (deny write/delete while loaded)
@@ -565,7 +570,7 @@ for ($i = 0; $i -lt 30; $i++) {
         {
             return Ok(None);
         }
-        Ok(Some(file))
+        Ok(Some((file, metadata.permissions())))
     }
 
     fn set_readonly(

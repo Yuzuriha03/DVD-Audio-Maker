@@ -97,11 +97,9 @@ pub fn encoding_identity(
     let file_hash = task_file_hash;
     let mut components = std::collections::BTreeMap::new();
     let media_image = native_media_image(media);
-    components.insert("media".to_owned(), file_hash(&media_image)?);
-    components.insert(
-        "linked-media-executable".to_owned(),
-        file_hash(&media_image)?,
-    );
+    let media_hash = file_hash(&media_image)?;
+    components.insert("media".to_owned(), media_hash.clone());
+    components.insert("linked-media-executable".to_owned(), media_hash.clone());
     let mut dependencies = Vec::new();
     for directory in dependency_directories(media) {
         for entry in fs::read_dir(&directory).map_err(|error| {
@@ -134,10 +132,7 @@ pub fn encoding_identity(
         ));
     }
     add_dependency_hashes(&mut components, dependencies, &file_hash)?;
-    components.insert(
-        "linked-encoder-executable".to_owned(),
-        file_hash(&media_image)?,
-    );
+    components.insert("linked-encoder-executable".to_owned(), media_hash);
     let _ = encoder;
     let context = if metadata_context.is_empty() {
         "generated-project-live-local-stamp-v5".into()
@@ -287,12 +282,30 @@ pub fn dispatch(operation: &str, request: Value) -> Result<Value, String> {
     if operation != "build.disc_signature" {
         return Err(format!("Unsupported signature operation: {operation}"));
     }
-    let request: Request = serde_json::from_value(request)
-        .map_err(|error| format!("Invalid disc signature request: {error}"))?;
+    let request = parse_request(request)?;
     Ok(Value::String(build(request)?))
 }
 
+pub(crate) fn build_disc_signature_with_author(
+    request: Value,
+    author_identity: &str,
+) -> Result<String, String> {
+    let request = parse_request(request)?;
+    build_with_author(request, author_identity)
+}
+
+fn parse_request(request: Value) -> Result<Request, String> {
+    serde_json::from_value(request)
+        .map_err(|error| format!("Invalid disc signature request: {error}"))
+}
+
 fn build(request: Request) -> Result<String, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let author_identity = task_file_hash(&exe)?;
+    build_with_author(request, &author_identity)
+}
+
+fn build_with_author(request: Request, author_identity: &str) -> Result<String, String> {
     let mut canonical = String::new();
     line(&mut canonical, "disc", &request.disc_number);
     line(&mut canonical, "volid", &request.volume_id);
@@ -300,8 +313,6 @@ fn build(request: Request) -> Result<String, String> {
     line(&mut canonical, "title", &request.title);
     line(&mut canonical, "title_mode", &request.title_mode);
     line(&mut canonical, "group_limit", &request.group_limit);
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let author_identity = task_file_hash(&exe)?;
     line(
         &mut canonical,
         "author",

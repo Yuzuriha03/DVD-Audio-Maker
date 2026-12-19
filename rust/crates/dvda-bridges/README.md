@@ -3,7 +3,7 @@
 Production integration uses the `media` feature for FFmpeg bridges and the
 `dvda-image` crate for Rust image decoding and rendering (default features are
 empty). The `direct` build enables `media,menu`; the `author` build enables
-`media,menu,author-iso`. Neither requires
+`media,menu`. Neither requires
 ImageMagick libraries or XML configuration. `author-loader` is a development acceptance adapter. The C ABI exports remain
 available for native author linkage; external-oracle differential entrypoints
 have been removed.

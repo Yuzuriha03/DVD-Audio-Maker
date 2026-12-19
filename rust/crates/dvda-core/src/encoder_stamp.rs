@@ -32,6 +32,7 @@ fn packet(time: &[u8; 20], machine: &[u8]) -> Vec<u8> {
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetComputerNameW(buffer: *mut u16, size: *mut u32) -> i32;
+    fn GetLocalTime(time: *mut LocalTime);
 }
 fn machine_fingerprint(name: &[u16]) -> String {
     let mut identity = b"DVD-Audio-Maker:computer-name-utf16le:v1\0".to_vec();
@@ -111,15 +112,24 @@ fn format_time(now: &LocalTime) -> Result<[u8; 20], Failure> {
     text.as_bytes().try_into().map_err(|_| invalid())
 }
 #[cfg(windows)]
-fn timestamp() -> Result<[u8; 20], Failure> {
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetLocalTime(time: *mut LocalTime);
-    }
+fn local_time() -> LocalTime {
     let mut now = LocalTime::default();
     // SAFETY: LocalTime has the Win32 SYSTEMTIME layout and is writable.
     unsafe { GetLocalTime(&raw mut now) };
-    format_time(&now)
+    now
+}
+
+/// Current local wall-clock time as `(hour, minute, second)` on Windows.
+#[cfg(windows)]
+#[must_use]
+pub fn local_time_hms() -> (u16, u16, u16) {
+    let now = local_time();
+    (now.hour, now.minute, now.second)
+}
+
+#[cfg(windows)]
+fn timestamp() -> Result<[u8; 20], Failure> {
+    format_time(&local_time())
 }
 
 #[cfg(not(windows))]

@@ -1117,7 +1117,6 @@ name = "dvda-bridges"
 version = "0.1.0"
 dependencies = [
  "dvda-audio",
- "dvda-author",
  "dvda-image",
  "dvda-menu",
  "libc",

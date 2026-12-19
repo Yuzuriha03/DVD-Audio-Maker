@@ -110,12 +110,14 @@ mod platform {
     /// Free bytes on the filesystem named by `root`, or None when unreadable.
     pub(super) fn available(root: &str) -> Option<u64> {
         let path = std::ffi::CString::new(root).ok()?;
+        let mut stats = std::mem::MaybeUninit::<libc::statvfs>::zeroed();
         // SAFETY: statvfs only reads the NUL-terminated path and fills the
         // provided structure when it succeeds.
-        let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
-        if unsafe { libc::statvfs(path.as_ptr(), &raw mut stat) } != 0 {
+        if unsafe { libc::statvfs(path.as_ptr(), stats.as_mut_ptr()) } != 0 {
             return None;
         }
+        // SAFETY: statvfs succeeded and initialized the structure.
+        let stat = unsafe { stats.assume_init() };
         let free = u64::try_from(stat.f_bavail).unwrap_or(0);
         let block_size = if stat.f_frsize != 0 {
             stat.f_frsize

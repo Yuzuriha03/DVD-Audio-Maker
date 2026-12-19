@@ -220,8 +220,11 @@ fn verify_staged_font(runtime: &Path, inputs: &validation::Inputs) -> Result<(),
         return Ok(());
     };
     let staged_hash = validation::file_hash(&staged)?;
-    let expected_hash = validation::file_hash(expected)?;
-    if staged_hash != expected_hash {
+    let matches = match inputs.file_hashes.get("fonts/DvdaNotoCJK-Regular.ttc") {
+        Some(expected_hash) => staged_hash == *expected_hash,
+        None => staged_hash == validation::file_hash(expected)?,
+    };
+    if !matches {
         return Err(format!(
             "Staged menu font conflicts with the author-authenticated font: {} differs from {}",
             staged.display(),
@@ -312,7 +315,7 @@ fn package(options: Args) -> Result<(), String> {
         "crates/dvda-mlp/Cargo.toml",
     ] {
         let path = repository.join("rust").join(name);
-        validation::file_hash(&path)?;
+        fs::File::open(&path).map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
         inputs.records.push(path);
     }
     for name in [
@@ -321,7 +324,7 @@ fn package(options: Args) -> Result<(), String> {
         "assets/dvd-audio-maker.ico",
     ] {
         let path = repository.join(name);
-        validation::file_hash(&path)?;
+        fs::File::open(&path).map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
         inputs.records.push(path);
     }
     let candidate = publication::Candidate::new(&output)?;
@@ -427,7 +430,7 @@ fn package(options: Args) -> Result<(), String> {
         prebuilt: &prebuilt,
         source: &source,
     };
-    finish_release(
+    let exe_hash = finish_release(
         &candidate.root,
         &output,
         &inputs,
@@ -451,12 +454,13 @@ fn package(options: Args) -> Result<(), String> {
         },
         compress_zip,
     )?;
-    print_release(&spec, &output)
+    print_release(&spec, &output, &exe_hash);
+    Ok(())
 }
 
 /// Report only files this package actually published. A single-EXE release has
 /// no release directory; printing one would point at a stale historical folder.
-fn print_release(spec: &ReleaseSpec<'_>, output: &Path) -> Result<(), String> {
+fn print_release(spec: &ReleaseSpec<'_>, output: &Path, exe_hash: &str) {
     if spec.single_exe {
         let exe = output.join(format!(
             "DVD-Audio-Maker-{}-{}.exe",
@@ -468,8 +472,8 @@ fn print_release(spec: &ReleaseSpec<'_>, output: &Path) -> Result<(), String> {
             output.join("MANIFEST.txt").display(),
             output.join("release-build.json").display()
         );
-        println!("[OK] EXE SHA-256: {}", validation::file_hash(&exe)?);
-        return Ok(());
+        println!("[OK] EXE SHA-256: {exe_hash}");
+        return;
     }
     println!(
         "[OK] Release directory: {}",
@@ -484,15 +488,11 @@ fn print_release(spec: &ReleaseSpec<'_>, output: &Path) -> Result<(), String> {
             ))
             .display()
     );
-    println!(
-        "[OK] EXE SHA-256: {}",
-        validation::file_hash(&output.join("DVD-Audio-Maker/DVD-Audio-Maker.exe"))?
-    );
+    println!("[OK] EXE SHA-256: {exe_hash}");
     println!(
         "[OK] Hash/provenance records: {}",
         output.join("MANIFEST.txt").display()
     );
-    Ok(())
 }
 
 fn finish_release(
@@ -502,7 +502,7 @@ fn finish_release(
     spec: &ReleaseSpec<'_>,
     build: impl FnOnce() -> Result<BuildEnvironment, String>,
     compress: impl FnOnce(&Path, &Path) -> Result<(), String>,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let environment = build()?;
     let stage = candidate.join("DVD-Audio-Maker");
     let runtime = candidate.join("runtime-input");
@@ -518,10 +518,14 @@ fn finish_release(
             &candidate.join(&exe_name),
         )?;
         let mut relative_files = vec![PathBuf::from(&exe_name)];
-        write_records(candidate, &relative_files, inputs, spec, &environment)?;
+        let mut hashes = write_records(candidate, &relative_files, inputs, spec, &environment)?;
+        let exe_digest = hashes
+            .remove(&exe_name)
+            .ok_or("Release executable was not recorded")?;
         relative_files.push(PathBuf::from("MANIFEST.txt"));
         relative_files.push(PathBuf::from("release-build.json"));
-        return publication::commit(candidate, output, &relative_files);
+        publication::commit(candidate, output, &relative_files)?;
+        return Ok(exe_digest);
     }
     let archive_name = format!("DVD-Audio-Maker-{}-{}.zip", spec.version, spec.suffix);
     let archive = candidate.join(&archive_name);
@@ -539,10 +543,14 @@ fn finish_release(
         .collect::<Result<_, _>>()?;
     relative_files.sort();
     relative_files.push(PathBuf::from(&archive_name));
-    write_records(candidate, &relative_files, inputs, spec, &environment)?;
+    let mut hashes = write_records(candidate, &relative_files, inputs, spec, &environment)?;
+    let exe_digest = hashes
+        .remove("DVD-Audio-Maker/DVD-Audio-Maker.exe")
+        .ok_or("Release executable was not recorded")?;
     relative_files.push(PathBuf::from("MANIFEST.txt"));
     relative_files.push(PathBuf::from("release-build.json"));
-    publication::commit(candidate, output, &relative_files)
+    publication::commit(candidate, output, &relative_files)?;
+    Ok(exe_digest)
 }
 
 fn write_records(
@@ -551,9 +559,10 @@ fn write_records(
     inputs: &validation::Inputs,
     spec: &ReleaseSpec<'_>,
     environment: &BuildEnvironment,
-) -> Result<(), String> {
+) -> Result<BTreeMap<String, String>, String> {
     let mut rows = String::new();
     let mut records = serde_json::Map::new();
+    let mut hashes = BTreeMap::new();
     for relative in files {
         let path = candidate.join(relative);
         let digest = validation::file_hash(&path)?;
@@ -563,14 +572,18 @@ fn write_records(
         rows.push_str(&name);
         rows.push('\n');
         records.insert(
-            name,
-            serde_json::json!({"bytes": fs::metadata(path).map_err(io_error)?.len(), "sha256": digest}),
+            name.clone(),
+            serde_json::json!({"bytes": fs::metadata(path).map_err(io_error)?.len(), "sha256": &digest}),
         );
+        hashes.insert(name, digest);
     }
     let sources: Vec<_> = inputs
         .records
         .iter()
-        .map(|path| Ok(serde_json::json!({"path": path, "sha256": validation::file_hash(path)?})))
+        .map(|path| {
+            let digest = validation::file_hash(path)?;
+            Ok(serde_json::json!({"path": path, "sha256": digest}))
+        })
         .collect::<Result<_, String>>()?;
     // Record the exact architecture inputs so an x64/WoA release can be traced
     // back to its media, author, fonts and menu directories.
@@ -603,7 +616,8 @@ fn write_records(
         candidate.join("release-build.json"),
         serde_json::to_vec_pretty(&record).map_err(io_error)?,
     )
-    .map_err(io_error)
+    .map_err(io_error)?;
+    Ok(hashes)
 }
 
 /// Start from the Visual Studio environment but drop every inherited build-input
@@ -1021,6 +1035,7 @@ mod tests {
         fs::create_dir_all(&media).unwrap();
         let mut static_inputs = validation::Inputs {
             files: BTreeMap::new(),
+            file_hashes: BTreeMap::new(),
             records: vec![],
             ffmpeg_linkage: validation::FfmpegLinkage::Static,
         };
@@ -1054,6 +1069,7 @@ mod tests {
         let prefix = validation::tests::shared_ffmpeg_fixture(&f.root.join("shared-ffmpeg"));
         let mut shared_inputs = validation::Inputs {
             files: BTreeMap::new(),
+            file_hashes: BTreeMap::new(),
             records: vec![],
             ffmpeg_linkage: validation::FfmpegLinkage::Shared,
         };
@@ -1090,6 +1106,7 @@ mod tests {
         files.insert("fonts/DvdaNotoCJK-Regular.ttc".into(), author_font.clone());
         let inputs = validation::Inputs {
             files,
+            file_hashes: BTreeMap::new(),
             records: vec![],
             ffmpeg_linkage: validation::FfmpegLinkage::Shared,
         };
@@ -1102,6 +1119,7 @@ mod tests {
         );
         let inputs = validation::Inputs {
             files: BTreeMap::new(),
+            file_hashes: BTreeMap::new(),
             records: vec![],
             ffmpeg_linkage: validation::FfmpegLinkage::Shared,
         };
@@ -1174,6 +1192,7 @@ mod tests {
         let paths = SpecPaths::new(&f);
         let inputs = validation::Inputs {
             files: std::collections::BTreeMap::default(),
+            file_hashes: BTreeMap::new(),
             records: vec![],
             ffmpeg_linkage: validation::FfmpegLinkage::Shared,
         };
@@ -1263,7 +1282,7 @@ mod tests {
         fs::create_dir(&stage).unwrap();
         let executable = pe::fixture(false, &["kernel32.dll"], &[]);
         fs::write(stage.join("DVD-Audio-Maker.exe"), &executable).unwrap();
-        finish_release(
+        let exe_hash = finish_release(
             &candidate.root,
             &output,
             &inputs,
@@ -1350,7 +1369,7 @@ mod tests {
         );
         assert_eq!(rows[0].1, exe_name);
         // The single-EXE report must not depend on a release directory.
-        print_release(&spec, &output).unwrap();
+        print_release(&spec, &output, &exe_hash);
     }
 
     #[test]

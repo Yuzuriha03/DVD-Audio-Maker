@@ -27,6 +27,7 @@ impl FfmpegLinkage {
 #[derive(Debug)]
 pub struct Inputs {
     pub files: BTreeMap<String, PathBuf>,
+    pub file_hashes: BTreeMap<String, String>,
     pub records: Vec<PathBuf>,
     pub ffmpeg_linkage: FfmpegLinkage,
 }
@@ -126,6 +127,7 @@ pub fn validate(media: &Path, image: &Path, author: &Path, target: &str) -> Resu
     }
     let mut inputs = Inputs {
         files: BTreeMap::new(),
+        file_hashes: BTreeMap::new(),
         records: Vec::new(),
         ffmpeg_linkage: FfmpegLinkage::Shared,
     };
@@ -397,6 +399,7 @@ fn validate_rust_author(
             return Err(format!("Rust author runtime asset is missing: {required}"));
         }
     }
+    let mut file_hashes = BTreeMap::new();
     for (name, metadata) in assets {
         if name.contains('\\')
             || name
@@ -407,15 +410,18 @@ fn validate_rust_author(
         }
         let path = author.join(name);
         let bytes = fs::read(&path).map_err(err)?;
+        let actual_hash = hash(&bytes);
         if metadata["bytes"].as_u64() != Some(bytes.len() as u64)
-            || metadata["sha256"].as_str() != Some(hash(&bytes).as_str())
+            || metadata["sha256"].as_str() != Some(actual_hash.as_str())
         {
             return Err(format!("Rust author asset checksum mismatch: {name}"));
         }
         files.insert(name.clone(), path);
+        file_hashes.insert(name.clone(), actual_hash);
     }
     Ok(Inputs {
         files,
+        file_hashes,
         records: vec![author.join("author-build.json")],
         ffmpeg_linkage,
     })
@@ -451,7 +457,8 @@ fn component(
                 return Err(format!("Artifact checksum mismatch: {name}"));
             }
             if name.as_bytes().ends_with(b".exe") {
-                validate_binary(&path, entry, false, target)?;
+                imports_for(&bytes, false, target)
+                    .map_err(|e| format!("{}: {e}", path.display()))?;
             }
         } else {
             libraries.insert(name.clone(), entry.clone());

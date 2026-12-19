@@ -497,39 +497,25 @@ pub fn create_mpg(
     let output = path(output)?;
     let norm = CString::new(norm).map_err(|_| "Menu norm contains NUL".to_owned())?;
     let aspect = CString::new(aspect).map_err(|_| "Menu aspect contains NUL".to_owned())?;
-    // SAFETY: Every pointer comes from a live CString that stays on this stack
-    // frame for the whole synchronous call.
-    let code = unsafe {
-        dvda_menu_create_mpg(
-            y4m.as_ptr(),
-            wav.as_ptr(),
-            output.as_ptr(),
-            norm.as_ptr(),
-            aspect.as_ptr(),
-            i32::from(still),
-        )
-    };
-    Ok(code)
-}
-#[unsafe(no_mangle)]
-/// # Safety
-/// Pointer arguments must be valid for their documented ABI and remain live throughout the call.
-pub unsafe extern "C" fn dvda_menu_create_mpg(
-    y4m: *const c_char,
-    wav: *const c_char,
-    path: *const c_char,
-    norm: *const c_char,
-    aspect: *const c_char,
-    still: i32,
-) -> i32 {
-    unsafe {
-        let _log = crate::media::LogGuard::new(crate::media::LogTarget::Menu);
-        let result = std::panic::catch_unwind(|| create(y4m, wav, path, norm, aspect, still));
-        match result {
-            Ok(Ok(())) => 0,
-            // The legacy menu bridge exposes one generic failure status for all
-            // rejected inputs and output paths.
-            Ok(Err(_)) | Err(_) => -1,
+    let _log = crate::media::LogGuard::new(crate::media::LogTarget::Menu);
+    let result = std::panic::catch_unwind(|| {
+        // SAFETY: Every pointer comes from a live CString that stays on this stack
+        // frame for the whole synchronous call.
+        unsafe {
+            create(
+                y4m.as_ptr(),
+                wav.as_ptr(),
+                output.as_ptr(),
+                norm.as_ptr(),
+                aspect.as_ptr(),
+                i32::from(still),
+            )
         }
+    });
+    match result {
+        Ok(Ok(())) => Ok(0),
+        // The legacy menu bridge exposes one generic failure status for all
+        // rejected inputs and output paths.
+        Ok(Err(_)) | Err(_) => Ok(-1),
     }
 }

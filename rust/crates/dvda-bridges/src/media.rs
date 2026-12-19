@@ -565,20 +565,20 @@ unsafe fn run(
         })()
     }
 }
-#[unsafe(no_mangle)]
 /// # Safety
-/// Pointer arguments must be valid for their documented ABI and remain live throughout the call.
-pub unsafe extern "C" fn dvdamedia_run(
-    request: *const Request,
+/// Every non-null pointer stored inside `request` (such as `input`, `output`, and `tags`) as
+/// well as callback arguments and `state` must remain valid for their documented ABI and
+/// unmodified throughout this synchronous call. Callbacks must not unwind.
+pub(crate) unsafe fn dvdamedia_run(
+    request: &Request,
     emit: Emit,
     cancel: Cancel,
     state: *mut c_void,
 ) -> i32 {
     unsafe {
-        if request.is_null()
-            || (*request).size as usize != std::mem::size_of::<Request>()
-            || (*request).abi != 2
-            || (*request).input.is_null()
+        if request.size as usize != std::mem::size_of::<Request>()
+            || request.abi != 2
+            || request.input.is_null()
             || emit.is_none()
         {
             return EINVAL;
@@ -591,7 +591,7 @@ pub unsafe extern "C" fn dvdamedia_run(
         let _media_job = crate::win::media_job();
         let _log = LogGuard::new(LogTarget::Media(call));
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            run(&*request, &mut call, None)
+            run(request, &mut call, None)
         }))
         .unwrap_or(Err(EIO));
         match result {

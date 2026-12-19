@@ -21,17 +21,19 @@ pub mod disk_space;
 pub mod encoder;
 #[allow(unsafe_code)]
 mod encoder_stamp;
+#[cfg(windows)]
+pub use encoder_stamp::local_time_hms;
 pub mod formats;
 pub mod gui;
 pub mod hash;
-#[allow(unsafe_code)]
+#[cfg_attr(target_os = "android", allow(unsafe_code))]
 pub mod identity;
 pub mod ifo;
 pub mod index;
 pub mod lpcm;
 pub mod manifest;
 pub mod media;
-#[allow(unsafe_code)]
+#[cfg_attr(windows, allow(unsafe_code))]
 pub mod menu;
 pub mod menu_check;
 pub mod menu_fonts;
@@ -53,7 +55,7 @@ pub mod process;
 pub mod profile;
 pub mod publication;
 pub mod resume;
-#[allow(unsafe_code)]
+#[cfg_attr(windows, allow(unsafe_code))]
 pub mod runtime;
 pub mod signature;
 pub mod task_log;
