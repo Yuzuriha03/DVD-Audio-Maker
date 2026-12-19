@@ -536,7 +536,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo nextest run --manifest-path rust/Cargo.toml --target x86_64-pc-windows-msvc `
             --locked -p dvda-core --features runtime-xz --lib `
-            -- --exact runtime::tests::archive_reuses_repairs_and_serializes_concurrent_startup
+            -- --exact runtime::windows::tests::archive_reuses_repairs_and_serializes_concurrent_startup
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build Windows Release binaries

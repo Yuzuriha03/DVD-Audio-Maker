@@ -947,7 +947,7 @@ for ($i = 0; $i -lt 30; $i++) {
             )
             .unwrap();
             let options = crate::app::AppOptions::load(Some(&profile)).unwrap();
-            assert!(options.text("MenuRuntimeDirectory").is_empty());
+            assert_eq!(options.text("MenuRuntimeDirectory"), "");
 
             let guard = INIT_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
             crate::runtime::start_background_initialize(archive).unwrap();
