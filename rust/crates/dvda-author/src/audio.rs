@@ -876,4 +876,72 @@ mod tests {
             }
         }
     }
+
+    fn deterministic_bytes(length: usize) -> Vec<u8> {
+        let mut state = 0x1234_5678u32;
+        let mut bytes = Vec::with_capacity(length);
+        while bytes.len() < length {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            bytes.extend_from_slice(&state.to_le_bytes());
+        }
+        bytes.truncate(length);
+        bytes
+    }
+
+    fn pack_reference(input: &[u8], bits: u8, channels: u8, pair_bytes: usize) -> Vec<u8> {
+        let mut output = Vec::with_capacity(input.len());
+        for pair in input.chunks_exact(pair_bytes) {
+            append_pcm_pair(pair, bits, channels, &mut output);
+        }
+        output
+    }
+
+    #[test]
+    #[ignore = "opt-in release benchmark; run with --release -- --ignored --nocapture"]
+    fn bench_lpcm_packing_throughput() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        const TARGET_BYTES: usize = 32 * 1024 * 1024;
+        for (bits, channels) in [(24u8, 2u8), (24, 6), (20, 6)] {
+            let width = if bits == 16 { 2 } else { 3 };
+            let pair_bytes = 2 * usize::from(channels) * width;
+            let bytes = TARGET_BYTES / pair_bytes * pair_bytes;
+            let input = deterministic_bytes(bytes);
+            let expected = pack_reference(&input, bits, channels, pair_bytes);
+            let mut actual = Vec::with_capacity(expected.len());
+            append_pcm_pairs(black_box(&input), bits, channels, black_box(&mut actual));
+            assert_eq!(actual, expected, "{bits}b/{channels}ch");
+
+            let mut scalar_output = Vec::with_capacity(expected.len());
+            let scalar_start = Instant::now();
+            for pair in black_box(input.as_slice()).chunks_exact(pair_bytes) {
+                append_pcm_pair(pair, bits, channels, &mut scalar_output);
+            }
+            let scalar_secs = scalar_start.elapsed().as_secs_f64();
+            black_box(&scalar_output);
+
+            let mut batched_output = Vec::with_capacity(expected.len());
+            let batched_start = Instant::now();
+            append_pcm_pairs(
+                black_box(input.as_slice()),
+                bits,
+                channels,
+                &mut batched_output,
+            );
+            let batched_secs = batched_start.elapsed().as_secs_f64();
+            black_box(&batched_output);
+            assert_eq!(batched_output.len(), scalar_output.len());
+
+            let scalar_ms = scalar_secs * 1000.0;
+            let batched_ms = batched_secs * 1000.0;
+            let speedup = scalar_secs / batched_secs.max(1e-9);
+            let gib = f64::from(u32::try_from(bytes).expect("32 MiB fits in u32"))
+                / (1024.0 * 1024.0 * 1024.0);
+            let throughput = gib / batched_secs.max(1e-9);
+            println!(
+                "[bench:author-lpcm] format={bits}bit/{channels}ch bytes={bytes} scalar_ms={scalar_ms:.2} batched_ms={batched_ms:.2} speedup={speedup:.2}x throughput_gib_s={throughput:.2}"
+            );
+        }
+    }
 }

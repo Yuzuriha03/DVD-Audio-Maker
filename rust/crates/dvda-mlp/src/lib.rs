@@ -12,6 +12,8 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 mod analysis;
+#[cfg(test)]
+mod bench_profile;
 mod coefficients;
 pub mod direct;
 mod entropy;

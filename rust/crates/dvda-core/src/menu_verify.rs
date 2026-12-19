@@ -1206,4 +1206,116 @@ mod tests {
         assert!(ranges.range(7 * 2048, 2048).is_err());
         assert!(ranges.range(u64::MAX, 1).is_err());
     }
+
+    fn photo_like_raster() -> dvda_image::raster::Raster {
+        const WIDTH: usize = 720;
+        const HEIGHT: usize = 576;
+        let mut rgba = Vec::with_capacity(WIDTH * HEIGHT * 4);
+        for y in 0..HEIGHT {
+            for x in 0..WIDTH {
+                let red = u8::try_from((x / 90) * 32 + 16).expect("red gradient fits u8");
+                let green = u8::try_from((y / 72) * 32 + 16).expect("green gradient fits u8");
+                let blue = u8::try_from((x * 3 + y * 5) / 360 % 8 * 32 + 16)
+                    .expect("blue gradient fits u8");
+                rgba.extend_from_slice(&[red, green, blue, 255]);
+            }
+        }
+        dvda_image::raster::Raster::from_rgba(
+            dvda_image::geometry::Dimensions::new(
+                u32::try_from(WIDTH).unwrap(),
+                u32::try_from(HEIGHT).unwrap(),
+            )
+            .unwrap(),
+            rgba,
+        )
+        .unwrap()
+    }
+
+    fn crop_grid() -> [(usize, usize, usize, usize); 36] {
+        std::array::from_fn(|index| {
+            let column = index % 6;
+            let row = index / 6;
+            (column * 120, row * 96, 120, 96)
+        })
+    }
+
+    fn crop_decision(mean: f64, maximum: f64) -> u8 {
+        let mut flags = 0u8;
+        if mean > 160.0 {
+            flags |= 1;
+        }
+        if mean <= 3.0 {
+            flags |= 2;
+        }
+        if maximum <= 200.0 || mean > 200.0 {
+            flags |= 4;
+        }
+        flags
+    }
+
+    fn legacy_decisions(
+        image: &dvda_image::raster::Raster,
+        crops: &[(usize, usize, usize, usize); 36],
+        caller: &mut dyn Callbacks,
+    ) -> (bool, [u8; 36]) {
+        let frame = stats(image, None, caller).unwrap();
+        let near_solid =
+            frame[2] <= 1.0 || frame[3] <= f64::from(u32::try_from(MAX_NEAR_SOLID_COLORS).unwrap());
+        let mut decisions = [0u8; 36];
+        for (region, slot) in crops.iter().zip(decisions.iter_mut()) {
+            let values = stats(image, Some(*region), caller).unwrap();
+            *slot = crop_decision(values[0], values[1]);
+        }
+        (near_solid, decisions)
+    }
+
+    fn fast_decisions(
+        image: &dvda_image::raster::Raster,
+        crops: &[(usize, usize, usize, usize); 36],
+        caller: &mut dyn Callbacks,
+    ) -> (bool, [u8; 36]) {
+        let frame = frame_statistics(image, caller).unwrap();
+        let near_solid = frame.is_near_solid();
+        let mut decisions = [0u8; 36];
+        for (region, slot) in crops.iter().zip(decisions.iter_mut()) {
+            let (mean, maximum) = crop_mean_max(image, *region, caller).unwrap();
+            *slot = crop_decision(mean, maximum);
+        }
+        (near_solid, decisions)
+    }
+
+    #[test]
+    #[ignore = "opt-in release benchmark; run with --release -- --ignored --nocapture"]
+    fn bench_menu_frame_stats_throughput() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        const FRAMES: usize = 100;
+        let image = photo_like_raster();
+        let crops = crop_grid();
+        let mut caller = TestCallbacks(false);
+        let legacy_result = black_box(legacy_decisions(&image, &crops, &mut caller));
+        let fast_result = black_box(fast_decisions(&image, &crops, &mut caller));
+        assert_eq!(fast_result, legacy_result);
+        assert!(!fast_result.0, "benchmark fixture must not look near solid");
+
+        let legacy_start = Instant::now();
+        for _ in 0..FRAMES {
+            black_box(legacy_decisions(&image, &crops, &mut caller));
+        }
+        let legacy_secs = legacy_start.elapsed().as_secs_f64();
+
+        let fast_start = Instant::now();
+        for _ in 0..FRAMES {
+            black_box(fast_decisions(&image, &crops, &mut caller));
+        }
+        let fast_secs = fast_start.elapsed().as_secs_f64();
+
+        let legacy_ms = legacy_secs * 1000.0;
+        let fast_ms = fast_secs * 1000.0;
+        let speedup = legacy_secs / fast_secs.max(1e-9);
+        println!(
+            "[bench:menu-stats] frames={FRAMES} legacy_ms={legacy_ms:.2} fast_ms={fast_ms:.2} speedup={speedup:.2}x"
+        );
+    }
 }

@@ -521,7 +521,8 @@ mod tests {
     use super::*;
 
     fn document(xml: &str) -> Result<Document, String> {
-        let path = std::env::temp_dir().join(format!("dvda-nav-{}.xml", uuid()));
+        let path =
+            std::env::temp_dir().join(format!("dvda-nav-{}-{}.xml", std::process::id(), uuid()));
         std::fs::write(&path, xml).unwrap();
         let result = parse(&path);
         let _ = std::fs::remove_file(path);

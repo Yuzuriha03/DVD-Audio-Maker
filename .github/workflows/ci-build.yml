@@ -34,6 +34,11 @@ on:
         required: true
         default: false
         type: boolean
+      run_benchmarks:
+        description: 'Run opt-in Release throughput & profiling benchmarks (Windows x64)'
+        required: false
+        default: false
+        type: boolean
   push:
     branches: [ main ]
     paths-ignore:
@@ -409,6 +414,42 @@ jobs:
           Remove-Item Env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS -ErrorAction SilentlyContinue
           cargo nextest run --manifest-path rust/crates/dvda-android/Cargo.toml --target x86_64-pc-windows-msvc `
             --locked --lib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Opt-in Release throughput & profiling benchmarks
+        if: github.event_name == 'workflow_dispatch' && inputs.run_benchmarks
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $msvc = (python -X utf8 tools/win-build/msvc_env.py --json --arch x64) | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($p in $msvc.PSObject.Properties) { [Environment]::SetEnvironmentVariable($p.Name, [string]$p.Value, 'Process') }
+          $env:Path = (Join-Path $env:USERPROFILE '.cargo\bin') + ';' + $env:Path
+          $env:DVDA_FFMPEG_PREFIX = (Resolve-Path 'build\msvc-native\ffmpeg-static\install').Path
+          $lld = (Get-Command lld-link.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+          if (-not $lld -and (Test-Path "$env:ProgramFiles\LLVM\bin\lld-link.exe")) {
+            $lld = "$env:ProgramFiles\LLVM\bin\lld-link.exe"
+          }
+          if (-not $lld) {
+            $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+            if (Test-Path $vswhere) {
+              $vsRoot = & $vswhere -latest -products '*' -property installationPath
+              if ($vsRoot -and (Test-Path "$vsRoot\VC\Tools\Llvm\x64\bin\lld-link.exe")) {
+                $lld = "$vsRoot\VC\Tools\Llvm\x64\bin\lld-link.exe"
+              }
+            }
+          }
+          if ($lld) {
+            $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = $lld
+          }
+          $env:CARGO_PROFILE_RELEASE_LTO = 'thin'
+          $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = '8'
+          cargo test --manifest-path rust/Cargo.toml --target x86_64-pc-windows-msvc --release --locked -p dvda-author --lib audio::tests::bench_lpcm_packing_throughput -- --ignored --exact --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --manifest-path rust/Cargo.toml --target x86_64-pc-windows-msvc --release --locked -p dvda-core --lib menu_verify::tests::bench_menu_frame_stats_throughput -- --ignored --exact --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --manifest-path rust/Cargo.toml --target x86_64-pc-windows-msvc --release --locked -p dvda-mlp --lib bench_profile::bench_mlp_long_track_profile -- --ignored --exact --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   win-x64-desktop-test:
