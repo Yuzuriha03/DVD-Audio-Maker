@@ -148,34 +148,41 @@ fn predict_fir_only<const FULL_A: bool>(
     temporary: &mut [i32],
     params: PredictParams,
 ) -> (bool, MlpPredictState) {
+    let direct = if FULL_A { 8 } else { params.direct };
+    let mut predictions = [0.0; 160];
     let mut work = initial;
     let mut fallback = false;
-    for (&sample, destination) in input.iter().zip(&mut *temporary) {
-        let mut prediction = 0.0;
-        if FULL_A {
-            for (&coefficient, &hist) in a.coefficient.iter().zip(&work.input) {
-                prediction += coefficient * f64::from(hist);
-            }
-        } else {
-            for (&coefficient, &hist) in a.coefficient[..params.direct]
-                .iter()
-                .zip(&work.input[..params.direct])
-            {
-                prediction += coefficient * f64::from(hist);
-            }
-        }
-        let residual = -(prediction - f64::from(sample)).floor();
-        let result = (residual * params.inv_divisor).ceil();
-        if !residual.is_finite()
-            || !(-2_147_483_647.0..=2_147_483_647.0).contains(&residual)
-            || result < -params.bound
-            || result >= params.bound
+    let mut offset = 0usize;
+    while offset < input.len() && !fallback {
+        let chunk_len = (input.len() - offset).min(160);
+        let chunk = &input[offset..offset + chunk_len];
+        crate::analysis::simd::fir_only_predictions(
+            &a.coefficient,
+            direct,
+            &work.input,
+            chunk,
+            &mut predictions[..chunk_len],
+        );
+        for (local, (&sample, destination)) in chunk
+            .iter()
+            .zip(&mut temporary[offset..offset + chunk_len])
+            .enumerate()
         {
-            fallback = true;
-            break;
+            let prediction = predictions[local];
+            let residual = -(prediction - f64::from(sample)).floor();
+            let result = (residual * params.inv_divisor).ceil();
+            if !residual.is_finite()
+                || !(-2_147_483_647.0..=2_147_483_647.0).contains(&residual)
+                || result < -params.bound
+                || result >= params.bound
+            {
+                fallback = true;
+                break;
+            }
+            *destination = result as i32;
+            push(&mut work.input, sample as f32);
         }
-        *destination = result as i32;
-        push(&mut work.input, sample as f32);
+        offset += chunk_len;
     }
     if fallback {
         work = initial;

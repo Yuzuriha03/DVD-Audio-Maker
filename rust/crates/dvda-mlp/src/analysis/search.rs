@@ -862,15 +862,7 @@ pub(crate) fn mlp_search_correlation_extended(
                 *sample = f64::from(pcm as f32);
             }
         }
-        for (k, correlation) in r[..=order].iter_mut().enumerate() {
-            let mut sum = 0.0;
-            let current = &y[49..49 + length];
-            let delayed = &y[49 - k..49 - k + length];
-            for (&left, &right) in current.iter().zip(delayed) {
-                sum += left * right;
-            }
-            *correlation += sum;
-        }
+        crate::analysis::simd::accumulate_correlation(&y, length, order, &mut r);
         history.copy_from_slice(&y[length..length + 49]);
         offset += length;
     }
@@ -962,22 +954,10 @@ pub(crate) fn mlp_search_iir_evaluate(
             return -1;
         }
     }
-    for (j, value) in h[..=tail].iter_mut().enumerate() {
-        let mut sum = *value;
-        for (shifted, original) in impulse[j..=tail].iter().zip(&impulse) {
-            sum += shifted * original;
-        }
-        *value = sum;
-    }
-    for n in 0..=aorder {
-        r[n] = h[0] * correlation[n];
-        for j in 1..=tail {
-            let index = n.abs_diff(j);
-            r[n] += (correlation[index] + correlation[n + j]) * h[j];
-        }
-        if !r[n].is_finite() {
-            return -1;
-        }
+    crate::analysis::simd::iir_impulse_autocorrelation(&impulse, tail, &mut h);
+    crate::analysis::simd::iir_weighted_correlation(correlation, &h, aorder, tail, &mut r);
+    if r[..=aorder].iter().any(|v| !v.is_finite()) {
+        return -1;
     }
     if reflect(&mut r, aorder, &mut k) != 0 {
         return -1;

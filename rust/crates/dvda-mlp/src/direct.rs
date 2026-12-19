@@ -537,7 +537,7 @@ mod tests {
                 .error
                 .iter()
                 .take_while(|&&byte| byte != 0)
-                .map(|&byte| byte as u8)
+                .map(|&byte| byte.to_ne_bytes()[0])
                 .collect();
             assert_eq!(
                 unknown_result.status,

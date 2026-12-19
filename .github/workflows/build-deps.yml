@@ -361,6 +361,26 @@ jobs:
           make -j"$(nproc)"
           make install
 
+          # Verify AArch64 NEON assembly was enabled and emitted into static archives.
+          CONFIG_H="$WORK/ffmpeg-build/config.h"
+          for define in '#define HAVE_NEON 1' '#define HAVE_NEON_EXTERNAL 1'; do
+            if ! grep -Fq "$define" "$CONFIG_H"; then
+              echo "Required FFmpeg assembly config missing in config.h: $define" >&2
+              exit 1
+            fi
+          done
+          echo "=== Enabled AArch64 assembly features in config.h ==="
+          grep -E '#define HAVE_(NEON|ARMV8|DOTPROD|I8MM|ARM_CRC|ARM_AES|PMULL|EOR3|SVE|SME)' "$CONFIG_H" || true
+          for lib in avcodec avutil swresample swscale; do
+            MEMBERS="$("$TOOLCHAIN/llvm-ar" t "$INSTALL_PREFIX/lib/lib${lib}.a")"
+            NEON_COUNT="$(grep -ic 'neon' <<< "$MEMBERS" || true)"
+            echo "lib${lib}.a NEON members: $NEON_COUNT"
+            if [[ "$NEON_COUNT" -eq 0 ]]; then
+              echo "Android ARM64 FFmpeg static archive is missing NEON assembly objects: lib${lib}.a" >&2
+              exit 1
+            fi
+          done
+
           cp "$SOXR_PREFIX/lib/libsoxr.a" "$INSTALL_PREFIX/lib/libsoxr.a"
           for lib in avformat avcodec avutil swresample swscale soxr; do
             test -f "$INSTALL_PREFIX/lib/lib${lib}.a"

@@ -108,24 +108,24 @@ pub(crate) fn mlp_matrix_apply(args: MatrixApplyArgs<'_>) -> i32 {
         let target = p.target as usize;
         let step = f64::from(1u32 << qss[target]);
         let inv_step = 1.0 / step;
-        let coefficients = p
-            .coefficient
-            .map(|coefficient| f64::from(coefficient) * (1.0 / 16384.0));
+        let coefficients: [f64; 8] =
+            std::array::from_fn(|index| f64::from(p.coefficient[index]) * (1.0 / 16384.0));
+        let mut sums = [0.0; 160];
+        crate::analysis::simd::matrix_primitive_sums(
+            &work[..count * channels],
+            channels,
+            count,
+            &coefficients,
+            extra0,
+            extra1,
+            &mut sums,
+        );
         for (n, (frame, bits)) in work[..count * channels]
             .chunks_exact_mut(channels)
             .zip(&mut bits[..count])
             .enumerate()
         {
-            let mut sum = 0.0;
-            for (&sample, &coefficient) in frame.iter().zip(&coefficients) {
-                sum += f64::from(sample) * coefficient;
-            }
-            if let Some(extra) = extra0 {
-                sum += f64::from(extra[n]) * coefficients[channels];
-            }
-            if let Some(extra) = extra1 {
-                sum += f64::from(extra[n]) * coefficients[channels + 1];
-            }
+            let sum = sums[n];
             let mut value;
             if p.bypass != 0 {
                 if inverse {

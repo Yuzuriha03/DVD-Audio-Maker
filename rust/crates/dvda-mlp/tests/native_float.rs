@@ -72,7 +72,7 @@ fn long_stream_reports_fifo_rate_limit() {
         .error
         .iter()
         .take_while(|&&c| c != 0)
-        .map(|&c| c as u8)
+        .map(|&c| c.to_ne_bytes()[0])
         .collect();
     assert_eq!(
         String::from_utf8(error).unwrap(),

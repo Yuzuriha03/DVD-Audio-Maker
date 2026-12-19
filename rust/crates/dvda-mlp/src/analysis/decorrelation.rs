@@ -100,20 +100,12 @@ pub(crate) fn mlp_matrix_analysis_add(
         work.difference[ch] = delta;
         work.energy[ch] = add_in_original_order(energy, work.energy[ch]);
     }
-    for ch in 0..work.channels as usize {
-        for j in ch..work.channels as usize {
-            let mut dot = E::from_f64(0.0);
-            for row in difference[..count * 6].as_chunks::<6>().0 {
-                dot = dot.add(E::from_f64(row[ch]).mul(E::from_f64(row[j])));
-            }
-            let value = dot.add(E::from_f64(work.covariance[ch * 6 + j])).to_f64();
-            if !value.is_finite() {
-                return Err(());
-            }
-            work.covariance[ch * 6 + j] = value;
-            work.covariance[j * 6 + ch] = value;
-        }
-    }
+    crate::analysis::simd::accumulate_covariance(
+        &difference,
+        count,
+        work.channels as usize,
+        &mut work.covariance,
+    )?;
     work.samples += count;
     *state = work;
     Ok(())

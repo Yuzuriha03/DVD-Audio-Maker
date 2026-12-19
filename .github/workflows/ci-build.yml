@@ -252,6 +252,16 @@ jobs:
             -- --ignored --exact retained_iso_is_reused_in_place_and_published_independently `
             disabled_resume_and_retained_discs_ignore_locked_movable_record
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Frozen 116-case golden MLP hash matrix (no encoder DLL required).
+          powershell -NoProfile -ExecutionPolicy Bypass -File tools/win-build/cargo-msvc.ps1 `
+            test --manifest-path rust/Cargo.toml --target x86_64-pc-windows-msvc `
+            --locked -p dvda-core --test encoder_native -- linked_mlp_matrix_without_encoder_dll
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Exercise Release AVX2/SSE SIMD codegen and bit-exact parity tests.
+          powershell -NoProfile -ExecutionPolicy Bypass -File tools/win-build/cargo-msvc.ps1 `
+            test --manifest-path rust/Cargo.toml --target x86_64-pc-windows-msvc `
+            --release --locked -p dvda-mlp --lib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           powershell -NoProfile -ExecutionPolicy Bypass -File tools/win-build/cargo-msvc.ps1 `
             test --manifest-path rust/crates/dvda-android/Cargo.toml --target x86_64-pc-windows-msvc `
             --locked --lib
@@ -463,6 +473,28 @@ jobs:
             echo "DVDA_FFMPEG_PREFIX=$GITHUB_WORKSPACE/deps/android-aarch64"
           } >> "$GITHUB_ENV"
           echo "$TOOLCHAIN" >> "$GITHUB_PATH"
+
+      - name: Verify prebuilt FFmpeg NEON objects
+        run: |
+          set -euo pipefail
+          NDK_ROOT="${ANDROID_NDK_ROOT:-${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}}"
+          AR="$NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar"
+          if [[ ! -x "$AR" ]]; then
+            if command -v llvm-ar >/dev/null 2>&1; then
+              AR="$(command -v llvm-ar)"
+            else
+              AR="ar"
+            fi
+          fi
+          for lib in avcodec avutil swresample swscale; do
+            MEMBERS="$("$AR" t "deps/android-aarch64/lib/lib${lib}.a")"
+            NEON_COUNT="$(grep -ic 'neon' <<< "$MEMBERS" || true)"
+            echo "lib${lib}.a NEON members: $NEON_COUNT"
+            if [[ "$NEON_COUNT" -eq 0 ]]; then
+              echo "Prebuilt Android ARM64 FFmpeg archive is missing NEON assembly objects: lib${lib}.a" >&2
+              exit 1
+            fi
+          done
 
       - name: Check formatting (dvda-android)
         run: cargo fmt --manifest-path rust/crates/dvda-android/Cargo.toml -- --check
