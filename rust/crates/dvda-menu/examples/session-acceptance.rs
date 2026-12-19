@@ -238,13 +238,13 @@ mod acceptance {
         assert_ne!(raw_spu(std::ptr::null()), 0);
         assert_ne!(raw_nav(std::ptr::null()), 0);
         let xml = c(&document);
-        let input = c(&input);
-        let output = c(&output);
+        let c_input = c(&input);
+        let c_output = c(&output);
         let mut request = MenuRequest {
             size: 0,
             xml: xml.as_ptr(),
-            input: input.as_ptr(),
-            output: output.as_ptr(),
+            input: c_input.as_ptr(),
+            output: c_output.as_ptr(),
             read_rgba: Some(pixels),
         };
         assert_ne!(raw_spu(&raw const request), 0);
@@ -273,7 +273,7 @@ mod acceptance {
         request.xml = xml.as_ptr();
         request.input = invalid.as_ptr();
         assert_ne!(raw_spu(&raw const request), 0);
-        request.input = input.as_ptr();
+        request.input = c_input.as_ptr();
         request.output = invalid.as_ptr();
         assert_ne!(raw_spu(&raw const request), 0);
         assert_eq!(spu(&document, &input, &output), 0);
