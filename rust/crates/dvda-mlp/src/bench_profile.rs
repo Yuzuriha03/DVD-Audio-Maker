@@ -275,8 +275,8 @@ fn bench_matrix(interleaved: &mut [i32]) -> f64 {
     let qss = [0u32; 6];
     let scale_count = [1u32; 6];
     let mut matrix = [MlpMatrixPrimitive::default(); 6];
-    let mut primitives = 0usize;
-    let mut bypass_bits = 0u32;
+    let mut primitives;
+    let mut bypass_bits;
     let begin = Instant::now();
     for interval in 0..KERNEL_INTERVALS {
         assert!(mlp_matrix_analysis_reset(&mut analysis).is_ok());

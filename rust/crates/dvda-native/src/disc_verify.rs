@@ -1157,13 +1157,14 @@ mod tests {
         let source = Fixture::new(&stream);
         let sources = [source.0.clone()];
         let verifier = NativeDiscVerifier;
+        let sector = mlp(&stream);
         assert!(
             verifier
-                .verify_mlp(&sources, [Ok(stream.clone())].into_iter())
+                .verify_mlp(&sources, [Ok(sector.clone())].into_iter())
                 .is_ok()
         );
         let error = verifier
-            .verify_mlp_coded(&sources, [Ok(stream)].into_iter())
+            .verify_mlp_coded(&sources, [Ok(sector)].into_iter())
             .unwrap_err();
         assert!(error.contains("status -8"), "{error}");
     }
