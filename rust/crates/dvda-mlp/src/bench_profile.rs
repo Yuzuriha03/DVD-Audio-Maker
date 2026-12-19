@@ -244,7 +244,7 @@ fn bench_iir_pool(channels: &[Vec<i32>; KERNEL_CHANNELS]) -> f64 {
             prepared.push(spectrum);
         }
     }
-    let mut search_pools = [MlpSearchPool::default(), MlpSearchPool::default()];
+    let mut search_pools = vec![MlpSearchPool::default(); 2];
     for (entry, seed) in search_pools.iter_mut().zip([1u32, 2]) {
         assert_eq!(mlp_search_pool_init(entry, seed), 0);
     }
