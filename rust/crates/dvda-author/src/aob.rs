@@ -179,15 +179,12 @@ impl AudioReader {
             }
         }
         let full = self.canonical.len() / pair * pair;
-        self.packed.reserve(full);
-        for samples in self.canonical[..full].chunks_exact(pair) {
-            audio::append_pcm_pair(
-                samples,
-                self.info.bits,
-                self.info.channels,
-                &mut self.packed,
-            );
-        }
+        audio::append_pcm_pairs(
+            &self.canonical[..full],
+            self.info.bits,
+            self.info.channels,
+            &mut self.packed,
+        );
         self.carry.extend_from_slice(&self.canonical[full..]);
         Ok(())
     }

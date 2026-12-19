@@ -505,6 +505,76 @@ pub(crate) fn append_pcm_pair(input: &[u8], bits: u8, channels: u8, output: &mut
     output.extend_from_slice(&packed[..len]);
 }
 
+/// Append zero or more complete PCM sample pairs into the author's big-endian
+/// channel order.
+///
+/// # Panics
+/// Panics if `input` does not contain a whole number of sample pairs.
+pub(crate) fn append_pcm_pairs(input: &[u8], bits: u8, channels: u8, output: &mut Vec<u8>) {
+    assert!(
+        (1..=6).contains(&channels) && matches!(bits, 16 | 20 | 24),
+        "Invalid LPCM packing format"
+    );
+    let width = if bits == 16 { 2 } else { 3 };
+    let pair_in_bytes = 2 * usize::from(channels) * width;
+    assert!(
+        input.len().is_multiple_of(pair_in_bytes),
+        "LPCM batch requires whole sample pairs"
+    );
+    match (bits, channels) {
+        (16, 1 | 2) => {
+            let start = output.len();
+            output.resize(start + input.len(), 0);
+            let tail = &mut output[start..];
+            for (source, target) in input
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .zip(tail.as_chunks_mut::<2>().0.iter_mut())
+            {
+                *target = [source[1], source[0]];
+            }
+        }
+        (24, 2) => {
+            let start = output.len();
+            output.resize(start + input.len(), 0);
+            let tail = &mut output[start..];
+            for (source, target) in input
+                .as_chunks::<12>()
+                .0
+                .iter()
+                .zip(tail.as_chunks_mut::<12>().0.iter_mut())
+            {
+                *target = [
+                    source[2],
+                    source[1],
+                    source[5],
+                    source[4],
+                    source[8],
+                    source[7],
+                    source[11],
+                    source[10],
+                    source[0],
+                    source[3],
+                    source[6],
+                    source[9],
+                ];
+            }
+        }
+        _ => {
+            let packed_pair_len = if bits == 20 {
+                usize::from(channels) * 5
+            } else {
+                pair_in_bytes
+            };
+            output.reserve(input.len() / pair_in_bytes * packed_pair_len);
+            for pair in input.chunks_exact(pair_in_bytes) {
+                append_pcm_pair(pair, bits, channels, output);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -627,5 +697,34 @@ mod tests {
         assert_eq!(mlp_sync_crc(&pattern), bit_crc(&pattern));
         let single: Vec<u8> = (0..=u8::MAX).collect();
         assert_eq!(mlp_sync_crc(&single), bit_crc(&single));
+    }
+
+    #[test]
+    fn batched_pcm_packing_matches_single_pair_packing() {
+        for bits in [16u8, 20, 24] {
+            for channels in 1u8..=6 {
+                let width = if bits == 16 { 2 } else { 3 };
+                let pair_in_bytes = 2 * usize::from(channels) * width;
+                for pairs in [0usize, 1, 2, 7, 16, 65] {
+                    let input: Vec<u8> = (0..pairs * pair_in_bytes)
+                        .map(|index| u8::try_from((index * 37 + 11) % 251).unwrap())
+                        .collect();
+                    let mut expected = Vec::new();
+                    for pair in input.chunks_exact(pair_in_bytes) {
+                        expected.extend_from_slice(&pack_pcm_pair(pair, bits, channels).unwrap());
+                    }
+                    let mut actual = Vec::new();
+                    append_pcm_pairs(&input, bits, channels, &mut actual);
+                    assert_eq!(actual, expected, "{bits}b/{channels}ch/{pairs}");
+
+                    let prefix = [0xa5u8, 0x5a, 0x13];
+                    let mut appended = prefix.to_vec();
+                    let mut reference = prefix.to_vec();
+                    reference.extend_from_slice(&expected);
+                    append_pcm_pairs(&input, bits, channels, &mut appended);
+                    assert_eq!(appended, reference, "p:{bits}b/{channels}ch/{pairs}");
+                }
+            }
+        }
     }
 }
