@@ -131,6 +131,7 @@ fn publish_cross_device_copy(source: &Path, destination: &Path, replace: bool) -
         if let Ok(metadata) = fs::metadata(&stage) {
             let mut permissions = metadata.permissions();
             if permissions.readonly() {
+                #[allow(clippy::permissions_set_readonly_false)]
                 permissions.set_readonly(false);
                 let _ = fs::set_permissions(&stage, permissions);
             }
