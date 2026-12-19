@@ -640,7 +640,12 @@ impl<'a> Pcm<'a> {
         }
     }
     fn pack_16_2(raw: &[u8], packed: &mut [u8]) {
-        for (dst, src) in packed.chunks_exact_mut(8).zip(raw.chunks_exact(8)) {
+        for (dst, src) in packed
+            .as_chunks_mut::<8>()
+            .0
+            .iter_mut()
+            .zip(raw.as_chunks::<8>().0.iter())
+        {
             dst[0] = src[1];
             dst[1] = src[0];
             dst[2] = src[3];
@@ -652,7 +657,12 @@ impl<'a> Pcm<'a> {
         }
     }
     fn pack_24_2(raw: &[u8], packed: &mut [u8]) {
-        for (dst, src) in packed.chunks_exact_mut(12).zip(raw.chunks_exact(12)) {
+        for (dst, src) in packed
+            .as_chunks_mut::<12>()
+            .0
+            .iter_mut()
+            .zip(raw.as_chunks::<12>().0.iter())
+        {
             dst[0] = src[2];
             dst[1] = src[1];
             dst[2] = src[5];
@@ -668,7 +678,12 @@ impl<'a> Pcm<'a> {
         }
     }
     fn pack_24_6(raw: &[u8], packed: &mut [u8]) {
-        for (dst, src) in packed.chunks_exact_mut(36).zip(raw.chunks_exact(36)) {
+        for (dst, src) in packed
+            .as_chunks_mut::<36>()
+            .0
+            .iter_mut()
+            .zip(raw.as_chunks::<36>().0.iter())
+        {
             dst[0] = src[8];
             dst[1] = src[7];
             dst[2] = src[11];

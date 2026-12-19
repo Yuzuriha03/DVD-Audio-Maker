@@ -526,9 +526,9 @@ jobs:
           cargo nextest run --manifest-path rust/Cargo.toml --target x86_64-pc-windows-msvc `
             --locked -p dvda-desktop --bin dvda-desktop
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          # Toolchain packaging tests.
+          # Toolchain packaging tests (binary crate).
           cargo nextest run --manifest-path rust/Cargo.toml --target x86_64-pc-windows-msvc `
-            --locked -p dvda-toolchain --lib
+            --locked -p dvda-toolchain --bin dvda-toolchain
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # All runtime-xz compression tests under the runtime-xz feature graph.
           cargo nextest run --manifest-path rust/Cargo.toml --target x86_64-pc-windows-msvc `
