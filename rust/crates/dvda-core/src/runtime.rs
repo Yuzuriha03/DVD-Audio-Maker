@@ -85,7 +85,8 @@ mod windows {
     use serde::{Deserialize, Serialize};
     use std::{
         collections::HashSet,
-        fs, io,
+        fs,
+        io::{self, Read},
         os::windows::{
             fs::{MetadataExt, OpenOptionsExt},
             process::CommandExt,
@@ -515,7 +516,7 @@ for ($i = 0; $i -lt 30; $i++) {
         existing: Option<&fs::Metadata>,
     ) -> Result<fs::File, String> {
         if existing.is_some()
-            && let Some((file, permissions)) = open_locked_entry(target, entry, true)?
+            && let Some((file, permissions)) = open_locked_entry(target, entry)?
         {
             if !permissions.readonly() {
                 set_readonly(target, permissions, true).map_err(|e| e.to_string())?;
@@ -540,18 +541,17 @@ for ($i = 0; $i -lt 30; $i++) {
                 error.message
             ));
         }
-        let metadata = fs::symlink_metadata(target).map_err(|e| e.to_string())?;
-        check_reparse_point(&metadata)?;
-        set_readonly(target, metadata.permissions(), true).map_err(|e| e.to_string())?;
-        open_locked_entry(target, entry, false)?
-            .map(|(file, _permissions)| file)
-            .ok_or_else(|| format!("Runtime checksum mismatch: {}", entry.path))
+        let (file, permissions) = open_locked_entry_matching(target, &data)?
+            .ok_or_else(|| format!("Runtime checksum mismatch: {}", entry.path))?;
+        if !permissions.readonly() {
+            set_readonly(target, permissions, true).map_err(|e| e.to_string())?;
+        }
+        Ok(file)
     }
 
-    fn open_locked_entry(
+    fn open_locked_handle(
         target: &Path,
-        entry: &Entry,
-        verify_hash: bool,
+        expected_size: usize,
     ) -> Result<Option<(fs::File, fs::Permissions)>, String> {
         let file = fs::OpenOptions::new()
             .read(true)
@@ -564,13 +564,57 @@ for ($i = 0; $i -lt 30; $i++) {
         if !metadata.is_file() {
             return Err("Invalid runtime target".into());
         }
-        if metadata.len() != entry.size as u64
-            || (verify_hash
-                && hash::reader_digest(&file).map_err(|e| e.to_string())? != entry.sha256)
-        {
+        if metadata.len() != expected_size as u64 {
             return Ok(None);
         }
         Ok(Some((file, metadata.permissions())))
+    }
+
+    fn open_locked_entry(
+        target: &Path,
+        entry: &Entry,
+    ) -> Result<Option<(fs::File, fs::Permissions)>, String> {
+        let Some((file, permissions)) = open_locked_handle(target, entry.size)? else {
+            return Ok(None);
+        };
+        if hash::reader_digest(&file).map_err(|e| e.to_string())? != entry.sha256 {
+            return Ok(None);
+        }
+        Ok(Some((file, permissions)))
+    }
+
+    fn file_matches_bytes(file: &mut fs::File, expected: &[u8]) -> io::Result<bool> {
+        let mut buffer = vec![0u8; 64 * 1024];
+        let mut offset = 0usize;
+        loop {
+            let count = match file.read(&mut buffer) {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                result => result?,
+            };
+            if count == 0 {
+                return Ok(offset == expected.len());
+            }
+            let Some(end) = offset.checked_add(count) else {
+                return Ok(false);
+            };
+            if expected.get(offset..end) != Some(&buffer[..count]) {
+                return Ok(false);
+            }
+            offset = end;
+        }
+    }
+
+    fn open_locked_entry_matching(
+        target: &Path,
+        expected: &[u8],
+    ) -> Result<Option<(fs::File, fs::Permissions)>, String> {
+        let Some((mut file, permissions)) = open_locked_handle(target, expected.len())? else {
+            return Ok(None);
+        };
+        if !file_matches_bytes(&mut file, expected).map_err(|e| e.to_string())? {
+            return Ok(None);
+        }
+        Ok(Some((file, permissions)))
     }
 
     fn set_readonly(
@@ -1021,8 +1065,16 @@ for ($i = 0; $i -lt 30; $i++) {
             let codec = output.join("codec.dll");
             let permissions = fs::metadata(&codec).unwrap().permissions();
             assert!(permissions.readonly());
+            // Clearing readonly without changing bytes must still reuse the file and restore readonly.
+            set_readonly(&codec, permissions, false).unwrap();
+            assert!(!fs::metadata(&codec).unwrap().permissions().readonly());
+            assert_eq!(extract(&archive, &cache).unwrap(), output);
+            assert!(fs::metadata(&codec).unwrap().permissions().readonly());
+            assert_eq!(fs::metadata(&codec).unwrap().modified().unwrap(), time);
+            let permissions = fs::metadata(&codec).unwrap().permissions();
             set_readonly(&codec, permissions, false).unwrap();
             fs::write(&codec, vec![43; data.len()]).unwrap();
+            assert!(open_locked_entry_matching(&codec, &data).unwrap().is_none());
             fs::OpenOptions::new()
                 .write(true)
                 .open(output.join("codec.dll"))

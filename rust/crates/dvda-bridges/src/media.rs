@@ -566,9 +566,10 @@ unsafe fn run(
     }
 }
 /// # Safety
-/// Every non-null pointer stored inside `request` (such as `input`, `output`, and `tags`) as
-/// well as callback arguments and `state` must remain valid for their documented ABI and
-/// unmodified throughout this synchronous call. Callbacks must not unwind.
+/// Every non-null pointer stored inside `request` (such as `input`, `output`, and `tags`) must
+/// remain valid for its documented ABI and unmodified throughout this synchronous call.
+/// `state` must remain valid for any access performed by `emit` and `cancel` during the call,
+/// and callbacks must not unwind.
 pub(crate) unsafe fn dvdamedia_run(
     request: &Request,
     emit: Emit,
