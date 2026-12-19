@@ -1809,10 +1809,9 @@ pub fn author(
             let mut streams = Vec::new();
             let mut still_paths = HashMap::<PathBuf, (PathBuf, u32)>::new();
             let mut still_contents = HashMap::<Vec<u8>, (PathBuf, u32)>::new();
-            for (rank, input) in flat.iter().enumerate() {
+            for (rank, &input) in flat.iter().enumerate() {
                 check(callbacks)?;
-                let input_path = input.to_path_buf();
-                let (stream, size) = if let Some(cached) = still_paths.get(&input_path) {
+                let (stream, size) = if let Some(cached) = still_paths.get(input) {
                     cached.clone()
                 } else {
                     let picture = temporary.join(format!("still-picture-{rank}.jpg"));
@@ -1847,7 +1846,7 @@ pub fn author(
                         still_contents.insert(picture_bytes, (stream.clone(), size));
                         (stream, size)
                     };
-                    still_paths.insert(input_path, encoded.clone());
+                    still_paths.insert(input.clone(), encoded.clone());
                     encoded
                 };
                 if size > 1024 {
