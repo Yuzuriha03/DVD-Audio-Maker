@@ -123,11 +123,16 @@ jobs:
             exit 0
           fi
 
-          # Push runs cannot opt into debug signing.
-          CANDIDATE="$(gh run list --workflow ci-build.yml --repo "$RELEASE_REPO" \
-            --commit "$ANDROID_SHA" --event push --status success \
-            --json databaseId --jq '.[0].databaseId // ""')"
-          if [[ -n "$CANDIDATE" ]]; then
+          # Consider green push and workflow_dispatch runs (newest first). Reusing a
+          # dispatch run is safe because `sign-android-ci` reserves
+          # `dvda-android-arm64-apk` strictly for release-keystore-signed APKs;
+          # debug/ephemeral APKs are uploaded as `dvda-android-arm64-apk-debug`.
+          CANDIDATES="$(gh run list --workflow ci-build.yml --repo "$RELEASE_REPO" \
+            --commit "$ANDROID_SHA" --status success \
+            --json databaseId,event \
+            --jq '.[] | select(.event == "push" or .event == "workflow_dispatch") | .databaseId')"
+          while IFS= read -r CANDIDATE; do
+            [[ -z "$CANDIDATE" ]] && continue
             HAS_APK="$(gh api "repos/${RELEASE_REPO}/actions/runs/${CANDIDATE}/artifacts" \
               --jq '[.artifacts[] | select(.name == "dvda-android-arm64-apk" and .expired == false)] | length')"
             if (( HAS_APK >= 1 )); then
@@ -135,7 +140,7 @@ jobs:
               echo "android_ci_run_id=$CANDIDATE" >> "$GITHUB_OUTPUT"
               exit 0
             fi
-          fi
+          done <<< "$CANDIDATES"
           echo "android_ci_run_id=" >> "$GITHUB_OUTPUT"
 
   build-windows-x64:

@@ -266,13 +266,16 @@ jobs:
             --locked --workspace --all-targets -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-  win-x64-test:
-    name: Windows x64 (test & build)
+  win-x64-core-test:
+    name: Windows x64 (core & CLI tests)
     needs: [changes, fmt]
     if: needs.changes.outputs.win_x64 == 'true'
     runs-on: windows-latest
     permissions:
       contents: write
+    env:
+      CARGO_PROFILE_TEST_OPT_LEVEL: '0'
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -300,7 +303,7 @@ jobs:
           workspaces: |
             rust -> target
             rust/crates/dvda-android -> target
-          key: win-x64-test
+          key: win-x64-core-test
           cache-on-failure: true
 
       - name: Cache prebuilt Windows x64 FFmpeg archive
@@ -347,7 +350,7 @@ jobs:
             }
           }
 
-      - name: Unit tests (Windows workspace & dvda-android host lib)
+      - name: Unit tests (core, CLI, MLP release & dvda-android host)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -376,12 +379,9 @@ jobs:
           } else {
             Write-Host "lld-link.exe not found; falling back to MSVC link.exe"
           }
+          # Core, CLI, and library crates (desktop/toolchain run in the parallel desktop job).
           cargo nextest run --manifest-path rust/Cargo.toml --target x86_64-pc-windows-msvc `
-            --locked --workspace --lib
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          # The Slint front end and its regression tests live in a binary crate.
-          cargo nextest run --manifest-path rust/Cargo.toml --target x86_64-pc-windows-msvc `
-            --locked -p dvda-desktop --bin dvda-desktop
+            --locked --workspace --exclude dvda-desktop --exclude dvda-toolchain --lib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # Exercise profile validation and --no-resume through the CLI process.
           cargo nextest run --manifest-path rust/Cargo.toml --target x86_64-pc-windows-msvc `
@@ -409,6 +409,134 @@ jobs:
           Remove-Item Env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS -ErrorAction SilentlyContinue
           cargo nextest run --manifest-path rust/crates/dvda-android/Cargo.toml --target x86_64-pc-windows-msvc `
             --locked --lib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  win-x64-desktop-test:
+    name: Windows x64 (desktop & XZ tests, build)
+    needs: [changes, fmt]
+    if: needs.changes.outputs.win_x64 == 'true'
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    env:
+      CARGO_PROFILE_TEST_OPT_LEVEL: '0'
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
+        with:
+          tool: nextest
+
+      - name: Cache Rust build artifacts (desktop test)
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: rust -> target
+          key: win-x64-desktop-test
+          cache-on-failure: true
+
+      - name: Cache prebuilt Windows x64 FFmpeg archive
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/ffmpeg-win-x64-static.zip
+          key: ffmpeg-win-x64-${{ env.FFMPEG_WIN_X64_SHA256 }}
+
+      - name: Download prebuilt Windows x64 FFmpeg
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          $prefix = 'build\msvc-native\ffmpeg-static\install'
+          $archive = Join-Path $env:RUNNER_TEMP 'ffmpeg-win-x64-static.zip'
+          if (-not (Test-Path -LiteralPath $archive)) {
+            gh release download "$env:DEPS_TAG" `
+              --repo "$env:GH_REPO" `
+              --pattern "ffmpeg-win-x64-static.zip" `
+              --dir "$env:RUNNER_TEMP"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne $env:FFMPEG_WIN_X64_SHA256) {
+            throw "ffmpeg-win-x64-static.zip SHA-256 mismatch"
+          }
+          Expand-Archive `
+            -Path $archive `
+            -DestinationPath $prefix `
+            -Force
+          $manifest = Get-Content -LiteralPath (Join-Path $prefix 'build-manifest.json') -Raw | ConvertFrom-Json -AsHashtable
+          $libraries = @($manifest.files.Keys | Where-Object { $_ -like '*.lib' })
+          if ($libraries.Count -eq 0) { throw 'No .lib entries in build-manifest.json' }
+          foreach ($name in $libraries) {
+            if ($name -ne [System.IO.Path]::GetFileName($name)) {
+              throw "Invalid library path in build-manifest.json: $name"
+            }
+            $expected = $manifest.files[$name]
+            $path = Join-Path (Join-Path $prefix 'lib') $name
+            $file = Get-Item -LiteralPath $path -ErrorAction Stop
+            if ($file.Length -ne $expected.bytes -or
+                (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $expected.sha256) {
+              throw "FFmpeg library does not match build-manifest.json: $name"
+            }
+          }
+
+      - name: Unit tests (desktop Slint & runtime-xz)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $msvc = (python -X utf8 tools/win-build/msvc_env.py --json --arch x64) | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($p in $msvc.PSObject.Properties) { [Environment]::SetEnvironmentVariable($p.Name, [string]$p.Value, 'Process') }
+          $env:Path = (Join-Path $env:USERPROFILE '.cargo\bin') + ';' + $env:Path
+          $env:DVDA_FFMPEG_PREFIX = (Resolve-Path 'build\msvc-native\ffmpeg-static\install').Path
+          $lld = (Get-Command lld-link.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+          if (-not $lld -and (Test-Path "$env:ProgramFiles\LLVM\bin\lld-link.exe")) {
+            $lld = "$env:ProgramFiles\LLVM\bin\lld-link.exe"
+          }
+          if (-not $lld) {
+            $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+            if (Test-Path $vswhere) {
+              $vsRoot = & $vswhere -latest -products '*' -property installationPath
+              if ($vsRoot -and (Test-Path "$vsRoot\VC\Tools\Llvm\x64\bin\lld-link.exe")) {
+                $lld = "$vsRoot\VC\Tools\Llvm\x64\bin\lld-link.exe"
+              }
+            }
+          }
+          if ($lld) {
+            Write-Host "Using lld-link for Windows test linking: $lld"
+            $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = $lld
+          } else {
+            Write-Host "lld-link.exe not found; falling back to MSVC link.exe"
+          }
+          # The Slint front end and its regression tests live in a binary crate.
+          cargo nextest run --manifest-path rust/Cargo.toml --target x86_64-pc-windows-msvc `
+            --locked -p dvda-desktop --bin dvda-desktop
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Toolchain packaging tests.
+          cargo nextest run --manifest-path rust/Cargo.toml --target x86_64-pc-windows-msvc `
+            --locked -p dvda-toolchain --lib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # All runtime-xz compression tests under the runtime-xz feature graph.
+          cargo nextest run --manifest-path rust/Cargo.toml --target x86_64-pc-windows-msvc `
+            --locked -p dvda-native --features runtime-xz --lib -- compression_xz::tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo nextest run --manifest-path rust/Cargo.toml --target x86_64-pc-windows-msvc `
+            --locked -p dvda-core --features runtime-xz --lib `
+            -- --exact runtime::tests::archive_reuses_repairs_and_serializes_concurrent_startup
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build Windows Release binaries
@@ -578,6 +706,9 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      CARGO_PROFILE_RELEASE_LTO: ${{ (github.event_name == 'workflow_dispatch' && inputs.build_android_apk) && 'fat' || 'off' }}
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ (github.event_name == 'workflow_dispatch' && inputs.build_android_apk) && '1' || '16' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -594,7 +725,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: rust/crates/dvda-android -> target
-          key: android-arm64
+          key: ${{ (github.event_name == 'workflow_dispatch' && inputs.build_android_apk) && 'dvda-android-apk' || 'dvda-android-check' }}
           cache-on-failure: true
 
       - name: Cache prebuilt Android ARM64 FFmpeg archive
@@ -668,16 +799,10 @@ jobs:
             --target aarch64-linux-android --all-targets --locked -- -D warnings
 
       - name: Build libdvda_android.so (Release)
-        env:
-          BUILD_APK: ${{ github.event_name == 'workflow_dispatch' && inputs.build_android_apk }}
         run: |
           set -euo pipefail
-          if [[ "$BUILD_APK" != "true" ]]; then
-            # Non-APK CI checks use thin LTO + 8 CGUs while preserving opt-level 3;
-            # shipped/reusable APK builds keep full fat LTO + codegen-units = 1.
-            export CARGO_PROFILE_RELEASE_LTO=thin
-            export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8
-          fi
+          # Job-level env selects LTO off / 16 codegen units for non-APK check
+          # builds and the crate's full fat LTO / 1 codegen unit for APK builds.
           cargo build --manifest-path rust/crates/dvda-android/Cargo.toml \
             --target aarch64-linux-android --release --locked
 
@@ -878,6 +1003,7 @@ jobs:
           fi
 
       - name: Sign & verify Android ARM64 APK
+        id: sign
         env:
           DVDA_KEYSTORE_BASE64: ${{ secrets.DVDA_KEYSTORE_BASE64 }}
           DVDA_KEYSTORE_PASSWORD: ${{ secrets.DVDA_KEYSTORE_PASSWORD }}
@@ -893,9 +1019,11 @@ jobs:
 
           if [[ "$ALLOW_DEBUG_SIGNING" == "1" ]]; then
             echo "Verifying debug-signed CI APK (allow_debug_signing=true)."
+            echo "artifact_name=dvda-android-arm64-apk-debug" >> "$GITHUB_OUTPUT"
             "$APKSIGNER" verify --print-certs "$APK_PATH"
             "$ZIPALIGN" -c -P 16 4 "$APK_PATH"
           elif [[ -n "${DVDA_KEYSTORE_BASE64:-}" ]]; then
+            echo "artifact_name=dvda-android-arm64-apk" >> "$GITHUB_OUTPUT"
             if [[ -z "${DVDA_KEYSTORE_PASSWORD:-}" || -z "${DVDA_KEY_ALIAS:-}" ]]; then
               echo "DVDA_KEYSTORE_PASSWORD and DVDA_KEY_ALIAS must be set when DVDA_KEYSTORE_BASE64 is configured." >&2
               exit 1
@@ -914,6 +1042,7 @@ jobs:
             "$ZIPALIGN" -c -P 16 4 "$APK_PATH"
           else
             echo "::warning::DVDA_KEYSTORE_BASE64 is not configured; signing CI APK with an ephemeral debug key so the artifact remains installable."
+            echo "artifact_name=dvda-android-arm64-apk-debug" >> "$GITHUB_OUTPUT"
             umask 077
             KEYSTORE="$(mktemp "$RUNNER_TEMP/ci-debug.keystore.XXXXXX")"
             SIGNED_APK="$(mktemp "$RUNNER_TEMP/ci-signed.XXXXXX.apk")"
@@ -935,7 +1064,7 @@ jobs:
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: dvda-android-arm64-apk
+          name: ${{ steps.sign.outputs.artifact_name }}
           path: app-release.apk
           retention-days: 14
           if-no-files-found: error
