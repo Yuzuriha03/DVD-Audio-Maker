@@ -1,3 +1,5 @@
+#![deny(unsafe_code)]
+#![deny(unsafe_op_in_unsafe_fn)]
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
@@ -5,10 +7,12 @@ mod i18n;
 mod icon;
 mod log_selection;
 mod logs;
+#[allow(unsafe_code)]
 mod native;
 mod profile;
 mod task;
 mod ui_text;
+#[allow(unsafe_code)]
 mod updates;
 
 use std::{io::Write, path::PathBuf};
@@ -25,7 +29,7 @@ fn main() {
     )
     .and_then(|args| {
         // Runtime extraction must finish before Slint or a production worker starts.
-        unsafe { dvda_core::runtime::initialize(EMBEDDED_RUNTIME) }
+        dvda_core::runtime::initialize(EMBEDDED_RUNTIME)
             .and_then(|()| app::run(args.profile, args.language.as_deref()))
     });
     dvda_core::runtime::shutdown();

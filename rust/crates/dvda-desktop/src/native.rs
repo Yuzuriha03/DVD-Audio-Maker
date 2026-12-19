@@ -41,6 +41,21 @@ static FOLDERID_DOWNLOADS: Guid = Guid {
     data4: [0x91, 0x64, 0x39, 0xC4, 0x92, 0x5E, 0x46, 0x7B],
 };
 
+fn take_known_folder_string(raw: *mut u16) -> String {
+    // SAFETY: `raw` is a non-null, null-terminated UTF-16 string allocated by
+    // SHGetKnownFolderPath with CoTaskMemAlloc and transferred to this helper.
+    let value = unsafe {
+        let mut length = 0usize;
+        while *raw.add(length) != 0 {
+            length += 1;
+        }
+        let value = OsString::from_wide(std::slice::from_raw_parts(raw, length));
+        CoTaskMemFree(raw.cast());
+        value
+    };
+    value.to_string_lossy().into_owned()
+}
+
 pub(crate) fn downloads_dir() -> PathBuf {
     let mut raw: *mut u16 = ptr::null_mut();
     // SAFETY: `FOLDERID_DOWNLOADS` is a valid known-folder ID, no token is
@@ -54,17 +69,7 @@ pub(crate) fn downloads_dir() -> PathBuf {
         )
     };
     if result >= 0 && !raw.is_null() {
-        // SAFETY: a successful SHGetKnownFolderPath call returns a non-null,
-        // null-terminated UTF-16 string allocated with CoTaskMemAlloc.
-        let path = unsafe {
-            let mut length = 0usize;
-            while *raw.add(length) != 0 {
-                length += 1;
-            }
-            let value = OsString::from_wide(std::slice::from_raw_parts(raw, length));
-            CoTaskMemFree(raw.cast());
-            PathBuf::from(value)
-        };
+        let path = PathBuf::from(take_known_folder_string(raw));
         if !path.as_os_str().is_empty() {
             return path;
         }
@@ -80,11 +85,13 @@ pub(crate) fn downloads_dir() -> PathBuf {
 }
 
 pub(crate) fn default_ui_language() -> u16 {
+    // SAFETY: querying the process UI language has no pointer preconditions.
     unsafe { GetUserDefaultUILanguage() }
 }
 
 pub(crate) fn local_time() -> (u16, u16, u16) {
     let mut value = [0u16; 8];
+    // SAFETY: `value` is a writable SYSTEMTIME-sized output buffer.
     unsafe { GetLocalTime(&raw mut value) };
     (value[4], value[5], value[6])
 }
@@ -134,6 +141,8 @@ pub(crate) fn system_prefers_dark() -> bool {
     let name = wide("AppsUseLightTheme");
     let mut data: u32 = 1;
     let mut size = u32::try_from(size_of::<u32>()).unwrap_or(4);
+    // SAFETY: all strings are NUL-terminated and live, and `data`/`size` are
+    // writable outputs with the advertised DWORD capacity.
     let status = unsafe {
         RegGetValueW(
             hkey_current_user(),
@@ -346,6 +355,8 @@ pub(crate) fn system_accent_palette() -> AccentPalette {
     let palette_name = wide("AccentPalette");
     let mut raw_palette = [0u8; 32];
     let mut palette_size = u32::try_from(raw_palette.len()).unwrap_or(32);
+    // SAFETY: all strings are NUL-terminated and live, and `raw_palette` is a
+    // writable buffer whose byte capacity is supplied in `palette_size`.
     let status = unsafe {
         RegGetValueW(
             hkey_current_user(),
@@ -370,6 +381,8 @@ pub(crate) fn system_accent_palette() -> AccentPalette {
     let color_name = wide("AccentColor");
     let mut color_dword: u32 = 0;
     let mut dword_size = u32::try_from(size_of::<u32>()).unwrap_or(4);
+    // SAFETY: all strings are NUL-terminated and live, and `color_dword` is a
+    // writable DWORD output whose byte capacity is supplied in `dword_size`.
     let dwm_status = unsafe {
         RegGetValueW(
             hkey_current_user(),
@@ -392,6 +405,7 @@ pub(crate) fn system_accent_palette() -> AccentPalette {
 pub(crate) fn client_animations_enabled() -> bool {
     const SPI_GETCLIENTAREAANIMATION: u32 = 0x1042;
     let mut enabled: i32 = 1;
+    // SAFETY: `enabled` is a writable BOOL output for this query action.
     let ok = unsafe {
         SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut enabled).cast(), 0)
     };
@@ -433,6 +447,7 @@ fn is_color_dark([r, g, b]: [u8; 3]) -> bool {
 }
 
 fn sys_rgb(index: i32) -> [u8; 3] {
+    // SAFETY: GetSysColor reads only the numeric system color index.
     rgb_from_colorref(unsafe { GetSysColor(index) })
 }
 
@@ -446,6 +461,8 @@ pub(crate) fn high_contrast_palette() -> Option<HighContrastPalette> {
         dw_flags: 0,
         lpsz_default_scheme: ptr::null_mut(),
     };
+    // SAFETY: `info` is initialized with the size of `HighContrastW` and is a
+    // writable output for the SPI_GETHIGHCONTRAST query.
     let ok = unsafe { SystemParametersInfoW(SPI_GETHIGHCONTRAST, size, (&raw mut info).cast(), 0) };
     if ok == 0 || (info.dw_flags & HCF_HIGHCONTRASTON) == 0 {
         return None;
@@ -516,7 +533,10 @@ fn open_target(target: &OsStr) -> Result<(), String> {
         icon_or_monitor: ptr::null_mut(),
         process: ptr::null_mut(),
     };
+    // SAFETY: SetLastError only writes the thread-local Win32 error value.
     unsafe { SetLastError(0) };
+    // SAFETY: `info` is a fully initialized structure whose string pointers
+    // reference the live `verb` and `target` buffers for this call.
     if unsafe { ShellExecuteExW(&raw mut info) } != 0 {
         Ok(())
     } else {
@@ -573,6 +593,8 @@ fn shell_execute_error(win32_code: usize, legacy_shell_code: usize) -> String {
         return format!("{legacy_shell_code}: {detail}");
     }
     let mut buffer = [0_u16; 512];
+    // SAFETY: `buffer` is a writable UTF-16 output of the advertised length,
+    // and the system message table needs no source module handle.
     let length = unsafe {
         FormatMessageW(
             FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
@@ -671,6 +693,7 @@ impl ResizeState {
 
     fn queue_visual_change(&self, hwnd: *mut c_void) {
         VISUAL_ENV_DIRTY.store(true, Ordering::Release);
+        // SAFETY: `hwnd` is a live window handle used on its owning thread.
         if !self.visual_wake_pending.replace(true)
             && unsafe { PostMessageW(hwnd, WM_APP_VISUAL_ENV_CHANGED, 0, 0) } == 0
         {
@@ -707,6 +730,7 @@ fn flush_pending_size(hwnd: *mut c_void, state: &ResizeState) {
     }
     state.last_dispatched_size.set(Some(size));
     state.flushing_size.set(true);
+    // SAFETY: `hwnd` is the subclassed window currently dispatching this size.
     let _ = unsafe { DefSubclassProc(hwnd, WM_SIZE, saved_wparam, saved_lparam) };
     state.flushing_size.set(false);
 }
@@ -724,10 +748,14 @@ unsafe extern "system" fn resize_subclass_proc(
 ) -> isize {
     let state_ptr = ref_data as *const ResizeState;
     if state_ptr.is_null() {
+        // SAFETY: no subclass state is registered, so forward to the default proc.
         return unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
     }
     // The registration owns a strong reference on this window thread. Hold
     // another one until this call returns, even if dispatch destroys the window.
+    // SAFETY: `state_ptr` is the live Rc pointer registered by
+    // `install_smooth_resize`; incrementing keeps the allocation valid across
+    // re-entrant messages and `from_raw` adopts that extra reference.
     let state = unsafe {
         Rc::increment_strong_count(state_ptr);
         Rc::from_raw(state_ptr)
@@ -818,9 +846,13 @@ unsafe extern "system" fn resize_subclass_proc(
         }
         WM_NCDESTROY => {
             if !state.destroyed.replace(true) {
+                // SAFETY: the window is being destroyed on its owning thread,
+                // so removing the subclass and timer is valid once.
                 let _ =
                     unsafe { RemoveWindowSubclass(hwnd, Some(resize_subclass_proc), uid_subclass) };
                 let _ = unsafe { KillTimer(hwnd, RESIZE_TIMER_ID) };
+                // SAFETY: release the strong reference stored in `ref_data`;
+                // `destroyed` guarantees this runs only once.
                 drop(unsafe { Rc::from_raw(state_ptr) });
             }
             unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
@@ -837,11 +869,13 @@ pub(crate) fn install_smooth_resize(
     let Some(hwnd) = window_hwnd(window) else {
         return false;
     };
+    // SAFETY: both calls take a live HWND and return the owning thread id.
     if unsafe { GetWindowThreadProcessId(hwnd, ptr::null_mut()) } != unsafe { GetCurrentThreadId() }
     {
         return false;
     }
     let mut existing = 0usize;
+    // SAFETY: `existing` is a writable output for the existing subclass check.
     if unsafe {
         GetWindowSubclass(
             hwnd,
@@ -867,6 +901,8 @@ pub(crate) fn install_smooth_resize(
         on_tick,
         on_visual_env_changed,
     }));
+    // SAFETY: registers the live `Rc` pointer for this window thread; the
+    // subclass owns the strong reference until WM_NCDESTROY releases it.
     if unsafe {
         SetWindowSubclass(
             hwnd,
@@ -876,6 +912,8 @@ pub(crate) fn install_smooth_resize(
         )
     } == 0
     {
+        // SAFETY: registration failed, so no subclass owns the raw Rc pointer
+        // and this is the only remaining reference to release.
         drop(unsafe { Rc::from_raw(state) });
         return false;
     }
@@ -925,6 +963,7 @@ struct OwnedBitmap(*mut c_void);
 impl Drop for OwnedBitmap {
     fn drop(&mut self) {
         if !self.0.is_null() {
+            // SAFETY: the wrapper exclusively owns this GDI bitmap handle.
             let _ = unsafe { DeleteObject(self.0) };
         }
     }
@@ -993,6 +1032,8 @@ fn create_hicon_from_rgba(rgba: &[u8], size: u16) -> Option<*mut c_void> {
     }
     let mut color_info = bitmap_info(width, height, 32);
     let mut color_bits = ptr::null_mut();
+    // SAFETY: `color_info` is an initialized BITMAPINFO and `color_bits` is a
+    // writable output receiving the pixel storage pointer on success.
     let color_bitmap = unsafe {
         CreateDIBSection(
             ptr::null_mut(),
@@ -1007,11 +1048,15 @@ fn create_hicon_from_rgba(rgba: &[u8], size: u16) -> Option<*mut c_void> {
     if color_bitmap.is_null() || color_bits.is_null() {
         return None;
     }
+    // SAFETY: a 32-bit DIB of `width` x `height` exposes `expected` writable
+    // bytes at `color_bits` until the owning bitmap is deleted.
     let destination = unsafe { std::slice::from_raw_parts_mut(color_bits.cast::<u8>(), expected) };
     write_premultiplied_bgra(rgba, destination);
 
     let mut mask_info = bitmap_info(width, height, 1);
     let mut mask_bits = ptr::null_mut();
+    // SAFETY: `mask_info` is an initialized 1-bit BITMAPINFO and `mask_bits`
+    // is a writable output receiving the mask storage pointer on success.
     let mask_bitmap = unsafe {
         CreateDIBSection(
             ptr::null_mut(),
@@ -1028,6 +1073,8 @@ fn create_hicon_from_rgba(rgba: &[u8], size: u16) -> Option<*mut c_void> {
     }
     let mask_stride = (usize::try_from(width).ok()?.checked_add(31)? / 32) * 4;
     let mask_length = mask_stride.checked_mul(usize::try_from(height).ok()?)?;
+    // SAFETY: the 1-bit DIB storage is at least `mask_length` writable bytes
+    // and remains alive through the owning bitmap.
     unsafe { ptr::write_bytes(mask_bits.cast::<u8>(), 0, mask_length) };
     let mask = unsafe { std::slice::from_raw_parts_mut(mask_bits.cast::<u8>(), mask_length) };
     for row in 0..usize::try_from(height).ok()? {
@@ -1046,6 +1093,7 @@ fn create_hicon_from_rgba(rgba: &[u8], size: u16) -> Option<*mut c_void> {
         mask: mask_bitmap,
         color: color_bitmap,
     };
+    // SAFETY: `icon_info` references live color and mask bitmaps for this call.
     let icon = unsafe { CreateIconIndirect(&raw const icon_info) };
     (!icon.is_null()).then_some(icon)
 }
@@ -1061,12 +1109,14 @@ struct RuntimeIconState {
 
 impl RuntimeIconState {
     fn dpi_for_window(hwnd: *mut c_void) -> u32 {
+        // SAFETY: `hwnd` is a live window owned by the current thread.
         let measured = unsafe { GetDpiForWindow(hwnd) };
         if measured >= 48 { measured } else { 96 }
     }
 
     fn icon_extent(dpi: u32, big: bool) -> u16 {
         let metric = if big { SM_CXICON } else { SM_CXSMICON };
+        // SAFETY: querying a system metric for a numeric DPI has no pointer preconditions.
         let measured = unsafe { GetSystemMetricsForDpi(metric, dpi) };
         if (1..=512).contains(&measured) {
             return u16::try_from(measured).unwrap_or(if big { 32 } else { 16 });
@@ -1108,6 +1158,7 @@ impl RuntimeIconState {
 
         let previous_small = self.small.replace(small);
         let previous_big = self.big.replace(big);
+        // SAFETY: `hwnd` is live and both icons remain owned until replaced below.
         unsafe {
             SendMessageW(hwnd, WM_SETICON, ICON_SMALL, small as isize);
             if !self.destroyed.get() && self.big.get() == big {
@@ -1122,6 +1173,7 @@ impl RuntimeIconState {
 
 fn destroy_icon(icon: *mut c_void) {
     if !icon.is_null() {
+        // SAFETY: the caller transfers ownership of this live HICON exactly once.
         let _ = unsafe { DestroyIcon(icon) };
     }
 }
@@ -1138,11 +1190,13 @@ pub(crate) fn apply_runtime_icon(
     let Some(hwnd) = window_hwnd(window) else {
         return false;
     };
+    // SAFETY: both calls take a live HWND and return the owning thread id.
     if unsafe { GetWindowThreadProcessId(hwnd, ptr::null_mut()) } != unsafe { GetCurrentThreadId() }
     {
         return false;
     }
     let mut ref_data = 0_usize;
+    // SAFETY: `ref_data` is a writable output for the existing subclass check.
     if unsafe {
         GetWindowSubclass(
             hwnd,
@@ -1158,6 +1212,8 @@ pub(crate) fn apply_runtime_icon(
         // WM_SETICON can dispatch nested window messages. Pin our state
         // while sending, even if one of them destroys the HWND.
         let ptr = ref_data as *const RuntimeIconState;
+        // SAFETY: `ptr` is the live Rc pointer registered by a previous call;
+        // the extra strong reference keeps the state alive across messages.
         let state = unsafe {
             Rc::increment_strong_count(ptr);
             Rc::from_raw(ptr)
@@ -1177,6 +1233,8 @@ pub(crate) fn apply_runtime_icon(
         big: Cell::new(ptr::null_mut()),
     });
     let registered = Rc::into_raw(Rc::clone(&state));
+    // SAFETY: registers the live `Rc` pointer for this window thread; the
+    // subclass owns the strong reference until WM_NCDESTROY releases it.
     if unsafe {
         SetWindowSubclass(
             hwnd,
@@ -1186,6 +1244,8 @@ pub(crate) fn apply_runtime_icon(
         )
     } == 0
     {
+        // SAFETY: registration failed, so no subclass owns the raw Rc pointer
+        // and this is the only remaining clone to release.
         drop(unsafe { Rc::from_raw(registered) });
         return false;
     }
@@ -1202,8 +1262,12 @@ unsafe extern "system" fn icon_subclass_proc(
 ) -> isize {
     let state_ptr = ref_data as *const RuntimeIconState;
     if state_ptr.is_null() {
+        // SAFETY: no subclass state is registered, so forward to the default proc.
         return unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
     }
+    // SAFETY: `state_ptr` is the live Rc pointer registered by
+    // `apply_runtime_icon`; incrementing keeps the allocation valid across
+    // re-entrant messages and `from_raw` adopts that extra reference.
     let state = unsafe {
         Rc::increment_strong_count(state_ptr);
         Rc::from_raw(state_ptr)
@@ -1229,10 +1293,14 @@ unsafe extern "system" fn icon_subclass_proc(
         }
         WM_NCDESTROY => {
             if !state.destroyed.replace(true) {
+                // SAFETY: the window is being destroyed on its owning thread,
+                // so removing the subclass is valid exactly once.
                 let _ =
                     unsafe { RemoveWindowSubclass(hwnd, Some(icon_subclass_proc), uid_subclass) };
                 destroy_icon(state.small.replace(ptr::null_mut()));
                 destroy_icon(state.big.replace(ptr::null_mut()));
+                // SAFETY: release the strong reference stored in `ref_data`;
+                // `destroyed` guarantees this runs only once.
                 drop(unsafe { Rc::from_raw(state_ptr) });
             }
             unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
@@ -1247,6 +1315,8 @@ pub(crate) fn bring_window_to_front(window: &slint::Window) -> bool {
     let Some(hwnd) = window_hwnd(window) else {
         return false;
     };
+    // SAFETY: `hwnd` belongs to the current thread and is used only for
+    // window-state queries and presentation requests.
     let minimized = unsafe { IsIconic(hwnd) } != 0;
     let _ = unsafe { ShowWindow(hwnd, if minimized { 9 } else { 5 }) }; // SW_RESTORE / SW_SHOW
     (unsafe { SetForegroundWindow(hwnd) }) != 0
@@ -1259,6 +1329,7 @@ pub(crate) fn set_dark_title_bar(window: &slint::Window, dark: bool) {
     let value = i32::from(dark);
     let mut changed = false;
     for attribute in [20, 19] {
+        // SAFETY: `value` is a live i32 whose byte size is passed to the DWM.
         if unsafe {
             DwmSetWindowAttribute(
                 hwnd,
@@ -1275,6 +1346,7 @@ pub(crate) fn set_dark_title_bar(window: &slint::Window, dark: bool) {
     if changed {
         // Windows 10 needs a non-client frame refresh before the new caption
         // colors are painted after a live light/dark change.
+        // SAFETY: `hwnd` is a live window; flags only request a frame refresh.
         unsafe {
             SetWindowPos(
                 hwnd,
@@ -1320,6 +1392,7 @@ pub(crate) fn apply_system_backdrop(
     };
     let i32_bytes = u32::try_from(size_of::<i32>()).unwrap_or(4);
     let corner = DWMWCP_ROUND;
+    // SAFETY: `corner` is a live i32 whose byte size is passed to the DWM.
     let _ = unsafe {
         DwmSetWindowAttribute(
             hwnd,
@@ -1331,6 +1404,7 @@ pub(crate) fn apply_system_backdrop(
 
     if high_contrast || backdrop == SystemBackdrop::None {
         let none = SystemBackdrop::None as i32;
+        // SAFETY: `none` is a live i32 whose byte size is passed to the DWM.
         let _ = unsafe {
             DwmSetWindowAttribute(
                 hwnd,
@@ -1343,6 +1417,7 @@ pub(crate) fn apply_system_backdrop(
     }
 
     let requested = backdrop as i32;
+    // SAFETY: `requested` is a live i32 whose byte size is passed to the DWM.
     let applied = (unsafe {
         DwmSetWindowAttribute(
             hwnd,
@@ -1356,6 +1431,7 @@ pub(crate) fn apply_system_backdrop(
     }
     if backdrop == SystemBackdrop::MicaAlt {
         let fallback = SystemBackdrop::Mica as i32;
+        // SAFETY: `fallback` is a live i32 whose byte size is passed to the DWM.
         if (unsafe {
             DwmSetWindowAttribute(
                 hwnd,
@@ -1375,6 +1451,7 @@ struct ClipboardGuard;
 
 impl Drop for ClipboardGuard {
     fn drop(&mut self) {
+        // SAFETY: this guard is created only after OpenClipboard succeeded.
         unsafe { CloseClipboard() };
     }
 }
@@ -1383,6 +1460,7 @@ struct ClipboardMemory(*mut c_void);
 
 impl Drop for ClipboardMemory {
     fn drop(&mut self) {
+        // SAFETY: the allocation is owned until transferred with `mem::forget`.
         unsafe { GlobalFree(self.0) };
     }
 }
@@ -1395,24 +1473,31 @@ pub(crate) fn set_clipboard_text(window: &slint::Window, text: &str) -> Result<(
         .len()
         .checked_mul(2)
         .ok_or_else(|| std::io::Error::from_raw_os_error(8).to_string())?;
+    // SAFETY: allocates a movable global block of the checked byte length.
     let handle = unsafe { GlobalAlloc(0x42, bytes) };
     if handle.is_null() {
         return Err(std::io::Error::last_os_error().to_string());
     }
     let memory = ClipboardMemory(handle);
+    // SAFETY: locks the live global block for writing its UTF-16 payload.
     let destination = unsafe { GlobalLock(handle).cast::<u16>() };
     if destination.is_null() {
         return Err(std::io::Error::last_os_error().to_string());
     }
+    // SAFETY: `destination` exposes `data.len()` writable u16 slots while locked.
     unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), destination, data.len()) };
+    // SAFETY: matches the successful GlobalLock above.
     unsafe { GlobalUnlock(handle) };
+    // SAFETY: opens the clipboard for the live owner window on this thread.
     if unsafe { OpenClipboard(owner) } == 0 {
         return Err(std::io::Error::last_os_error().to_string());
     }
     let _clipboard = ClipboardGuard;
+    // SAFETY: the clipboard is open on this thread.
     if unsafe { EmptyClipboard() } == 0 {
         return Err(std::io::Error::last_os_error().to_string());
     }
+    // SAFETY: transfers the global allocation to the clipboard on success.
     if unsafe { SetClipboardData(13, handle) }.is_null() {
         return Err(std::io::Error::last_os_error().to_string());
     }

@@ -11,7 +11,6 @@ crate-type = ["rlib", "staticlib", "cdylib"]
 [features]
 default = []
 media = ["dep:dvda-image", "dep:dvda-audio"]
-author-loader = []
 author-iso = ["dep:dvda-author"]
 menu = ["dep:dvda-menu", "dvda-menu/direct-link", "dep:dvda-audio"]
 
@@ -31,10 +30,6 @@ serde_json.workspace = true
 name = "mlp-decode-probe"
 path = "src/bin/mlp-decode-probe.rs"
 required-features = ["media"]
-
-[[example]]
-name = "author-loader-acceptance"
-required-features = ["author-loader"]
 
 [[example]]
 name = "direct-acceptance"

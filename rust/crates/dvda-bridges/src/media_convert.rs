@@ -42,24 +42,13 @@ pub(crate) fn open_error(error: &std::io::Error) -> i32 {
     }
 }
 
-/// Read one scalar from a byte-addressed media buffer without imposing typed alignment.
-///
-/// # Safety
-/// `base` must be readable for `index + 1` values of `T`; no alignment beyond `u8` is required.
-// FFmpeg planes and packed conversion buffers may be byte-aligned; this helper only reads unaligned.
-unsafe fn read_unaligned_sample<T>(base: *const u8, index: usize) -> T {
-    unsafe { ptr::read_unaligned(base.cast::<T>().add(index)) }
-}
-
-/// Pack 24-bit little-endian samples from aligned/unaligned 32-bit left-aligned words.
-///
-/// # Safety
-/// `src` must be readable for `values` 32-bit words.
-unsafe fn pack_u24_le(dst: &mut Vec<u8>, src: *const u8, values: usize) {
+/// Pack 24-bit little-endian samples from 32-bit left-aligned little-endian words.
+fn pack_u24_le(dst: &mut Vec<u8>, samples: &[u8]) {
+    let chunks = samples.as_chunks::<4>().0;
     dst.clear();
-    dst.reserve(values * 3);
-    for index in 0..values {
-        let value = unsafe { read_unaligned_sample::<u32>(src, index) >> 8 };
+    dst.reserve(chunks.len() * 3);
+    for chunk in chunks {
+        let value = u32::from_le_bytes(*chunk) >> 8;
         dst.extend_from_slice(&value.to_le_bytes()[..3]);
     }
 }
@@ -265,11 +254,6 @@ impl Audio<'_> {
             }
         }
     }
-    /// # Safety
-    /// `input` must be an open `AVFormatContext` whose stream information has been read. `frame`
-    /// must be a valid frame for `self`'s encoder. Both are owned by the caller and live for the call.
-    /// `request.output` must not be NULL. `request.tags` must point to readable entries for
-    /// `request.tag_count` items when that count is non-zero.
     /// # Safety
     /// `frame` must be a live input frame and `request` must contain valid output and tag pointers.
     unsafe fn wave_container(&mut self, request: &Request, frame: *mut Frame) -> Result<(), i32> {
@@ -694,7 +678,7 @@ impl Audio<'_> {
             let sample_count = usize::try_from(count).map_err(|_| EINVAL)?;
             let channels = usize::try_from(self.channels).map_err(|_| EINVAL)?;
             let values = sample_count.checked_mul(channels).ok_or(ENOMEM)?;
-            let max_values = usize::try_from(isize::MAX).map_err(|_| ENOMEM)? / 4;
+            let max_values = usize::try_from(isize::MAX).map_err(|_| ENOMEM)? / size_of::<f64>();
             if values > max_values {
                 return Err(ENOMEM);
             }
@@ -703,23 +687,32 @@ impl Audio<'_> {
                 if plane.is_null() {
                     return Err(INVALID);
                 }
+                let bytes = std::slice::from_raw_parts(plane, values * size_of::<f64>());
                 self.scratch_quantized.clear();
                 self.scratch_quantized.reserve(values);
-                for index in 0..values {
+                for chunk in bytes.as_chunks::<8>().0 {
                     self.scratch_quantized
-                        .push(dither.quantize(read_unaligned_sample::<f64>(plane, index)));
+                        .push(dither.quantize(f64::from_le_bytes(*chunk)));
                 }
                 PackedSource::Quantized
             } else if self.bits == 20 {
+                let mut planes = Vec::with_capacity(channels);
+                for channel in 0..channels {
+                    let plane = *data.add(channel);
+                    if plane.is_null() {
+                        return Err(INVALID);
+                    }
+                    planes.push(std::slice::from_raw_parts(
+                        plane,
+                        sample_count * size_of::<f64>(),
+                    ));
+                }
                 self.scratch_converted.clear();
                 self.scratch_converted.reserve(values);
                 for sample in 0..sample_count {
-                    for channel in 0..channels {
-                        let plane = *data.add(channel);
-                        if plane.is_null() {
-                            return Err(INVALID);
-                        }
-                        let value = read_unaligned_sample::<f64>(plane, sample);
+                    for plane in &planes {
+                        let chunk = plane.as_chunks::<8>().0.get(sample).ok_or(INVALID)?;
+                        let value = f64::from_le_bytes(*chunk);
                         // The clamp guarantees the destination i32 range before quantization.
                         #[expect(
                             clippy::cast_possible_truncation,
@@ -740,13 +733,18 @@ impl Audio<'_> {
             if packed.is_null() {
                 return Err(INVALID);
             }
+            let packed_bytes = if self.bits == 16 {
+                std::slice::from_raw_parts(packed, values * size_of::<i16>())
+            } else {
+                std::slice::from_raw_parts(packed, values * size_of::<i32>())
+            };
             self.samples += i64::from(count);
             if let Some(wave) = &mut self.wave {
                 if self.bits == 16 {
-                    wave.write_frames(std::slice::from_raw_parts(packed, values * 2))
+                    wave.write_frames(packed_bytes)
                         .map_err(|error| open_error(&error))?;
                 } else {
-                    pack_u24_le(&mut self.scratch_bytes, packed, values);
+                    pack_u24_le(&mut self.scratch_bytes, packed_bytes);
                     wave.write_frames(&self.scratch_bytes)
                         .map_err(|error| open_error(&error))?;
                 }
@@ -758,12 +756,11 @@ impl Audio<'_> {
                 }
                 self.encode_fifo(call, false)?;
             }
-            let packed = self.packed_ptr(source);
             if !self.md5.is_null() {
                 if self.bits == 16 {
                     av_md5_update(self.md5, packed, values * 2);
                 } else {
-                    pack_u24_le(&mut self.scratch_bytes, packed, values);
+                    pack_u24_le(&mut self.scratch_bytes, packed_bytes);
                     av_md5_update(
                         self.md5,
                         self.scratch_bytes.as_ptr(),
@@ -773,32 +770,26 @@ impl Audio<'_> {
             }
             if let Some(file) = &mut self.file {
                 if request.output_format == 2 {
-                    pack_u24_le(&mut self.scratch_bytes, packed, values);
+                    pack_u24_le(&mut self.scratch_bytes, packed_bytes);
                     file.write_all(&self.scratch_bytes).map_err(|_| EIO)?;
                 } else {
-                    file.write_all(std::slice::from_raw_parts(
-                        packed,
-                        values * if request.output_format == 3 { 2 } else { 4 },
-                    ))
-                    .map_err(|_| EIO)?;
+                    file.write_all(packed_bytes).map_err(|_| EIO)?;
                 }
             }
             if let Some(sink) = self.pcm_sink.as_deref_mut() {
+                self.scratch_pcm.clear();
+                self.scratch_pcm.reserve(values);
                 if self.bits == 16 {
-                    self.scratch_pcm.clear();
-                    self.scratch_pcm.reserve(values);
-                    for index in 0..values {
+                    for chunk in packed_bytes.as_chunks::<2>().0 {
                         self.scratch_pcm
-                            .push(i32::from(read_unaligned_sample::<i16>(packed, index)) << 8);
+                            .push(i32::from(i16::from_le_bytes(*chunk)) << 8);
                     }
-                    sink.write(&self.scratch_pcm)?;
                 } else {
-                    #[expect(
-                        clippy::cast_ptr_alignment,
-                        reason = "This branch receives only FFmpeg-aligned S32 planes or Vec<i32>; i16 and f64 planes use other branches"
-                    )]
-                    sink.write(std::slice::from_raw_parts(packed.cast::<i32>(), values))?;
+                    for chunk in packed_bytes.as_chunks::<4>().0 {
+                        self.scratch_pcm.push(i32::from_le_bytes(*chunk));
+                    }
                 }
+                sink.write(&self.scratch_pcm)?;
             }
             if self.samples - self.progress >= i64::from((self.rate / 4).max(1)) {
                 self.progress = self.samples;

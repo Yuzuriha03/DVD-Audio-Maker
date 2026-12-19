@@ -3,6 +3,7 @@
 //! The release ZIP contains one application EXE and user documentation.
 //! Build provenance files, source trees, C# outputs and local profiles never
 //! enter the user package.
+#![forbid(unsafe_code)]
 mod fonts;
 mod pe;
 mod publication;

@@ -5,9 +5,9 @@ use crate::ffi::{
 use crate::{Config, format::Profile, metadata::Metadata};
 use std::{cell::Cell, rc::Rc};
 
-pub(crate) struct HostIo<'a, 'io, 'refresh> {
-    pub read: &'a mut Reader<'io>,
-    pub write: &'a mut Writer<'io>,
+pub(crate) struct HostIo<'read, 'write, 'io_read, 'io_write, 'refresh> {
+    pub read: &'read mut Reader<'io_read>,
+    pub write: &'write mut Writer<'io_write>,
     pub stamp_refresh: Option<&'refresh mut dyn FnMut() -> Result<Option<Metadata>, i32>>,
 }
 
@@ -21,7 +21,7 @@ pub(crate) fn encode_stream(
     c: &Config,
     profile: &Profile,
     records: &[Metadata],
-    io: HostIo<'_, '_, '_>,
+    io: HostIo<'_, '_, '_, '_, '_>,
     result: &mut EncoderResult,
 ) -> i32 {
     use crate::pipeline::encode::{IntervalOutput, OutputFormat, encode};

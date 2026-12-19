@@ -281,10 +281,20 @@ fn put_paths(r: &Request, properties: &mut Map<String, Value>) {
     ] {
         put(name, OptionValue::new(r.get(key).trim_end_matches('/')));
     }
-    put(
-        "MenuRuntimeDirectory",
-        OptionValue::new(r.get("DVDA_MENU_NATIVE_DIR")),
-    );
+    let requested_runtime_directory = r.get("DVDA_MENU_NATIVE_DIR");
+    let runtime_directory = if requested_runtime_directory.is_empty() {
+        crate::runtime::menu_native_dir()
+            .map(|path| path.to_string_lossy().into_owned())
+            .or_else(|| {
+                std::env::var_os("DVDA_MENU_NATIVE_DIR")
+                    .map(|value| value.to_string_lossy().into_owned())
+                    .filter(|value| !value.is_empty())
+            })
+            .unwrap_or_default()
+    } else {
+        requested_runtime_directory.to_owned()
+    };
+    put("MenuRuntimeDirectory", OptionValue::new(runtime_directory));
     put("Title", OptionValue::new(r.get("DVDA_TITLE")));
     let configured_prefix = r.get("DVDA_ISO_PREFIX");
     put(

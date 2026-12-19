@@ -39,19 +39,16 @@ fn open_lease(lease_path: &Path) -> std::io::Result<fs::File> {
 
 #[cfg(unix)]
 fn open_lease(lease_path: &Path) -> std::io::Result<fs::File> {
-    use std::os::fd::AsRawFd;
-
     let file = fs::OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
         .open(lease_path)?;
-    // SAFETY: file owns a valid descriptor and LOCK_EX | LOCK_NB is safe on regular files.
-    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-    if rc != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
+    file.try_lock().map_err(|error| match error {
+        std::fs::TryLockError::WouldBlock => std::io::Error::from(std::io::ErrorKind::WouldBlock),
+        std::fs::TryLockError::Error(error) => error,
+    })?;
     Ok(file)
 }
 

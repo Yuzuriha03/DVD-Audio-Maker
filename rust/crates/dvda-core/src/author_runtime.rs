@@ -72,12 +72,6 @@ pub fn execute_with_image_cache(
 
 pub struct Backend;
 
-fn string(value: &str) -> Result<std::ffi::CString, String> {
-    std::ffi::CString::new(value).map_err(|_| "Menu argument contains NUL".into())
-}
-fn path(value: &Path) -> Result<std::ffi::CString, String> {
-    string(value.to_str().ok_or("Menu path is not valid Unicode")?)
-}
 fn status(code: i32, callbacks: &mut dyn dvda_author::Callbacks) -> Result<(), String> {
     if callbacks.cancelled() {
         Err("Author cancelled".into())
@@ -160,16 +154,7 @@ impl dvda_author::menu::Backend for Backend {
         // output remains the player's responsibility and is not a colour conversion here.
         let norm = if norm == "ntsc" { "ntsc" } else { "pal" };
         status(
-            unsafe {
-                dvda_bridges::menu_media::dvda_menu_create_mpg(
-                    path(y4m)?.as_ptr(),
-                    path(wav)?.as_ptr(),
-                    path(output)?.as_ptr(),
-                    string(norm)?.as_ptr(),
-                    string(aspect)?.as_ptr(),
-                    i32::from(still),
-                )
-            },
+            dvda_bridges::menu_media::create_mpg(y4m, wav, output, norm, aspect, still)?,
             callbacks,
         )
     }

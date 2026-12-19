@@ -1,4 +1,6 @@
+#![deny(unsafe_code)]
 use std::{io::Read, path::Path};
+#[allow(unsafe_code)]
 mod console;
 mod developer;
 mod process_fixture;

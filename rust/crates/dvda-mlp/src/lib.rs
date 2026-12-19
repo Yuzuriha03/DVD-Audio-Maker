@@ -13,7 +13,6 @@
 
 mod analysis;
 mod coefficients;
-#[allow(unsafe_code)]
 pub mod direct;
 mod entropy;
 #[allow(unsafe_code)]

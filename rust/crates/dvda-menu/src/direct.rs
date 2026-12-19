@@ -3,8 +3,10 @@ pub use crate::{resources::ReadRgba, session::MenuRequest};
 use std::{
     cell::Cell,
     ffi::{CStr, c_int},
+    path::{Path, PathBuf},
     sync::Mutex,
 };
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MenuError(pub c_int);
 static SESSION: Mutex<()> = Mutex::new(());
@@ -15,11 +17,9 @@ impl Drop for Active {
         ACTIVE.set(false);
     }
 }
-/// # Safety
-/// `request` must satisfy the contract of `dvda_menu_run_spu` when `navigation` is
-/// false, and of `dvda_menu_run_navigation` when it is true.
-unsafe fn run(request: *const MenuRequest, navigation: bool) -> c_int {
-    std::panic::catch_unwind(|| {
+
+fn with_session(run: impl FnOnce() -> c_int) -> c_int {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         if ACTIVE.get() {
             return 1;
         }
@@ -28,37 +28,13 @@ unsafe fn run(request: *const MenuRequest, navigation: bool) -> c_int {
         };
         ACTIVE.set(true);
         let _active = Active;
-        if navigation {
-            unsafe { run_navigation_request(request) }
-        } else {
-            unsafe { run_spu_request(request) }
-        }
-    })
+        run()
+    }))
     .unwrap_or(1)
 }
-/// # Safety
-/// The request must follow the `MenuRequest` contract: valid size and non-null
-/// UTF-8 xml/output paths.
-unsafe fn run_navigation_request(request: *const MenuRequest) -> c_int {
-    let Some(request) = (unsafe { request.as_ref() }) else {
-        return 1;
-    };
-    if request.size as usize != size_of::<MenuRequest>()
-        || request.xml.is_null()
-        || request.output.is_null()
-    {
-        return 1;
-    }
-    let xml = unsafe { CStr::from_ptr(request.xml) }
-        .to_str()
-        .map(std::path::PathBuf::from);
-    let output = unsafe { CStr::from_ptr(request.output) }
-        .to_str()
-        .map(std::path::PathBuf::from);
-    let (Ok(xml), Ok(output)) = (xml, output) else {
-        return 1;
-    };
-    crate::nav::amgm::run(&xml, &output).map_or_else(
+
+fn run_navigation_paths(xml: &Path, output: &Path) -> c_int {
+    crate::nav::amgm::run(xml, output).map_or_else(
         |error| {
             eprintln!("ERR: invalid navigation XML: {error}");
             1
@@ -67,7 +43,7 @@ unsafe fn run_navigation_request(request: *const MenuRequest) -> c_int {
     )
 }
 
-fn read_image_rgba(path: &std::path::Path, buffer: &mut [u8]) -> Result<(u32, u32), String> {
+fn read_image_rgba(path: &Path, buffer: &mut [u8]) -> Result<(u32, u32), String> {
     let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
     let image = dvda_image::codec::decode(std::io::BufReader::new(file))
         .map_err(|error| error.to_string())?;
@@ -78,40 +54,22 @@ fn read_image_rgba(path: &std::path::Path, buffer: &mut [u8]) -> Result<(u32, u3
     Ok((image.dimensions().width(), image.dimensions().height()))
 }
 
-/// # Safety
-/// The request must follow the `MenuRequest` contract: valid size, non-null UTF-8
-/// paths and, when supplied, a `read_rgba` callback that obeys the image ABI.
-unsafe fn run_spu_request(request: *const MenuRequest) -> c_int {
-    let Some(request) = (unsafe { request.as_ref() }) else {
-        return 1;
-    };
-    if request.size as usize != size_of::<MenuRequest>()
-        || request.xml.is_null()
-        || request.input.is_null()
-        || request.output.is_null()
-    {
-        return 1;
-    }
-    let xml = unsafe { CStr::from_ptr(request.xml) }
-        .to_str()
-        .map(std::path::PathBuf::from);
-    let input = unsafe { CStr::from_ptr(request.input) }
-        .to_str()
-        .map(std::path::PathBuf::from);
-    let output = unsafe { CStr::from_ptr(request.output) }
-        .to_str()
-        .map(std::path::PathBuf::from);
-    let (Ok(xml), Ok(input), Ok(output)) = (xml, input, output) else {
-        return 1;
-    };
-    let read_rgba = request.read_rgba;
-    let mut callback = |path: &std::path::Path, buffer: &mut [u8]| -> Result<(u32, u32), String> {
+fn run_spu_paths(
+    xml: &Path,
+    input: &Path,
+    output: &Path,
+    read_rgba: Option<ReadRgba>,
+) -> c_int {
+    let mut callback = |path: &Path, buffer: &mut [u8]| -> Result<(u32, u32), String> {
         let Some(read) = read_rgba else {
             return read_image_rgba(path, buffer);
         };
         let name = path.to_str().ok_or("non-UTF-8 image path")?;
         let name = std::ffi::CString::new(name).map_err(|error| error.to_string())?;
         let (mut width, mut height) = (0u32, 0u32);
+        // SAFETY: `read` follows the image ABI; `name` is NUL-terminated and lives
+        // for this call, `buffer` is writable for its length, and `width`/`height`
+        // are valid for writes. The callback must not unwind or retain pointers.
         let status = unsafe {
             read(
                 name.as_ptr(),
@@ -126,7 +84,15 @@ unsafe fn run_spu_request(request: *const MenuRequest) -> c_int {
         }
         Ok((width, height))
     };
-    run_spu_files(&xml, &input, &output, &mut callback).map_or(1, |()| 0)
+    run_spu_files(xml, input, output, &mut callback).map_or(1, |()| 0)
+}
+
+/// # Safety
+/// `pointer` must be a non-null, NUL-terminated string valid for this call.
+unsafe fn c_path(pointer: *const std::ffi::c_char) -> Option<PathBuf> {
+    // SAFETY: the caller guarantees `pointer` is non-null and NUL-terminated.
+    let value = unsafe { CStr::from_ptr(pointer) };
+    value.to_str().ok().map(PathBuf::from)
 }
 
 /// # Safety
@@ -134,14 +100,60 @@ unsafe fn run_spu_request(request: *const MenuRequest) -> c_int {
 /// not unwind, longjmp, or retain pointers. On failure discard partial outputs.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dvda_menu_run_spu(request: *const MenuRequest) -> c_int {
-    unsafe { run(request, false) }
+    if request.is_null() {
+        return 1;
+    }
+    // SAFETY: the null check above and the C ABI contract guarantee `request`
+    // points to a valid, aligned MenuRequest for this call.
+    let request = unsafe { &*request };
+    if request.size as usize != size_of::<MenuRequest>()
+        || request.xml.is_null()
+        || request.input.is_null()
+        || request.output.is_null()
+    {
+        return 1;
+    }
+    // SAFETY: the path pointers were checked non-null and the C ABI guarantees
+    // they are NUL-terminated strings valid for the duration of this call.
+    let (Some(xml), Some(input), Some(output)) = (unsafe {
+        (
+            c_path(request.xml),
+            c_path(request.input),
+            c_path(request.output),
+        )
+    }) else {
+        return 1;
+    };
+    let read_rgba = request.read_rgba;
+    with_session(|| run_spu_paths(&xml, &input, &output, read_rgba))
 }
+
 /// # Safety
 /// Same lifetime and failure contract as `dvda_menu_run_spu`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dvda_menu_run_navigation(request: *const MenuRequest) -> c_int {
-    unsafe { run(request, true) }
+    if request.is_null() {
+        return 1;
+    }
+    // SAFETY: the null check above and the C ABI contract guarantee `request`
+    // points to a valid, aligned MenuRequest for this call.
+    let request = unsafe { &*request };
+    if request.size as usize != size_of::<MenuRequest>()
+        || request.xml.is_null()
+        || request.output.is_null()
+    {
+        return 1;
+    }
+    // SAFETY: the path pointers were checked non-null and the C ABI guarantees
+    // they are NUL-terminated strings valid for the duration of this call.
+    let (Some(xml), Some(output)) =
+        (unsafe { (c_path(request.xml), c_path(request.output)) })
+    else {
+        return 1;
+    };
+    with_session(|| run_navigation_paths(&xml, &output))
 }
+
 /// # Safety
 /// `read_rgba`, when present, must accept the image ABI, obey its buffer capacity,
 /// and not unwind, longjmp, or retain any supplied pointer. Paths must be UTF-8.
@@ -149,29 +161,27 @@ pub unsafe extern "C" fn dvda_menu_run_navigation(request: *const MenuRequest) -
 ///
 /// # Errors
 /// Returns the native menu status when XML, image, MPEG, or output processing fails.
-///
-/// # Panics
-/// Panics only if the compile-time menu request size cannot fit in `u32`.
 pub unsafe fn run_spu(
     xml: &CStr,
     input: &CStr,
     output: &CStr,
     read_rgba: Option<ReadRgba>,
 ) -> Result<(), MenuError> {
-    let request = MenuRequest {
-        size: u32::try_from(size_of::<MenuRequest>()).expect("menu request fits in u32"),
-        xml: xml.as_ptr(),
-        input: input.as_ptr(),
-        output: output.as_ptr(),
-        read_rgba,
+    let (Ok(xml), Ok(input), Ok(output)) = (
+        xml.to_str().map(PathBuf::from),
+        input.to_str().map(PathBuf::from),
+        output.to_str().map(PathBuf::from),
+    ) else {
+        return Err(MenuError(1));
     };
-    let status = unsafe { dvda_menu_run_spu(&raw const request) };
+    let status = with_session(|| run_spu_paths(&xml, &input, &output, read_rgba));
     if status == 0 {
         Ok(())
     } else {
         Err(MenuError(status))
     }
 }
+
 /// Rust subpicture pipeline entry used by tests and the differential harness.
 /// The RGBA callback must fill the provided buffer for the requested image path.
 ///
@@ -194,18 +204,14 @@ pub fn run_spu_files(
 ///
 /// # Errors
 /// Returns the native navigation status for invalid XML, malformed menu data, or output failures.
-///
-/// # Panics
-/// Panics only if the compile-time menu request size cannot fit in `u32`.
 pub fn run_navigation(xml: &CStr, output: &CStr) -> Result<(), MenuError> {
-    let request = MenuRequest {
-        size: u32::try_from(size_of::<MenuRequest>()).expect("menu request fits in u32"),
-        xml: xml.as_ptr(),
-        input: std::ptr::null(),
-        output: output.as_ptr(),
-        read_rgba: None,
+    let (Ok(xml), Ok(output)) = (
+        xml.to_str().map(PathBuf::from),
+        output.to_str().map(PathBuf::from),
+    ) else {
+        return Err(MenuError(1));
     };
-    let status = unsafe { dvda_menu_run_navigation(&raw const request) };
+    let status = with_session(|| run_navigation_paths(&xml, &output));
     if status == 0 {
         Ok(())
     } else {

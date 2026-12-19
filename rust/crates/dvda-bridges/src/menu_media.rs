@@ -12,7 +12,7 @@ use crate::ffmpeg::{
     avio_open2, avio_seek, avio_write, done, streams,
 };
 use std::{
-    ffi::{CStr, c_char, c_void},
+    ffi::{CStr, CString, c_char, c_void},
     io::{BufRead, BufReader, Read},
     ptr,
 };
@@ -472,6 +472,44 @@ unsafe fn create(
         }
         result
     }
+}
+/// Create a DVD-Video menu MPEG from a `Y4M` video and an optional `WAV` audio track.
+///
+/// # Errors
+/// Returns an error when a path is not valid Unicode, an argument contains a NUL
+/// byte, or the menu encoder reports a failure.
+pub fn create_mpg(
+    y4m: &std::path::Path,
+    wav: &std::path::Path,
+    output: &std::path::Path,
+    norm: &str,
+    aspect: &str,
+    still: bool,
+) -> Result<std::ffi::c_int, String> {
+    let path = |value: &std::path::Path| {
+        let text = value
+            .to_str()
+            .ok_or_else(|| format!("Menu path is not valid Unicode: {}", value.display()))?;
+        CString::new(text).map_err(|_| "Menu path contains NUL".to_owned())
+    };
+    let y4m = path(y4m)?;
+    let wav = path(wav)?;
+    let output = path(output)?;
+    let norm = CString::new(norm).map_err(|_| "Menu norm contains NUL".to_owned())?;
+    let aspect = CString::new(aspect).map_err(|_| "Menu aspect contains NUL".to_owned())?;
+    // SAFETY: Every pointer comes from a live CString that stays on this stack
+    // frame for the whole synchronous call.
+    let code = unsafe {
+        dvda_menu_create_mpg(
+            y4m.as_ptr(),
+            wav.as_ptr(),
+            output.as_ptr(),
+            norm.as_ptr(),
+            aspect.as_ptr(),
+            i32::from(still),
+        )
+    };
+    Ok(code)
 }
 #[unsafe(no_mangle)]
 /// # Safety

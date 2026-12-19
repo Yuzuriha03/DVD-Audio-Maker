@@ -115,7 +115,6 @@ impl MediaRequest {
 #[cfg(all(test, feature = "media"))]
 mod media_request_tests {
     use super::*;
-    use std::ffi::CStr;
 
     #[test]
     fn raw_request_preserves_missing_and_empty_output() {
@@ -136,14 +135,15 @@ mod media_request_tests {
             CString::new("song").unwrap(),
         ];
         owned.with_raw_request(|raw| {
-            assert!(!raw.output.is_null());
-            assert_eq!(unsafe { CStr::from_ptr(raw.output) }.to_bytes(), []);
+            let output = owned.output.as_ref().expect("output is set");
+            assert!(std::ptr::eq(raw.output, output.as_ptr()));
+            assert_eq!(output.as_bytes(), []);
+            assert!(std::ptr::eq(raw.input, owned.input.as_ptr()));
             assert_eq!(raw.tag_count, 1);
-            assert_eq!(unsafe { CStr::from_ptr(*raw.tags) }.to_bytes(), b"title");
-            assert_eq!(
-                unsafe { CStr::from_ptr(*raw.tags.add(1)) }.to_bytes(),
-                b"song"
-            );
+            assert!(!raw.tags.is_null());
+            assert_eq!(owned.tags.len(), 2);
+            assert_eq!(owned.tags[0].as_bytes(), b"title");
+            assert_eq!(owned.tags[1].as_bytes(), b"song");
             0
         });
     }

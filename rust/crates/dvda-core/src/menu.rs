@@ -1074,6 +1074,8 @@ fn author_font_path(path: &Path) -> String {
         // The author passes this value into an unquoted image command. A short
         // path keeps the existing author ABI usable for repositories in paths
         // such as "Visual Studio Code" without adding shell quoting rules.
+        // SAFETY: `wide` is a NUL-terminated UTF-16 path and `buffer` provides
+        // `capacity` writable UTF-16 units.
         let length = unsafe { GetShortPathNameW(wide.as_ptr(), buffer.as_mut_ptr(), capacity) };
         if length == 0 {
             return path.to_string_lossy().into_owned();

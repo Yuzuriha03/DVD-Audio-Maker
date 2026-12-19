@@ -1,5 +1,4 @@
 use std::{
-    cell::UnsafeCell,
     ffi::c_void,
     fmt,
     fs::{self, File, OpenOptions},
@@ -15,7 +14,7 @@ use std::{
     ptr,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering},
     },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -117,23 +116,30 @@ struct CancelState {
     event: OwnedHandle,
 }
 
+fn create_event(manual_reset: i32) -> io::Result<OwnedHandle> {
+    // SAFETY: null attributes and name request an unnamed event; `manual_reset`
+    // is either 0 or 1 and the initial state is signaled false.
+    let event = unsafe { CreateEventW(ptr::null(), manual_reset, 0, ptr::null()) };
+    if event.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: CreateEventW returned a new, non-null event handle owned here.
+    Ok(unsafe { OwnedHandle::from_raw_handle(event) })
+}
+
 impl CancelSignal {
     pub(crate) fn new() -> std::io::Result<Self> {
-        let event = unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) };
-        if event.is_null() {
-            return Err(std::io::Error::last_os_error());
-        }
         Ok(Self {
-            // SAFETY: CreateEventW returned a non-null event handle owned here.
             inner: Arc::new(CancelState {
                 requested: AtomicBool::new(false),
-                event: unsafe { OwnedHandle::from_raw_handle(event) },
+                event: create_event(1)?,
             }),
         })
     }
 
     pub(crate) fn cancel(&self) {
         self.inner.requested.store(true, Ordering::Release);
+        // SAFETY: the cancel state owns a live manual-reset event handle.
         unsafe {
             SetEvent(self.inner.event.as_raw_handle());
         }
@@ -664,7 +670,7 @@ fn check_with_timeout(
     let (host, port, path) =
         parse_https_url(RELEASE_API_URL).map_err(|_| UpdateCheckError::Transport)?;
     let agent = wide("DVD-Audio-Maker");
-    let session = Session(unsafe {
+    let session = WinHttpHandle(unsafe {
         WinHttpOpen(
             agent.as_ptr(),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
@@ -690,7 +696,7 @@ fn check_with_timeout(
     set_timeouts(session.0, cancel, deadline)?;
     let host = wide(&host);
     ensure_active(cancel, deadline)?;
-    let connect = Connect(unsafe { WinHttpConnect(session.0, host.as_ptr(), port, 0) });
+    let connect = WinHttpHandle(unsafe { WinHttpConnect(session.0, host.as_ptr(), port, 0) });
     if connect.0.is_null() {
         return Err(network_error(NetworkStage::Connect, cancel, deadline));
     }
@@ -700,7 +706,7 @@ fn check_with_timeout(
     // The request context keeps its own strong reference until WinHTTP
     // delivers HANDLE_CLOSING, even if closing the handle returns first.
     let completion = Arc::new(Completion::new(cancel, deadline)?);
-    let request = Request(unsafe {
+    let request = WinHttpHandle(unsafe {
         WinHttpOpenRequest(
             connect.0,
             verb.as_ptr(),
@@ -728,6 +734,8 @@ fn check_with_timeout(
         )
     } == 0
     {
+        // SAFETY: the context option failed before WinHTTP took ownership of
+        // the strong reference created by `Arc::into_raw`, so release it here.
         unsafe {
             drop(Arc::from_raw(callback_context));
         }
@@ -853,7 +861,7 @@ fn set_download_timeouts(
 }
 
 fn require_download_http_ok(
-    request: &Request,
+    request: &WinHttpHandle,
     cancel: &CancelSignal,
     deadline: Instant,
 ) -> Result<(), UpdateDownloadError> {
@@ -910,7 +918,7 @@ pub(crate) fn download_update(
     } = staged;
 
     let agent = wide("DVD-Audio-Maker");
-    let session = Session(unsafe {
+    let session = WinHttpHandle(unsafe {
         WinHttpOpen(
             agent.as_ptr(),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
@@ -936,7 +944,7 @@ pub(crate) fn download_update(
     set_download_timeouts(session.0, cancel, deadline)?;
     let host_wide = wide(&host);
     ensure_active(cancel, deadline)?;
-    let connect = Connect(unsafe { WinHttpConnect(session.0, host_wide.as_ptr(), port, 0) });
+    let connect = WinHttpHandle(unsafe { WinHttpConnect(session.0, host_wide.as_ptr(), port, 0) });
     if connect.0.is_null() {
         return Err(download_network_error(
             NetworkStage::Connect,
@@ -948,7 +956,7 @@ pub(crate) fn download_update(
     let verb = wide("GET");
     let path_wide = wide(&path);
     let completion = Arc::new(Completion::new(cancel, deadline)?);
-    let request = Request(unsafe {
+    let request = WinHttpHandle(unsafe {
         WinHttpOpenRequest(
             connect.0,
             verb.as_ptr(),
@@ -1268,7 +1276,7 @@ fn winhttp_error_message(code: u32) -> Option<String> {
 }
 
 fn require_http_ok(
-    request: &Request,
+    request: &WinHttpHandle,
     cancel: &CancelSignal,
     deadline: Instant,
 ) -> Result<(), UpdateCheckError> {
@@ -1297,7 +1305,7 @@ fn require_http_ok(
 }
 
 fn read_release_json(
-    request: &Request,
+    request: &WinHttpHandle,
     completion: &Completion,
     cancel: &CancelSignal,
     deadline: Instant,
@@ -1915,44 +1923,43 @@ struct Completion {
     value: AtomicU32,
     // WinHttpReadData may still write this buffer after cancellation returns.
     // The callback context keeps the allocation alive through HANDLE_CLOSING.
-    buffer: Box<[UnsafeCell<u8>]>,
+    // `AtomicU8` provides interior mutability so `Completion` is automatically
+    // `Sync` without a manual implementation.
+    buffer: Box<[AtomicU8]>,
 }
 
 // The private control flow performs one WinHTTP operation at a time. The
 // callback publishes completion with release ordering before the waiter reads
 // the buffer, and any cancelled read keeps the allocation alive until closing.
-unsafe impl Sync for Completion {}
-
 impl Completion {
     fn new(cancel: &CancelSignal, deadline: Instant) -> Result<Self, UpdateCheckError> {
         ensure_active(cancel, deadline)?;
-        let event = unsafe { CreateEventW(ptr::null(), 0, 0, ptr::null()) };
-        if event.is_null() {
-            return Err(network_error(
-                NetworkStage::ConfigureRequest,
-                cancel,
-                deadline,
-            ));
-        }
+        let event = create_event(0)
+            .map_err(|_| network_error(NetworkStage::ConfigureRequest, cancel, deadline))?;
         Ok(Self {
-            // SAFETY: CreateEventW returned a new, non-null handle owned by this request.
-            event: unsafe { OwnedHandle::from_raw_handle(event) },
+            event,
             status: AtomicU32::new(0),
             error: AtomicU32::new(0),
             value: AtomicU32::new(0),
-            buffer: (0..READ_BUFFER_BYTES).map(|_| UnsafeCell::new(0)).collect(),
+            buffer: (0..READ_BUFFER_BYTES).map(|_| AtomicU8::new(0)).collect(),
         })
     }
 
     fn buffer_pointer(&self) -> *mut c_void {
+        // SAFETY: `AtomicU8` provides the interior mutability needed for
+        // WinHTTP to fill the boxed storage through this shared reference, and
+        // the allocation stays alive through HANDLE_CLOSING.
         self.buffer.as_ptr().cast_mut().cast()
     }
 
     fn read_bytes(&self, length: usize) -> &[u8] {
         debug_assert!(length <= READ_BUFFER_BYTES);
+        let pointer = self.buffer.as_ptr().cast::<u8>();
         // SAFETY: wait_value acquired READ_COMPLETE before this call, and no
         // WinHTTP read is started again until the returned slice is consumed.
-        unsafe { std::slice::from_raw_parts(self.buffer.as_ptr().cast(), length) }
+        // The boxed buffer owns `READ_BUFFER_BYTES` initialized bytes and stays
+        // alive through HANDLE_CLOSING.
+        unsafe { std::slice::from_raw_parts(pointer, length) }
     }
 
     fn arm(&self) {
@@ -2031,11 +2038,15 @@ unsafe extern "system" fn http_status_callback(
     let context = context as *const Completion;
     if status == WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING {
         // Release the strong reference reserved for the request context.
+        // SAFETY: WinHTTP returns the context exactly once for HANDLE_CLOSING,
+        // consuming the strong reference created by `Arc::into_raw`.
         unsafe {
             drop(Arc::from_raw(context));
         }
         return;
     }
+    // SAFETY: non-closing callbacks run while the registered strong reference
+    // keeps this `Completion` alive.
     let completion = unsafe { &*context };
     let mut published_status = status;
     match status {
@@ -2044,6 +2055,8 @@ unsafe extern "system" fn http_status_callback(
             if !info.is_null()
                 && usize::try_from(info_length).unwrap_or(0) >= mem::size_of::<WinHttpAsyncResult>()
             {
+                // SAFETY: WinHTTP supplied a readable `WINHTTP_ASYNC_RESULT` at
+                // `info`, and the length check above verifies its size.
                 code = unsafe { info.cast::<WinHttpAsyncResult>().read_unaligned().error };
             }
             completion.error.store(code, Ordering::Relaxed);
@@ -2054,6 +2067,8 @@ unsafe extern "system" fn http_status_callback(
             {
                 0
             } else {
+                // SAFETY: WinHTTP supplied a readable u32 at `info`, and the
+                // length check above verifies its size.
                 unsafe { info.cast::<u32>().read_unaligned() }
             };
             completion.value.store(value, Ordering::Relaxed);
@@ -2076,39 +2091,19 @@ unsafe extern "system" fn http_status_callback(
         _ => {}
     }
     completion.status.store(published_status, Ordering::Release);
+    // SAFETY: the completion owns a live event handle for its lifetime.
     unsafe {
         SetEvent(completion.event.as_raw_handle());
     }
 }
 
-struct Session(*mut c_void);
-impl Drop for Session {
+// Sole owner of a WinHTTP handle. Closing it once initiates asynchronous
+// teardown; only HANDLE_CLOSING releases the registered callback reference.
+struct WinHttpHandle(*mut c_void);
+impl Drop for WinHttpHandle {
     fn drop(&mut self) {
         if !self.0.is_null() {
-            unsafe {
-                WinHttpCloseHandle(self.0);
-            }
-        }
-    }
-}
-
-struct Connect(*mut c_void);
-impl Drop for Connect {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe {
-                WinHttpCloseHandle(self.0);
-            }
-        }
-    }
-}
-
-// Sole owner of the request handle. Closing it once initiates asynchronous
-// teardown. Only HANDLE_CLOSING releases the registered callback reference.
-struct Request(*mut c_void);
-impl Drop for Request {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
+            // SAFETY: this wrapper exclusively owns the live WinHTTP handle.
             unsafe {
                 WinHttpCloseHandle(self.0);
             }

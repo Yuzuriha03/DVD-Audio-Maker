@@ -1,8 +1,12 @@
 //! Menu XML tokenizer shared by the SPU and navigation implementations.
+#![deny(unsafe_code)]
+#![deny(unsafe_op_in_unsafe_fn)]
+
 #[cfg(any(feature = "direct-link", test))]
 use quick_xml::{Reader, XmlVersion, events::Event};
 
 #[cfg(feature = "direct-link")]
+#[allow(unsafe_code)]
 mod direct;
 #[cfg(any(feature = "direct-link", test))]
 mod nav;

@@ -1,19 +1,3 @@
-// FFI optimizations - only for media feature
-#[cfg(feature = "media")]
-mod ffi_optimized;
-#[cfg(feature = "media")]
-mod ffmpeg_pool;
-
-#[cfg(feature = "media")]
-pub use ffi_optimized::{
-    check_result, check_result_unchecked, convert_audio_i16_to_f32_simd, should_batch_process,
-};
-
-#[cfg(feature = "media")]
-pub use ffmpeg_pool::{FRAME_POOL, FramePool, PACKET_POOL, PacketPool, PooledFrame, PooledPacket};
-
-#[cfg(all(windows, feature = "author-loader"))]
-pub mod author_loader;
 #[cfg(feature = "media")]
 pub mod direct;
 #[cfg(feature = "media")]

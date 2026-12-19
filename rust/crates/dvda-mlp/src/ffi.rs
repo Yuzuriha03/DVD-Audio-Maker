@@ -6,6 +6,7 @@ pub(crate) mod callbacks;
 #[path = "ffi_layout.rs"]
 mod layout;
 pub use layout::*;
+pub(crate) use layout::{entry, groups};
 
 /// Reads interleaved PCM frames into a caller-owned buffer.
 ///
@@ -25,16 +26,6 @@ pub type Read = unsafe extern "C" fn(*mut c_void, *mut i32, usize, *mut usize) -
 /// context must remain valid for the synchronous encoding call. Shared contexts
 /// obey the same sequential-access and non-invalidation rules as [`Read`].
 pub type Write = unsafe extern "C" fn(*mut c_void, *const u8, usize) -> i32;
-
-pub(crate) struct StreamCall<'a> {
-    pub config: *const EncoderConfig,
-    pub read: Option<Read>,
-    pub input: *mut c_void,
-    pub write: Option<Write>,
-    pub output: *mut c_void,
-    pub profile: Option<Profile>,
-    pub stamp_refresh: Option<&'a mut dyn FnMut() -> Result<Option<Metadata>, i32>>,
-}
 
 #[repr(C)]
 pub struct StampRecord {
@@ -89,6 +80,143 @@ pub(crate) fn fail(result: &mut EncoderResult, status: i32, message: &str) -> i3
     status
 }
 
+/// # Safety
+/// `result` must be null or point to aligned writable storage for one
+/// `EncoderResult`, exclusively accessible to the caller for the duration of
+/// the returned borrow. It may contain uninitialized bytes on entry.
+unsafe fn reset_result<'a>(result: *mut EncoderResult) -> Option<&'a mut EncoderResult> {
+    if result.is_null() {
+        return None;
+    }
+    // SAFETY: The caller guarantees non-null, aligned, exclusive storage for one
+    // EncoderResult. `write` initializes it without reading prior contents, and
+    // the returned reference is confined to this synchronous FFI call.
+    Some(unsafe {
+        result.write(EncoderResult::default());
+        &mut *result
+    })
+}
+
+/// # Safety
+/// `callback` and `context` must satisfy the [`Read`] contract for the whole
+/// synchronous encoding call, and `channels` must be in `1..=6`.
+unsafe fn callback_reader(
+    callback: Read,
+    context: *mut c_void,
+    channels: usize,
+) -> callbacks::Reader<'static> {
+    callbacks::Reader::from_closure(channels, move |buffer, capacity| {
+        let mut received = 0;
+        // SAFETY: The caller guarantees callback/context obey [`Read`]. Reader
+        // validates capacity against buffer, so the writable region holds
+        // capacity * channels samples, and `received` is exclusive stack storage.
+        let status = unsafe {
+            callback(
+                context,
+                buffer.as_mut_ptr(),
+                capacity,
+                &raw mut received,
+            )
+        };
+        if status == 0 { Ok(received) } else { Err(()) }
+    })
+}
+
+/// # Safety
+/// `callback` and `context` must satisfy the [`Write`] contract for the whole
+/// synchronous encoding call.
+unsafe fn callback_writer(callback: Write, context: *mut c_void) -> callbacks::Writer<'static> {
+    callbacks::Writer::from_closure(move |bytes| {
+        // SAFETY: The caller guarantees callback/context obey [`Write`]; bytes
+        // stay live and immutably borrowed for this synchronous callback.
+        if unsafe { callback(context, bytes.as_ptr(), bytes.len()) } == 0 {
+            Ok(())
+        } else {
+            Err(())
+        }
+    })
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "Validated C ABI widths are converted to protocol-width Config fields after admission"
+)]
+fn validate_config(
+    config: &EncoderConfig,
+    profile: Option<Profile>,
+    allow_refresh: bool,
+) -> Result<(Config, Profile), &'static str> {
+    if config.struct_size != size_of::<EncoderConfig>() as u32
+        || config.abi_version != 1
+        || ![16, 20, 24].contains(&config.bits)
+        || !(1..=6).contains(&config.channels)
+        || config.restart_interval > 32
+        || config.frames == 0
+        || (config.frames > u64::MAX - 160 && config.frames != u64::MAX)
+        || ![44100, 48000, 88200, 96000, 176_400, 192_000].contains(&config.sample_rate)
+        || (config.sample_rate > 96000 && config.channels > 2)
+    {
+        return Err("Invalid configuration");
+    }
+    if config.frames == u64::MAX && !allow_refresh {
+        return Err("Unknown-length input requires live metadata refresh");
+    }
+    let c = Config {
+        sample_rate: config.sample_rate,
+        bits: config.bits as u8,
+        channels: config.channels as u8,
+        restart_interval: if config.restart_interval == 0 {
+            8
+        } else {
+            config.restart_interval as usize
+        },
+        metadata: Vec::new(),
+    };
+    let profile = profile.unwrap_or_else(|| Profile::standard(&c));
+    if !profile.valid(&c) {
+        return Err("Invalid layout or group format");
+    }
+    Ok((c, profile))
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "Stream access-unit counts and metadata lengths use validated C ABI widths before indexing"
+)]
+pub(crate) fn validate_metadata(
+    config: &EncoderConfig,
+    metadata: &[Metadata],
+) -> Result<(), &'static str> {
+    if metadata.is_empty() || metadata.len() > 4096 {
+        return Err("Missing metadata timeline");
+    }
+    let samples = if config.sample_rate > 96000 {
+        160
+    } else if config.sample_rate > 48000 {
+        80
+    } else {
+        40
+    };
+    let aus = if config.frames == u64::MAX {
+        0
+    } else {
+        config.frames.div_ceil(samples)
+    };
+    if aus > u64::from(u32::MAX) {
+        return Err("Too many access units");
+    }
+    for record in metadata {
+        if !(4..=65539).contains(&record.packet.len()) {
+            return Err("Invalid metadata record");
+        }
+    }
+    if config.frames != u64::MAX {
+        crate::streaming::MetadataCursor::new(metadata, aus as usize)
+            .map_err(|_| "Invalid metadata timeline")?;
+    }
+    Ok(())
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn mlp_encoder_abi_version() -> u32 {
     1
@@ -113,26 +241,36 @@ pub unsafe extern "C" fn mlp_encode_stream(
     output: *mut c_void,
     result: *mut EncoderResult,
 ) -> i32 {
-    if result.is_null() {
+    // SAFETY: The C ABI contract guarantees `result` is null or valid, aligned,
+    // writable storage exclusively accessible to this call.
+    let Some(result) = (unsafe { reset_result(result) }) else {
         return -1;
-    }
-    unsafe {
-        result.write(EncoderResult::default());
-    }
-    let result = unsafe { &mut *result };
-    let outcome = catch_unwind(AssertUnwindSafe(|| unsafe {
-        stream(
-            StreamCall {
-                config,
-                read,
-                input,
-                write,
-                output,
-                profile: None,
-                stamp_refresh: None,
-            },
-            result,
-        )
+    };
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        if config.is_null() {
+            return fail(result, -1, "Missing configuration");
+        }
+        // SAFETY: The null check above and the C ABI contract guarantee `config`
+        // points to a readable, aligned EncoderConfig for this synchronous call.
+        let config = unsafe { &*config };
+        let (Some(read), Some(write)) = (read, write) else {
+            return fail(result, -1, "Missing callback");
+        };
+        if let Err(message) = validate_config(config, None, false) {
+            return fail(result, -1, message);
+        }
+        // SAFETY: The C ABI contract guarantees config.metadata and each packet
+        // pointer are readable for their declared lengths throughout this call.
+        let metadata = match unsafe { metadata_records(config) } {
+            Ok(metadata) => metadata,
+            Err(message) => return fail(result, -1, message),
+        };
+        // SAFETY: The callback/context pair satisfies [`Read`] and config.channels
+        // was validated above.
+        let reader = unsafe { callback_reader(read, input, config.channels as usize) };
+        // SAFETY: The callback/context pair satisfies [`Write`] for this call.
+        let writer = unsafe { callback_writer(write, output) };
+        stream(config, None, &metadata, reader, writer, None, result)
     }));
     match outcome {
         Ok(status) => status,
@@ -167,14 +305,23 @@ unsafe fn metadata_records(config: &EncoderConfig) -> Result<Vec<Metadata>, &'st
         return Err("Too many access units");
     }
     let mut records = Vec::new();
-    for record in unsafe { std::slice::from_raw_parts(config.metadata, config.metadata_count) } {
+    let data = unsafe {
+        // SAFETY: The caller guarantees the metadata array is readable for
+        // metadata_count records for the duration of this call.
+        std::slice::from_raw_parts(config.metadata, config.metadata_count)
+    };
+    for record in data {
         if record.packet.is_null() || !(4..=65539).contains(&record.size) {
             return Err("Invalid metadata record");
         }
+        let packet = unsafe {
+            // SAFETY: The caller guarantees each record's packet pointer is
+            // readable for its declared size bytes throughout this call.
+            std::slice::from_raw_parts(record.packet, record.size as usize)
+        };
         records.push(Metadata {
             start: record.start,
-            packet: unsafe { std::slice::from_raw_parts(record.packet, record.size as usize) }
-                .to_vec(),
+            packet: packet.to_vec(),
             valid_bits: record.valid_bits,
         });
     }
@@ -184,83 +331,34 @@ unsafe fn metadata_records(config: &EncoderConfig) -> Result<Vec<Metadata>, &'st
     }
     Ok(records)
 }
-/// # Safety
-/// `call.config` must be null or point to a readable `EncoderConfig`. `call.read`, `call.write`,
-/// `call.input` and `call.output` must follow the `Read`/`Write` callback contracts for the whole call.
-/// `result` must be valid for writes and not aliased. A `stamp_refresh` callback is supported on
-/// every target; unknown-length input requires it.
 #[allow(
-    clippy::cast_possible_truncation,
     clippy::too_many_lines,
-    reason = "FFI stream lengths and counters use validated C widths while admission, cancellation, and failure commit order remain in one function"
+    reason = "Admission, cancellation, and failure commit order remain in one orchestration function"
 )]
-unsafe fn stream(call: StreamCall<'_>, result: &mut EncoderResult) -> i32 {
-    let StreamCall {
-        config,
-        read,
-        input,
-        write,
-        output,
-        profile,
-        stamp_refresh,
-    } = call;
-    if config.is_null() {
-        return fail(result, -1, "Missing configuration");
-    }
-    let config = unsafe { &*config };
-    let (Some(read), Some(write)) = (read, write) else {
-        return fail(result, -1, "Missing callback");
-    };
-    if config.struct_size != size_of::<EncoderConfig>() as u32
-        || config.abi_version != 1
-        || ![16, 20, 24].contains(&config.bits)
-        || !(1..=6).contains(&config.channels)
-        || config.restart_interval > 32
-        || config.frames == 0
-        || (config.frames > u64::MAX - 160 && config.frames != u64::MAX)
-        || ![44100, 48000, 88200, 96000, 176_400, 192_000].contains(&config.sample_rate)
-        || (config.sample_rate > 96000 && config.channels > 2)
-    {
-        return fail(result, -1, "Invalid configuration");
-    }
-    if config.frames == u64::MAX && stamp_refresh.is_none() {
-        return fail(
-            result,
-            -1,
-            "Unknown-length input requires live metadata refresh",
-        );
-    }
-    let c = Config {
-        sample_rate: config.sample_rate,
-        bits: config.bits as u8,
-        channels: config.channels as u8,
-        restart_interval: if config.restart_interval == 0 {
-            8
-        } else {
-            config.restart_interval as usize
-        },
-        metadata: Vec::new(),
-    };
-    let profile = profile.unwrap_or_else(|| Profile::standard(&c));
-    if !profile.valid(&c) {
-        return fail(result, -1, "Invalid layout or group format");
-    }
-    let records = match unsafe { metadata_records(config) } {
-        Ok(records) => records,
+pub(crate) fn stream(
+    config: &EncoderConfig,
+    profile: Option<Profile>,
+    metadata: &[Metadata],
+    mut read: callbacks::Reader<'_>,
+    mut write: callbacks::Writer<'_>,
+    stamp_refresh: Option<&mut dyn FnMut() -> Result<Option<Metadata>, i32>>,
+    result: &mut EncoderResult,
+) -> i32 {
+    let (c, profile) = match validate_config(config, profile, stamp_refresh.is_some()) {
+        Ok(prepared) => prepared,
         Err(message) => return fail(result, -1, message),
     };
-    // SAFETY: stream's caller supplies live callback contexts; validation above
-    // establishes the frame width. The adapters never escape this call.
-    let mut reader = unsafe { callbacks::Reader::new(read, input, c.channels as usize) };
-    let mut writer = unsafe { callbacks::Writer::new(write, output) };
+    if let Err(message) = validate_metadata(config, metadata) {
+        return fail(result, -1, message);
+    }
     let status = crate::pipeline::host::encode_stream(
         config,
         &c,
         &profile,
-        &records,
+        metadata,
         crate::pipeline::host::HostIo {
-            read: &mut reader,
-            write: &mut writer,
+            read: &mut read,
+            write: &mut write,
             stamp_refresh,
         },
         result,
@@ -275,32 +373,27 @@ unsafe fn stream(call: StreamCall<'_>, result: &mut EncoderResult) -> i32 {
     }
 }
 
-// Callbacks, opaque state and configuration obey the same contracts as stream().
-/// # Safety
-/// `config` must point to a readable `EncoderConfig`; `read`, `input`, `write` and `output` must follow
-/// the `Read`/`Write` callback contracts for the whole call. `stamp_refresh` is only called during this
-/// call and is supported on every target.
-pub(crate) unsafe fn encode_stream_with_stamp_refresh(
+/// Encodes an interleaved stream with live metadata stamp refresh.
+///
+/// # Panics
+/// Panics from callbacks are caught and returned as status `-5`.
+pub(crate) fn encode_stream_with_stamp_refresh(
     config: &EncoderConfig,
     profile: Profile,
-    read: Read,
-    input: *mut c_void,
-    write: Write,
-    output: *mut c_void,
+    metadata: &[Metadata],
+    read: callbacks::Reader<'_>,
+    write: callbacks::Writer<'_>,
     stamp_refresh: &mut dyn FnMut() -> Result<Option<Metadata>, i32>,
 ) -> EncoderResult {
     let mut result = EncoderResult::default();
-    let outcome = catch_unwind(AssertUnwindSafe(|| unsafe {
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
         stream(
-            StreamCall {
-                config,
-                read: Some(read),
-                input,
-                write: Some(write),
-                output,
-                profile: Some(profile),
-                stamp_refresh: Some(stamp_refresh),
-            },
+            config,
+            Some(profile),
+            metadata,
+            read,
+            write,
+            Some(stamp_refresh),
             &mut result,
         )
     }));
@@ -433,9 +526,15 @@ mod tests {
                 }
             };
             assert_eq!(invoke(null_mut()), -1);
-            let mut result = std::mem::MaybeUninit::<EncoderResult>::uninit();
-            assert_eq!(invoke(result.as_mut_ptr()), -1);
-            let result = unsafe { result.assume_init() };
+            let mut result = EncoderResult {
+                status: 99,
+                access_units: 7,
+                input_frames: 7,
+                encoded_frames: 7,
+                output_bytes: 7,
+                error: [b'x' as c_char; 192],
+            };
+            assert_eq!(invoke(&raw mut result), -1);
             assert_eq!(result.status, -1);
             assert_eq!(result.access_units, 0);
             assert_eq!(result.input_frames, 0);

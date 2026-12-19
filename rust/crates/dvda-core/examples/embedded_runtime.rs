@@ -20,8 +20,7 @@ fn main() -> Result<(), String> {
         }
         [command, archive, input] if command == "probe" => {
             let data = fs::read(archive).map_err(|e| e.to_string())?;
-            // SAFETY: this fresh process has not started threads or native components.
-            unsafe { dvda_core::runtime::initialize(&data)? };
+            dvda_core::runtime::initialize(&data)?;
             let request = Request {
                 operation: Operation::Probe,
                 input: input.clone(),

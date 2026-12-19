@@ -97,28 +97,64 @@ unsafe fn decode(input: &str, output: &str) -> Result<(u64, i32, i32, i32), i32>
                         let sample_count =
                             usize::try_from((*frame).nb_samples()).map_err(|_| INVALID)?;
                         let channel_count = usize::try_from(ch).map_err(|_| INVALID)?;
-                        for sample in 0..sample_count {
+                        let sample_bytes = if depth == 16 { 2 } else { 4 };
+                        if planar {
+                            let mut planes = Vec::with_capacity(channel_count);
                             for channel in 0..channel_count {
-                                let plane = *data.add(if planar { channel } else { 0 });
+                                let plane = *data.add(channel);
                                 if plane.is_null() {
                                     return Err(INVALID);
                                 }
-                                let index = if planar {
-                                    sample
-                                } else {
-                                    sample * channel_count + channel
-                                };
-                                #[allow(
-                                    clippy::cast_ptr_alignment,
-                                    reason = "FFmpeg sample planes may be byte-aligned; both typed pointer casts are used only with read_unaligned"
-                                )]
-                                let value = if depth == 16 {
-                                    i32::from(ptr::read_unaligned(plane.cast::<i16>().add(index)))
-                                        * 65536
-                                } else {
-                                    ptr::read_unaligned(plane.cast::<i32>().add(index))
-                                };
-                                file.write_all(&value.to_le_bytes()).map_err(|_| EIO)?;
+                                // SAFETY: FFmpeg reports `sample_count` samples of
+                                // `sample_bytes` bytes for every planar channel.
+                                planes.push(std::slice::from_raw_parts(
+                                    plane,
+                                    sample_count * sample_bytes,
+                                ));
+                            }
+                            for sample in 0..sample_count {
+                                for plane in &planes {
+                                    let value = if depth == 16 {
+                                        let start = sample * 2;
+                                        let chunk = plane
+                                            .get(start..start + 2)
+                                            .ok_or(INVALID)?
+                                            .try_into()
+                                            .map_err(|_| INVALID)?;
+                                        i32::from(i16::from_le_bytes(chunk)) * 65536
+                                    } else {
+                                        let start = sample * 4;
+                                        let chunk = plane
+                                            .get(start..start + 4)
+                                            .ok_or(INVALID)?
+                                            .try_into()
+                                            .map_err(|_| INVALID)?;
+                                        i32::from_le_bytes(chunk)
+                                    };
+                                    file.write_all(&value.to_le_bytes()).map_err(|_| EIO)?;
+                                }
+                            }
+                        } else {
+                            let plane = *data;
+                            if plane.is_null() {
+                                return Err(INVALID);
+                            }
+                            // SAFETY: FFmpeg reports `sample_count * channel_count`
+                            // interleaved samples of `sample_bytes` bytes.
+                            let bytes = std::slice::from_raw_parts(
+                                plane,
+                                sample_count * channel_count * sample_bytes,
+                            );
+                            if depth == 16 {
+                                for chunk in bytes.as_chunks::<2>().0 {
+                                    let value = i32::from(i16::from_le_bytes(*chunk)) * 65536;
+                                    file.write_all(&value.to_le_bytes()).map_err(|_| EIO)?;
+                                }
+                            } else {
+                                for chunk in bytes.as_chunks::<4>().0 {
+                                    let value = i32::from_le_bytes(*chunk);
+                                    file.write_all(&value.to_le_bytes()).map_err(|_| EIO)?;
+                                }
                             }
                         }
                         count += u64::try_from((*frame).nb_samples()).map_err(|_| INVALID)?;

@@ -1,6 +1,6 @@
 //! Safe, synchronous direct-link streaming API. No DLL loading is involved.
 use crate::{Config, ffi, format::Profile, metadata::Metadata};
-use std::ffi::c_void;
+use std::cell::{Cell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 /// PCM is signed 24-bit, left-aligned for 16/20-bit precision. Reads return frames,
@@ -40,180 +40,51 @@ pub trait StreamIo {
 /// Allocation exhaustion in internal infallible allocations can still abort.
 pub type StreamResult = ffi::EncoderResult;
 
-struct Context<'a, I> {
-    io: &'a mut I,
-    channels: [usize; 2],
-    panicked: bool,
-}
-unsafe extern "C" fn read<I: StreamIo>(
-    p: *mut c_void,
-    pcm: *mut i32,
-    capacity: usize,
-    frames: *mut usize,
-) -> i32 {
-    unsafe { read_group::<I>(p, pcm, capacity, frames, 0) }
-}
-unsafe extern "C" fn read_second<I: StreamIo>(
-    p: *mut c_void,
-    pcm: *mut i32,
-    capacity: usize,
-    frames: *mut usize,
-) -> i32 {
-    unsafe { read_group::<I>(p, pcm, capacity, frames, 1) }
-}
-/// # Safety
-/// `p` must point to a live `Context<I>` for this `I`, and no other reference to it may be in use.
-/// `pcm` must be valid for `capacity * channels[group]` writes, `frames` must be valid for a write,
-/// and `group` must be 0 or 1.
-unsafe fn read_group<I: StreamIo>(
-    p: *mut c_void,
-    pcm: *mut i32,
-    capacity: usize,
-    frames: *mut usize,
+fn make_reader<'a, I: StreamIo>(
+    io: &'a RefCell<&mut I>,
     group: usize,
-) -> i32 {
-    let context = unsafe { &mut *p.cast::<Context<'_, I>>() };
-    match catch_unwind(AssertUnwindSafe(|| {
-        if context.io.cancelled() {
-            return Err(-3);
-        }
-        let buffer =
-            unsafe { std::slice::from_raw_parts_mut(pcm, capacity * context.channels[group]) };
-        context.io.read(group, buffer)
-    })) {
-        Ok(Ok(count)) if count <= capacity => {
-            unsafe {
-                *frames = count;
+    channels: usize,
+    panicked: &'a Cell<bool>,
+) -> ffi::callbacks::Reader<'a> {
+    ffi::callbacks::Reader::from_closure(channels, move |buffer, capacity| {
+        match catch_unwind(AssertUnwindSafe(|| {
+            let mut io = io.borrow_mut();
+            if io.cancelled() {
+                return Err(());
             }
-            0
+            let count = io
+                .read(group, &mut buffer[..capacity * channels])
+                .map_err(|_| ())?;
+            if count > capacity { Err(()) } else { Ok(count) }
+        })) {
+            Ok(status) => status,
+            Err(_) => {
+                panicked.set(true);
+                Err(())
+            }
         }
-        Ok(_) => -3,
-        Err(_) => {
-            context.panicked = true;
-            -3
-        }
-    }
-}
-unsafe extern "C" fn write<I: StreamIo>(p: *mut c_void, bytes: *const u8, size: usize) -> i32 {
-    let context = unsafe { &mut *p.cast::<Context<'_, I>>() };
-    match catch_unwind(AssertUnwindSafe(|| {
-        if context.io.cancelled() {
-            return Err(-4);
-        }
-        // A null pointer is only valid for an empty block.
-        let data = if size == 0 {
-            &[]
-        } else {
-            unsafe { std::slice::from_raw_parts(bytes, size) }
-        };
-        context.io.write(data)
-    })) {
-        Ok(Ok(())) => 0,
-        Ok(Err(_)) => -4,
-        Err(_) => {
-            context.panicked = true;
-            -4
-        }
-    }
+    })
 }
 
-/// The safe direct API owns all raw context/result pointers at this boundary.
-/// The exported C functions retain their signatures for external callers.
-#[derive(Clone, Copy)]
-enum FfiCall<'a> {
-    Layout {
-        config: &'a ffi::EncoderConfig,
-        assignment: usize,
-    },
-    Depths {
-        config: &'a ffi::EncoderConfig,
-        assignment: usize,
-        group2_bits: u8,
-    },
-    Groups(&'a ffi::GroupsConfig),
-    Refresh {
-        config: &'a ffi::EncoderConfig,
-        profile: &'a Profile,
-    },
-}
-
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "Direct adapter lengths are bounded by callback buffers and C ABI field widths before conversion"
-)]
-fn invoke_ffi<I: StreamIo>(call: FfiCall<'_>, context: &mut Context<'_, I>) -> StreamResult {
-    let p = (&raw mut *context).cast::<c_void>();
-    let mut result = StreamResult::default();
-    match call {
-        FfiCall::Layout { config, assignment } => {
-            // SAFETY: config and its metadata are borrowed for the synchronous call;
-            // context/result are live, exclusive stack objects and callbacks are serial.
-            unsafe {
-                ffi::mlp_encode_stream_layout(
-                    config,
-                    assignment as u32,
-                    Some(read::<I>),
-                    p,
-                    Some(write::<I>),
-                    p,
-                    &raw mut result,
-                );
+fn make_writer<'a, I: StreamIo>(
+    io: &'a RefCell<&mut I>,
+    panicked: &'a Cell<bool>,
+) -> ffi::callbacks::Writer<'a> {
+    ffi::callbacks::Writer::from_closure(move |bytes| {
+        match catch_unwind(AssertUnwindSafe(|| {
+            let mut io = io.borrow_mut();
+            if io.cancelled() {
+                return Err(());
+            }
+            io.write(bytes).map_err(|_| ())
+        })) {
+            Ok(status) => status,
+            Err(_) => {
+                panicked.set(true);
+                Err(())
             }
         }
-        FfiCall::Depths {
-            config,
-            assignment,
-            group2_bits,
-        } => {
-            // SAFETY: same owned synchronous borrows as the layout branch.
-            unsafe {
-                ffi::mlp_encode_stream_depths(
-                    config,
-                    assignment as u32,
-                    group2_bits.into(),
-                    Some(read::<I>),
-                    p,
-                    Some(write::<I>),
-                    p,
-                    &raw mut result,
-                );
-            }
-        }
-        FfiCall::Groups(config) => {
-            // SAFETY: both callbacks borrow the same context sequentially, as
-            // required by the grouped ABI; no pointer escapes this invocation.
-            unsafe {
-                ffi::mlp_encode_stream_groups(
-                    config,
-                    Some(read::<I>),
-                    p,
-                    Some(read_second::<I>),
-                    p,
-                    Some(write::<I>),
-                    p,
-                    &raw mut result,
-                );
-            }
-        }
-        FfiCall::Refresh { config, profile } => {
-            // The synchronous callbacks borrow the context sequentially, never
-            // retaining a reference across a read, write, or refresh invocation.
-            let mut refresh = || unsafe { (&mut *p.cast::<Context<'_, I>>()).io.refresh_stamp() };
-            // SAFETY: the refresh closure and all ABI borrows end with this call.
-            result = unsafe {
-                ffi::encode_stream_with_stamp_refresh(
-                    config,
-                    profile.clone(),
-                    read::<I>,
-                    p,
-                    write::<I>,
-                    p,
-                    &mut refresh,
-                )
-            };
-        }
-    }
-    result
+    })
 }
 
 /// Encode with bounded restart/FIFO buffering and shared ABI validation/timing.
@@ -269,7 +140,8 @@ pub fn encode_stream_with_stamp_refresh_unknown<I: StreamIo>(
 
 #[allow(
     clippy::cast_possible_truncation,
-    reason = "Validated PCM geometry and stream counters use the C adapter's protocol-width fields"
+    clippy::too_many_lines,
+    reason = "Validated PCM geometry and stream counters use protocol-width fields while branch dispatch keeps panic and result handling in one place"
 )]
 fn encode_stream_inner<I: StreamIo>(
     config: &Config,
@@ -280,7 +152,6 @@ fn encode_stream_inner<I: StreamIo>(
     io: &mut I,
     refresh_stamps: bool,
 ) -> StreamResult {
-    let mut result = StreamResult::default();
     if !(1..=6).contains(&config.channels)
         || !profile.valid(config)
         || config.restart_interval > 32
@@ -290,25 +161,10 @@ fn encode_stream_inner<I: StreamIo>(
                 || metadata.len() != 1
                 || metadata[0].valid_bits != 0))
     {
-        result.status = -1;
-        return result;
-    }
-    let mut records = Vec::new();
-    if records.try_reserve_exact(metadata.len()).is_err() {
-        result.status = -2;
-        return result;
-    }
-    for record in metadata {
-        let Ok(size) = u32::try_from(record.packet.len()) else {
-            result.status = -1;
-            return result;
+        return StreamResult {
+            status: -1,
+            ..StreamResult::default()
         };
-        records.push(ffi::StampRecord {
-            start: record.start,
-            size,
-            packet: record.packet.as_ptr(),
-            valid_bits: record.valid_bits,
-        });
     }
     let primary = ffi::EncoderConfig {
         struct_size: size_of::<ffi::EncoderConfig>() as u32,
@@ -318,59 +174,75 @@ fn encode_stream_inner<I: StreamIo>(
         channels: config.channels.into(),
         restart_interval: config.restart_interval as u32,
         frames,
-        metadata: records.as_ptr(),
-        metadata_count: records.len(),
+        metadata: std::ptr::null(),
+        metadata_count: 0,
     };
     let first = crate::format::FIRST[profile.assignment];
-    let mut context = Context {
-        io,
-        channels: if secondary_frames.is_some() {
-            [first, config.channels as usize - first]
-        } else {
-            [config.channels as usize, 0]
-        },
-        panicked: false,
-    };
-    if refresh_stamps {
-        result = invoke_ffi(
-            FfiCall::Refresh {
-                config: &primary,
-                profile,
-            },
-            &mut context,
-        );
-    } else if let Some(group2_frames) = secondary_frames {
-        let groups = ffi::GroupsConfig {
-            struct_size: size_of::<ffi::GroupsConfig>() as u32,
-            primary,
-            assignment: profile.assignment as u32,
-            group2_sample_rate: profile.group2_rate,
-            group2_bits: profile.group2_bits.into(),
-            group2_frames,
-        };
-        result = invoke_ffi(FfiCall::Groups(&groups), &mut context);
-    } else if profile.group2_rate != config.sample_rate {
-        result.status = -1;
-    } else if first < config.channels as usize {
-        result = invoke_ffi(
-            FfiCall::Depths {
-                config: &primary,
-                assignment: profile.assignment,
-                group2_bits: profile.group2_bits,
-            },
-            &mut context,
-        );
+    let channels = if secondary_frames.is_some() {
+        [first, config.channels as usize - first]
     } else {
-        result = invoke_ffi(
-            FfiCall::Layout {
-                config: &primary,
-                assignment: profile.assignment,
-            },
-            &mut context,
-        );
+        [config.channels as usize, 0]
+    };
+    if secondary_frames.is_some() && channels[1] == 0 {
+        let mut result = StreamResult::default();
+        ffi::fail(&mut result, -1, "Invalid group format");
+        return result;
     }
-    if context.panicked {
+    let io = RefCell::new(io);
+    let panicked = Cell::new(false);
+    let panicked_ref = &panicked;
+    let mut result = StreamResult::default();
+    let outcome = {
+        let result_ref = &mut result;
+        catch_unwind(AssertUnwindSafe(move || {
+            if refresh_stamps {
+                let mut refresh = || {
+                    let mut io = io.borrow_mut();
+                    io.refresh_stamp()
+                };
+                *result_ref = ffi::encode_stream_with_stamp_refresh(
+                    &primary,
+                    profile.clone(),
+                    metadata,
+                    make_reader(&io, 0, channels[0], panicked_ref),
+                    make_writer(&io, panicked_ref),
+                    &mut refresh,
+                );
+            } else if let Some(group2_frames) = secondary_frames {
+                let groups = ffi::GroupsConfig {
+                    struct_size: size_of::<ffi::GroupsConfig>() as u32,
+                    primary,
+                    assignment: profile.assignment as u32,
+                    group2_sample_rate: profile.group2_rate,
+                    group2_bits: profile.group2_bits.into(),
+                    group2_frames,
+                };
+                ffi::groups(
+                    &groups,
+                    metadata,
+                    make_reader(&io, 0, channels[0], panicked_ref),
+                    make_reader(&io, 1, channels[1], panicked_ref),
+                    make_writer(&io, panicked_ref),
+                    result_ref,
+                );
+            } else if profile.group2_rate != config.sample_rate {
+                result_ref.status = -1;
+            } else {
+                ffi::entry(
+                    &primary,
+                    metadata,
+                    profile.clone(),
+                    make_reader(&io, 0, channels[0], panicked_ref),
+                    make_writer(&io, panicked_ref),
+                    result_ref,
+                );
+            }
+        }))
+    };
+    if panicked.get() {
         ffi::fail(&mut result, -5, "Rust stream callback panic");
+    } else if outcome.is_err() {
+        ffi::fail(&mut result, -5, "Rust encoder panic");
     }
     result
 }

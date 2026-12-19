@@ -566,7 +566,9 @@ impl AppOptions {
         let explicit_runtime = if menu_enabled {
             let configured_runtime = self.text("MenuRuntimeDirectory");
             if configured_runtime.is_empty() {
-                env::var_os("DVDA_MENU_NATIVE_DIR").map(PathBuf::from)
+                crate::runtime::menu_native_dir()
+                    .map(Path::to_path_buf)
+                    .or_else(|| env::var_os("DVDA_MENU_NATIVE_DIR").map(PathBuf::from))
             } else {
                 Some(PathBuf::from(configured_runtime))
             }

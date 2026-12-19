@@ -1,8 +1,10 @@
 use super::{
-    AssertUnwindSafe, Config, EncoderConfig, EncoderResult, Profile, Read, StreamCall, Write,
-    c_void, callbacks, catch_unwind, fail, metadata_records, stream,
+    AssertUnwindSafe, Config, EncoderConfig, EncoderResult, Metadata, Profile, Read, Write, c_void,
+    callback_reader, callback_writer, callbacks, catch_unwind, fail, metadata_records, reset_result,
+    stream, validate_config, validate_metadata,
 };
 use crate::format::{FIRST, SPEAKERS};
+
 #[repr(C)]
 pub struct GroupsConfig {
     pub struct_size: u32,
@@ -12,44 +14,18 @@ pub struct GroupsConfig {
     pub group2_bits: u32,
     pub group2_frames: u64,
 }
-/// # Safety
-/// `config` must be null or point to a readable `EncoderConfig`. `result` must be null or valid for
-/// writes; if non-null it is overwritten with a default value before use. Callbacks and opaque pointers
-/// follow the same contracts as `stream()`.
-unsafe fn entry(
-    config: *const EncoderConfig,
+
+pub(crate) fn entry(
+    config: &EncoderConfig,
+    metadata: &[Metadata],
     profile: Profile,
-    read: Option<Read>,
-    input: *mut c_void,
-    write: Option<Write>,
-    output: *mut c_void,
-    result: *mut EncoderResult,
+    read: callbacks::Reader<'_>,
+    write: callbacks::Writer<'_>,
+    result: &mut EncoderResult,
 ) -> i32 {
-    if result.is_null() {
-        return -1;
-    }
-    unsafe {
-        result.write(EncoderResult::default());
-    }
-    let r = unsafe { &mut *result };
-    match catch_unwind(AssertUnwindSafe(|| unsafe {
-        stream(
-            StreamCall {
-                config,
-                read,
-                input,
-                write,
-                output,
-                profile: Some(profile),
-                stamp_refresh: None,
-            },
-            r,
-        )
-    })) {
-        Ok(status) => status,
-        Err(_) => fail(r, -5, "Rust encoder panic"),
-    }
+    stream(config, Some(profile), metadata, read, write, None, result)
 }
+
 /// # Safety
 /// Pointers and callbacks must satisfy [`mlp_encode_stream`]'s contract.
 #[unsafe(no_mangle)]
@@ -62,28 +38,48 @@ pub unsafe extern "C" fn mlp_encode_stream_layout(
     output: *mut c_void,
     result: *mut EncoderResult,
 ) -> i32 {
-    let (bits, rate) = if config.is_null() {
-        (0, 0)
-    } else {
-        let c = unsafe { &*config };
-        (c.bits, c.sample_rate)
+    // SAFETY: The C ABI contract guarantees `result` is null or valid, aligned,
+    // writable storage exclusively accessible to this call.
+    let Some(result) = (unsafe { reset_result(result) }) else {
+        return -1;
     };
-    unsafe {
-        entry(
-            config,
-            Profile {
-                assignment: assignment as usize,
-                group2_bits: u8::try_from(bits).unwrap_or(0),
-                group2_rate: rate,
-            },
-            read,
-            input,
-            write,
-            output,
-            result,
-        )
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        if config.is_null() {
+            return fail(result, -1, "Missing configuration");
+        }
+        // SAFETY: The null check above and the C ABI contract guarantee `config`
+        // points to a readable, aligned EncoderConfig for this synchronous call.
+        let config = unsafe { &*config };
+        let profile = Profile {
+            assignment: assignment as usize,
+            group2_bits: u8::try_from(config.bits).unwrap_or(0),
+            group2_rate: config.sample_rate,
+        };
+        let (Some(read), Some(write)) = (read, write) else {
+            return fail(result, -1, "Missing callback");
+        };
+        if let Err(message) = validate_config(config, Some(profile.clone()), false) {
+            return fail(result, -1, message);
+        }
+        // SAFETY: The C ABI contract guarantees config.metadata and each packet
+        // pointer are readable for their declared lengths throughout this call.
+        let metadata = match unsafe { metadata_records(config) } {
+            Ok(metadata) => metadata,
+            Err(message) => return fail(result, -1, message),
+        };
+        // SAFETY: The callback/context pair satisfies [`Read`] and config.channels
+        // was validated above.
+        let reader = unsafe { callback_reader(read, input, config.channels as usize) };
+        // SAFETY: The callback/context pair satisfies [`Write`] for this call.
+        let writer = unsafe { callback_writer(write, output) };
+        entry(config, &metadata, profile, reader, writer, result)
+    }));
+    match outcome {
+        Ok(status) => status,
+        Err(_) => fail(result, -5, "Rust encoder panic"),
     }
 }
+
 /// # Safety
 /// Pointers and callbacks must satisfy [`mlp_encode_stream`]'s contract.
 #[unsafe(no_mangle)]
@@ -97,44 +93,50 @@ pub unsafe extern "C" fn mlp_encode_stream_depths(
     output: *mut c_void,
     result: *mut EncoderResult,
 ) -> i32 {
-    if assignment < 21 && FIRST[assignment as usize] == SPEAKERS[assignment as usize].len()
-        || ![16, 20, 24].contains(&group2_bits)
-    {
-        return unsafe {
-            entry(
-                std::ptr::null(),
-                Profile {
-                    assignment: 21,
-                    group2_bits: 0,
-                    group2_rate: 0,
-                },
-                read,
-                input,
-                write,
-                output,
-                result,
-            )
-        };
-    }
-    let rate = if config.is_null() {
-        0
-    } else {
-        unsafe { (*config).sample_rate }
+    // SAFETY: The C ABI contract guarantees `result` is null or valid, aligned,
+    // writable storage exclusively accessible to this call.
+    let Some(result) = (unsafe { reset_result(result) }) else {
+        return -1;
     };
-    unsafe {
-        entry(
-            config,
-            Profile {
-                assignment: assignment as usize,
-                group2_bits: u8::try_from(group2_bits).unwrap_or(0),
-                group2_rate: rate,
-            },
-            read,
-            input,
-            write,
-            output,
-            result,
-        )
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        if assignment < 21 && FIRST[assignment as usize] == SPEAKERS[assignment as usize].len()
+            || ![16, 20, 24].contains(&group2_bits)
+        {
+            return fail(result, -1, "Missing configuration");
+        }
+        if config.is_null() {
+            return fail(result, -1, "Missing configuration");
+        }
+        // SAFETY: The null check above and the C ABI contract guarantee `config`
+        // points to a readable, aligned EncoderConfig for this synchronous call.
+        let config = unsafe { &*config };
+        let profile = Profile {
+            assignment: assignment as usize,
+            group2_bits: u8::try_from(group2_bits).unwrap_or(0),
+            group2_rate: config.sample_rate,
+        };
+        let (Some(read), Some(write)) = (read, write) else {
+            return fail(result, -1, "Missing callback");
+        };
+        if let Err(message) = validate_config(config, Some(profile.clone()), false) {
+            return fail(result, -1, message);
+        }
+        // SAFETY: The C ABI contract guarantees config.metadata and each packet
+        // pointer are readable for their declared lengths throughout this call.
+        let metadata = match unsafe { metadata_records(config) } {
+            Ok(metadata) => metadata,
+            Err(message) => return fail(result, -1, message),
+        };
+        // SAFETY: The callback/context pair satisfies [`Read`] and config.channels
+        // was validated above.
+        let reader = unsafe { callback_reader(read, input, config.channels as usize) };
+        // SAFETY: The callback/context pair satisfies [`Write`] for this call.
+        let writer = unsafe { callback_writer(write, output) };
+        entry(config, &metadata, profile, reader, writer, result)
+    }));
+    match outcome {
+        Ok(status) => status,
+        Err(_) => fail(result, -5, "Rust encoder panic"),
     }
 }
 
@@ -216,31 +218,6 @@ impl GroupSource<'_> {
         (rounded.floor() as i64 * step).clamp(-8_388_608, 8_388_608 - step) as i32
     }
 }
-unsafe extern "C" fn group_read(
-    p: *mut c_void,
-    pcm: *mut i32,
-    capacity: usize,
-    frames: *mut usize,
-) -> i32 {
-    // SAFETY: stream invokes this trampoline with its live GroupSource and
-    // exclusive, initialized PCM/count buffers; none are retained by the call.
-    let source = unsafe { &mut *p.cast::<GroupSource<'_>>() };
-    if let Ok(status) = catch_unwind(AssertUnwindSafe(|| {
-        if capacity == 0 || capacity > 160 {
-            return -1;
-        }
-        let pcm = unsafe {
-            std::slice::from_raw_parts_mut(pcm, capacity * (source.first + source.second))
-        };
-        let frames = unsafe { &mut *frames };
-        group_read_inner(source, pcm, capacity, frames)
-    })) {
-        status
-    } else {
-        source.panicked = true;
-        -1
-    }
-}
 #[allow(
     clippy::cast_possible_wrap,
     reason = "Grouped layout tests preserve the C callback's signed sample reconstruction"
@@ -312,52 +289,60 @@ pub unsafe extern "C" fn mlp_encode_stream_groups(
     output: *mut c_void,
     result: *mut EncoderResult,
 ) -> i32 {
-    if result.is_null() {
+    // SAFETY: The C ABI contract guarantees `result` is null or valid, aligned,
+    // writable storage exclusively accessible to this call.
+    let Some(result) = (unsafe { reset_result(result) }) else {
         return -1;
-    }
-    unsafe {
-        result.write(EncoderResult::default());
-    }
-    let r = unsafe { &mut *result };
-    match catch_unwind(AssertUnwindSafe(|| unsafe {
-        groups(config, (read1, input1), (read2, input2), write, output, r)
-    })) {
+    };
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        if config.is_null() {
+            return fail(result, -1, "Missing group configuration");
+        }
+        // SAFETY: The null check above and the C ABI contract guarantee `config`
+        // points to a readable, aligned GroupsConfig for this synchronous call.
+        let config = unsafe { &*config };
+        let (Some(read1), Some(read2), Some(write)) = (read1, read2, write) else {
+            return fail(result, -1, "Missing group callback");
+        };
+        if let Err(message) = validate_groups(config) {
+            return fail(result, -1, message);
+        }
+        // SAFETY: The C ABI contract guarantees primary metadata and each packet
+        // pointer are readable for their declared lengths throughout this call.
+        let metadata = match unsafe { metadata_records(&config.primary) } {
+            Ok(metadata) => metadata,
+            Err(message) => return fail(result, -1, message),
+        };
+        let first = FIRST[config.assignment as usize];
+        let second = config.primary.channels as usize - first;
+        // SAFETY: The callback/context pair satisfies [`Read`] and the group
+        // widths were validated above.
+        let primary = unsafe { callback_reader(read1, input1, first) };
+        // SAFETY: The callback/context pair satisfies [`Read`] and the group
+        // widths were validated above.
+        let secondary = unsafe { callback_reader(read2, input2, second) };
+        // SAFETY: The callback/context pair satisfies [`Write`] for this call.
+        let writer = unsafe { callback_writer(write, output) };
+        groups(config, &metadata, primary, secondary, writer, result)
+    }));
+    match outcome {
         Ok(status) => status,
-        Err(_) => fail(r, -5, "Rust encoder panic"),
+        Err(_) => fail(result, -5, "Rust encoder panic"),
     }
 }
-/// # Safety
-/// `config` must be null or point to a readable `GroupsConfig`. Both group read callbacks and the
-/// optional write callback must follow their contracts with their opaque inputs and `output` for the
-/// whole call. `r` must be exclusive and valid for writes.
+
 #[allow(
     clippy::cast_possible_truncation,
-    reason = "Grouped FFI fixture counts are bounded by their C ABI configuration fields"
+    reason = "Grouped C ABI fields are narrowed to protocol-width format values after range validation"
 )]
-unsafe fn groups(
-    config: *const GroupsConfig,
-    first_input: (Option<Read>, *mut c_void),
-    second_input: (Option<Read>, *mut c_void),
-    write: Option<Write>,
-    output: *mut c_void,
-    r: &mut EncoderResult,
-) -> i32 {
-    let (read1, input1) = first_input;
-    let (read2, input2) = second_input;
-    if config.is_null() {
-        return fail(r, -1, "Missing group configuration");
-    }
-    let g = unsafe { &*config };
+fn validate_groups(g: &GroupsConfig) -> Result<Profile, &'static str> {
     let c = &g.primary;
-    let (Some(read1), Some(read2), Some(_)) = (read1, read2, write) else {
-        return fail(r, -1, "Missing group callback");
-    };
     let (Ok(group2_bits), Ok(bits), Ok(channels)) = (
         u8::try_from(g.group2_bits),
         u8::try_from(c.bits),
         u8::try_from(c.channels),
     ) else {
-        return fail(r, -1, "Invalid group format");
+        return Err("Invalid group format");
     };
     let profile = Profile {
         assignment: g.assignment as usize,
@@ -384,32 +369,54 @@ unsafe fn groups(
         || ![44100, 48000, 88200, 96000].contains(&c.sample_rate)
         || c.restart_interval > 32
     {
-        return fail(r, -1, "Invalid group format");
+        return Err("Invalid group format");
     }
-    if let Err(message) = unsafe { metadata_records(c) } {
-        return fail(r, -1, message);
+    Ok(profile)
+}
+
+/// # Safety
+/// `config` must be null or point to a readable `GroupsConfig`. Both group read callbacks and the
+/// optional write callback must follow their contracts with their opaque inputs and `output` for the
+/// whole call. `r` must be exclusive and valid for writes.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "Grouped FFI fixture counts are bounded by their C ABI configuration fields"
+)]
+pub(crate) fn groups(
+    config: &GroupsConfig,
+    metadata: &[Metadata],
+    primary: callbacks::Reader<'_>,
+    secondary: callbacks::Reader<'_>,
+    write: callbacks::Writer<'_>,
+    result: &mut EncoderResult,
+) -> i32 {
+    let profile = match validate_groups(config) {
+        Ok(profile) => profile,
+        Err(message) => return fail(result, -1, message),
+    };
+    let c = &config.primary;
+    if let Err(message) = validate_metadata(c, metadata) {
+        return fail(result, -1, message);
     }
-    let ratio = c.sample_rate / g.group2_sample_rate;
-    if c.frames % u64::from(ratio) != 0 || g.group2_frames != c.frames / u64::from(ratio) {
-        return fail(r, -1, "Unequal group durations");
+    let ratio = c.sample_rate / config.group2_sample_rate;
+    if c.frames % u64::from(ratio) != 0 || config.group2_frames != c.frames / u64::from(ratio) {
+        return fail(result, -1, "Unequal group durations");
     }
     let Ok(frames) = usize::try_from(c.frames) else {
-        return fail(r, -2, "Frame overflow");
+        return fail(result, -2, "Frame overflow");
     };
     let first = FIRST[profile.assignment];
     let second = c.channels as usize - first;
     let mut source = GroupSource {
-        // SAFETY: the caller guarantees synchronous callback/context validity;
-        // validated group widths match the buffers used by GroupSource.
-        primary: unsafe { callbacks::Reader::new(read1, input1, first) },
-        secondary: unsafe { callbacks::Reader::new(read2, input2, second) },
+        primary,
+        secondary,
         frames,
         position: 0,
         loaded: 0,
         ratio: ratio as usize,
         first,
         second,
-        bits: g.group2_bits,
+        bits: config.group2_bits,
         order: profile.order(),
         ring: vec![0; 512 * second],
         rng: (first..first + second)
@@ -417,22 +424,35 @@ unsafe fn groups(
             .collect(),
         panicked: false,
     };
-    let status = unsafe {
+    let channels = first + second;
+    let status = {
+        let read = callbacks::Reader::from_closure(channels, |pcm, capacity| {
+            let outcome = catch_unwind(AssertUnwindSafe(|| {
+                let mut frames = 0;
+                let status = group_read_inner(&mut source, pcm, capacity, &mut frames);
+                (status, frames)
+            }));
+            match outcome {
+                Ok((0, frames)) => Ok(frames),
+                Ok(_) => Err(()),
+                Err(_) => {
+                    source.panicked = true;
+                    Err(())
+                }
+            }
+        });
         stream(
-            StreamCall {
-                config: c,
-                read: Some(group_read),
-                input: (&raw mut source).cast(),
-                write,
-                output,
-                profile: Some(profile),
-                stamp_refresh: None,
-            },
-            r,
+            c,
+            Some(profile),
+            metadata,
+            read,
+            write,
+            None,
+            result,
         )
     };
     if source.panicked {
-        fail(r, -5, "Rust group source panic")
+        fail(result, -5, "Rust group source panic")
     } else {
         status
     }
@@ -447,28 +467,22 @@ mod tests {
         fill: i32,
     }
 
-    unsafe extern "C" fn read(p: *mut c_void, pcm: *mut i32, _: usize, frames: *mut usize) -> i32 {
-        let state = unsafe { &mut *p.cast::<State>() };
-        state.calls += 1;
-        if state.calls == 1 && state.fill != 0 {
-            unsafe {
-                *pcm = state.fill;
-                *frames = 1;
+    fn make_reader(state: &mut State) -> callbacks::Reader<'_> {
+        callbacks::Reader::from_closure(1, move |pcm, _| {
+            state.calls += 1;
+            if state.calls == 1 && state.fill != 0 {
+                pcm[0] = state.fill;
+                Ok(1)
+            } else {
+                Ok(0)
             }
-        } else {
-            unsafe { *frames = 0 };
-        }
-        0
+        })
     }
 
     fn make_source<'a>(primary: &'a mut State, secondary: &'a mut State) -> GroupSource<'a> {
         GroupSource {
-            primary: unsafe {
-                callbacks::Reader::new(read, std::ptr::from_mut::<State>(primary).cast(), 1)
-            },
-            secondary: unsafe {
-                callbacks::Reader::new(read, std::ptr::from_mut::<State>(secondary).cast(), 1)
-            },
+            primary: make_reader(primary),
+            secondary: make_reader(secondary),
             frames: 2,
             position: 0,
             loaded: 0,

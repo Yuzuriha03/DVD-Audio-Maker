@@ -1,22 +1,29 @@
 //! Required runtime files embedded in the GUI; on Android the native
 //! components are linked statically, so packing and extraction are unavailable.
-#[cfg(not(windows))]
 use std::{
     path::{Path, PathBuf},
     sync::OnceLock,
 };
 
+static DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
+
+/// Directory holding the embedded menu runtime assets, if initialized.
+#[must_use]
+pub fn menu_native_dir() -> Option<&'static Path> {
+    DIRECTORY.get().map(PathBuf::as_path)
+}
+
 #[cfg(not(windows))]
 pub fn directory() -> Option<&'static Path> {
-    static DIR: OnceLock<PathBuf> = OnceLock::new();
     Some(
-        DIR.get_or_init(|| {
-            std::env::current_exe()
-                .ok()
-                .and_then(|path| path.parent().map(Path::to_owned))
-                .unwrap_or_else(|| PathBuf::from("."))
-        })
-        .as_path(),
+        DIRECTORY
+            .get_or_init(|| {
+                std::env::current_exe()
+                    .ok()
+                    .and_then(|path| path.parent().map(Path::to_owned))
+                    .unwrap_or_else(|| PathBuf::from("."))
+            })
+            .as_path(),
     )
 }
 
@@ -34,11 +41,8 @@ pub fn extract(_archive: &[u8], _cache: &Path) -> Result<PathBuf, String> {
 ///
 /// # Errors
 /// Never fails on this platform.
-///
-/// # Safety
-/// Call once from main before any other thread or native component is started.
 #[cfg(not(windows))]
-pub unsafe fn initialize(archive: &[u8]) -> Result<(), String> {
+pub fn initialize(archive: &[u8]) -> Result<(), String> {
     if archive.is_empty() {
         return Ok(());
     }
@@ -61,11 +65,11 @@ mod windows {
             process::CommandExt,
         },
         path::{Component, Path, PathBuf},
-        sync::{Mutex, OnceLock, PoisonError},
+        sync::{Mutex, PoisonError},
         time::{Duration, Instant},
     };
 
-    static DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
+    static INIT_LOCK: Mutex<()> = Mutex::new(());
     static LOCKED_FILES: Mutex<Vec<fs::File>> = Mutex::new(Vec::new());
     static OWNED_WORKSPACE: Mutex<Option<crate::workspace::Workspace>> = Mutex::new(None);
     pub use dvda_native::compression::ARCHIVE_MAGIC;
@@ -128,7 +132,7 @@ for ($i = 0; $i -lt 30; $i++) {
     }
 
     pub fn directory() -> Option<&'static Path> {
-        DIRECTORY.get().map(PathBuf::as_path)
+        super::DIRECTORY.get().map(PathBuf::as_path)
     }
     fn relative(path: &str) -> Result<(PathBuf, String), String> {
         if path.is_empty()
@@ -578,14 +582,12 @@ for ($i = 0; $i -lt 30; $i++) {
     /// cannot start, DLL search configuration fails, or a nonempty runtime has
     /// already been initialized.
     /// An empty archive is a no-op.
-    ///
-    /// # Safety
-    /// Call once from main before any other thread or native component is started.
-    pub unsafe fn initialize(archive: &[u8]) -> Result<(), String> {
+    pub fn initialize(archive: &[u8]) -> Result<(), String> {
         if archive.is_empty() {
             return Ok(());
         }
-        if DIRECTORY.get().is_some() {
+        let _guard = INIT_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        if super::DIRECTORY.get().is_some() {
             return Err("Runtime already initialized".into());
         }
         let workspace = crate::workspace::Workspace::create(Path::new(""), false)?;
@@ -623,11 +625,7 @@ for ($i = 0; $i -lt 30; $i++) {
         }
         *LOCKED_FILES.lock().unwrap_or_else(PoisonError::into_inner) = locked;
         configure_library_search(&root)?;
-        // SAFETY: this startup-only call precedes all threads and native library loading.
-        unsafe {
-            std::env::set_var("DVDA_MENU_NATIVE_DIR", &root);
-        }
-        DIRECTORY
+        super::DIRECTORY
             .set(root)
             .map_err(|_| "Runtime already initialized".to_owned())
     }

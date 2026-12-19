@@ -1,4 +1,5 @@
 //! DVD-Audio authoring and a streaming ISO9660/UDF writer.
+#![forbid(unsafe_code)]
 pub mod amg;
 pub mod aob;
 pub mod asvs;

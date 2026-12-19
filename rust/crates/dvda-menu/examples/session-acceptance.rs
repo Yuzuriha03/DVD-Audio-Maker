@@ -48,24 +48,40 @@ mod acceptance {
         width: *mut u32,
         height: *mut u32,
     ) -> i32 {
-        std::panic::catch_unwind(|| unsafe {
+        std::panic::catch_unwind(|| {
             if FAIL_PIXELS.load(Ordering::Relaxed) {
                 return 1;
             }
             if REENTER.load(Ordering::Relaxed) && !REENTERED.swap(true, Ordering::Relaxed) {
                 // The same-thread public entry must refuse reentry before taking
-                // its process lock. It must return without entering a C core.
-                NESTED_STATUS.store(
-                    dvda_menu_run_navigation(std::ptr::null()),
-                    Ordering::Relaxed,
-                );
+                // its process lock. Use valid request paths so validation passes
+                // and execution reaches the reentrancy guard.
+                let nested_xml = CString::new("reenter.xml").unwrap();
+                let nested_output = CString::new("reenter").unwrap();
+                let request = MenuRequest {
+                    size: u32::try_from(std::mem::size_of::<MenuRequest>()).unwrap(),
+                    xml: nested_xml.as_ptr(),
+                    input: nested_output.as_ptr(),
+                    output: nested_output.as_ptr(),
+                    read_rgba: None,
+                };
+                // SAFETY: `request` is valid for this call and its path pointers
+                // reference live NUL-terminated C strings.
+                let status = unsafe { dvda_menu_run_navigation(&raw const request) };
+                NESTED_STATUS.store(status, Ordering::Relaxed);
             }
             if path.is_null() || width.is_null() || height.is_null() {
                 return 1;
             }
-            let path = CStr::from_ptr(path).to_str().unwrap();
-            *width = 720;
-            *height = 576;
+            // SAFETY: `path` is non-null and NUL-terminated per the callback ABI
+            // and remains valid for the duration of this call.
+            let path = unsafe { CStr::from_ptr(path) }.to_str().unwrap();
+            // SAFETY: `width` and `height` were checked non-null and the callback
+            // ABI guarantees they point to writable u32 storage for this call.
+            unsafe {
+                *width = 720;
+                *height = 576;
+            }
             if output.is_null() {
                 return 0;
             }
@@ -79,12 +95,10 @@ mod acceptance {
             } else {
                 [255, 255, 255, 255]
             };
-            for (position, pixel) in std::slice::from_raw_parts_mut(output, 720 * 576 * 4)
-                .as_chunks_mut::<4>()
-                .0
-                .iter_mut()
-                .enumerate()
-            {
+            // SAFETY: `output` is non-null and the capacity check above guarantees
+            // at least 720 * 576 * 4 writable bytes, exclusive for this call.
+            let pixels = unsafe { std::slice::from_raw_parts_mut(output, 720 * 576 * 4) };
+            for (position, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let (x, y) = (position % 720, position / 720);
                 *pixel = if (20..700).contains(&x) && (56..100).contains(&y) {
                     color
@@ -102,6 +116,16 @@ mod acceptance {
     }
     fn nav(document: &Path, output: &Path) -> i32 {
         run_navigation(&c(document), &c(output)).map_or_else(|error| error.0, |()| 0)
+    }
+    fn raw_spu(request: *const MenuRequest) -> i32 {
+        // SAFETY: callers pass null or a live request whose string pointers and
+        // callback remain valid for this synchronous call.
+        unsafe { dvda_menu_run_spu(request) }
+    }
+    fn raw_nav(request: *const MenuRequest) -> i32 {
+        // SAFETY: callers pass null or a live request whose string pointers
+        // remain valid for this synchronous call.
+        unsafe { dvda_menu_run_navigation(request) }
     }
     fn tree(directory: &Path) -> Vec<(PathBuf, Vec<u8>)> {
         fn scan(root: &Path, path: &Path, result: &mut Vec<(PathBuf, Vec<u8>)>) {
@@ -211,49 +235,47 @@ mod acceptance {
         FAIL_PIXELS.store(false, Ordering::Relaxed);
         assert_eq!(spu(&document, &input, &output), 0);
         assert_eq!(fs::read(&output).unwrap(), expected_spu);
-        unsafe {
-            assert_ne!(dvda_menu_run_spu(std::ptr::null()), 0);
-            assert_ne!(dvda_menu_run_navigation(std::ptr::null()), 0);
-            let xml = c(&document);
-            let input = c(&input);
-            let output = c(&output);
-            let mut request = MenuRequest {
-                size: 0,
-                xml: xml.as_ptr(),
-                input: input.as_ptr(),
-                output: output.as_ptr(),
-                read_rgba: Some(pixels),
+        assert_ne!(raw_spu(std::ptr::null()), 0);
+        assert_ne!(raw_nav(std::ptr::null()), 0);
+        let xml = c(&document);
+        let input = c(&input);
+        let output = c(&output);
+        let mut request = MenuRequest {
+            size: 0,
+            xml: xml.as_ptr(),
+            input: input.as_ptr(),
+            output: output.as_ptr(),
+            read_rgba: Some(pixels),
+        };
+        assert_ne!(raw_spu(&raw const request), 0);
+        request.size = u32::try_from(std::mem::size_of::<MenuRequest>()).unwrap();
+        for field in 0..3 {
+            let saved = match field {
+                0 => request.xml,
+                1 => request.input,
+                _ => request.output,
             };
-            assert_ne!(dvda_menu_run_spu(&raw const request), 0);
-            request.size = u32::try_from(std::mem::size_of::<MenuRequest>()).unwrap();
-            for field in 0..3 {
-                let saved = match field {
-                    0 => request.xml,
-                    1 => request.input,
-                    _ => request.output,
-                };
-                match field {
-                    0 => request.xml = std::ptr::null(),
-                    1 => request.input = std::ptr::null(),
-                    _ => request.output = std::ptr::null(),
-                }
-                assert_ne!(dvda_menu_run_spu(&raw const request), 0);
-                match field {
-                    0 => request.xml = saved,
-                    1 => request.input = saved,
-                    _ => request.output = saved,
-                }
+            match field {
+                0 => request.xml = std::ptr::null(),
+                1 => request.input = std::ptr::null(),
+                _ => request.output = std::ptr::null(),
             }
-            let invalid = CString::new(vec![0xff]).unwrap();
-            request.xml = invalid.as_ptr();
-            assert_ne!(dvda_menu_run_spu(&raw const request), 0);
-            request.xml = xml.as_ptr();
-            request.input = invalid.as_ptr();
-            assert_ne!(dvda_menu_run_spu(&raw const request), 0);
-            request.input = input.as_ptr();
-            request.output = invalid.as_ptr();
-            assert_ne!(dvda_menu_run_spu(&raw const request), 0);
+            assert_ne!(raw_spu(&raw const request), 0);
+            match field {
+                0 => request.xml = saved,
+                1 => request.input = saved,
+                _ => request.output = saved,
+            }
         }
+        let invalid = CString::new(vec![0xff]).unwrap();
+        request.xml = invalid.as_ptr();
+        assert_ne!(raw_spu(&raw const request), 0);
+        request.xml = xml.as_ptr();
+        request.input = invalid.as_ptr();
+        assert_ne!(raw_spu(&raw const request), 0);
+        request.input = input.as_ptr();
+        request.output = invalid.as_ptr();
+        assert_ne!(raw_spu(&raw const request), 0);
         assert_eq!(spu(&document, &input, &output), 0);
         REENTER.store(true, Ordering::Relaxed);
         assert_eq!(spu(&document, &input, &output), 0);
