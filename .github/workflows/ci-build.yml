@@ -177,8 +177,8 @@ jobs:
           cargo fmt --manifest-path rust/Cargo.toml --all -- --check
           cargo fmt --manifest-path rust/crates/dvda-android/Cargo.toml -- --check
 
-  win-x64-cargo:
-    name: Windows x64 (fmt, clippy, test, build)
+  win-x64-clippy:
+    name: Windows x64 (clippy)
     needs: [changes, fmt]
     if: needs.changes.outputs.win_x64 == 'true'
     runs-on: windows-latest
@@ -201,18 +201,11 @@ jobs:
           components: clippy
           targets: x86_64-pc-windows-msvc
 
-      - name: Install cargo-nextest
-        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
-        with:
-          tool: nextest
-
-      - name: Cache Rust build artifacts
+      - name: Cache Rust build artifacts (clippy)
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          workspaces: |
-            rust -> target
-            rust/crates/dvda-android -> target
-          key: win-x64
+          workspaces: rust -> target
+          key: win-x64-clippy
           cache-on-failure: true
 
       - name: Cache prebuilt Windows x64 FFmpeg archive
@@ -273,6 +266,87 @@ jobs:
             --locked --workspace --all-targets -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+  win-x64-test:
+    name: Windows x64 (test & build)
+    needs: [changes, fmt]
+    if: needs.changes.outputs.win_x64 == 'true'
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
+        with:
+          tool: nextest
+
+      - name: Cache Rust build artifacts (test)
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: |
+            rust -> target
+            rust/crates/dvda-android -> target
+          key: win-x64-test
+          cache-on-failure: true
+
+      - name: Cache prebuilt Windows x64 FFmpeg archive
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/ffmpeg-win-x64-static.zip
+          key: ffmpeg-win-x64-${{ env.FFMPEG_WIN_X64_SHA256 }}
+
+      - name: Download prebuilt Windows x64 FFmpeg
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          $prefix = 'build\msvc-native\ffmpeg-static\install'
+          $archive = Join-Path $env:RUNNER_TEMP 'ffmpeg-win-x64-static.zip'
+          if (-not (Test-Path -LiteralPath $archive)) {
+            gh release download "$env:DEPS_TAG" `
+              --repo "$env:GH_REPO" `
+              --pattern "ffmpeg-win-x64-static.zip" `
+              --dir "$env:RUNNER_TEMP"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne $env:FFMPEG_WIN_X64_SHA256) {
+            throw "ffmpeg-win-x64-static.zip SHA-256 mismatch"
+          }
+          Expand-Archive `
+            -Path $archive `
+            -DestinationPath $prefix `
+            -Force
+          $manifest = Get-Content -LiteralPath (Join-Path $prefix 'build-manifest.json') -Raw | ConvertFrom-Json -AsHashtable
+          $libraries = @($manifest.files.Keys | Where-Object { $_ -like '*.lib' })
+          if ($libraries.Count -eq 0) { throw 'No .lib entries in build-manifest.json' }
+          foreach ($name in $libraries) {
+            if ($name -ne [System.IO.Path]::GetFileName($name)) {
+              throw "Invalid library path in build-manifest.json: $name"
+            }
+            $expected = $manifest.files[$name]
+            $path = Join-Path (Join-Path $prefix 'lib') $name
+            $file = Get-Item -LiteralPath $path -ErrorAction Stop
+            if ($file.Length -ne $expected.bytes -or
+                (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $expected.sha256) {
+              throw "FFmpeg library does not match build-manifest.json: $name"
+            }
+          }
+
       - name: Unit tests (Windows workspace & dvda-android host lib)
         shell: pwsh
         run: |
@@ -283,6 +357,25 @@ jobs:
           foreach ($p in $msvc.PSObject.Properties) { [Environment]::SetEnvironmentVariable($p.Name, [string]$p.Value, 'Process') }
           $env:Path = (Join-Path $env:USERPROFILE '.cargo\bin') + ';' + $env:Path
           $env:DVDA_FFMPEG_PREFIX = (Resolve-Path 'build\msvc-native\ffmpeg-static\install').Path
+          $lld = (Get-Command lld-link.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+          if (-not $lld -and (Test-Path "$env:ProgramFiles\LLVM\bin\lld-link.exe")) {
+            $lld = "$env:ProgramFiles\LLVM\bin\lld-link.exe"
+          }
+          if (-not $lld) {
+            $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+            if (Test-Path $vswhere) {
+              $vsRoot = & $vswhere -latest -products '*' -property installationPath
+              if ($vsRoot -and (Test-Path "$vsRoot\VC\Tools\Llvm\x64\bin\lld-link.exe")) {
+                $lld = "$vsRoot\VC\Tools\Llvm\x64\bin\lld-link.exe"
+              }
+            }
+          }
+          if ($lld) {
+            Write-Host "Using lld-link for Windows test linking: $lld"
+            $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = $lld
+          } else {
+            Write-Host "lld-link.exe not found; falling back to MSVC link.exe"
+          }
           cargo nextest run --manifest-path rust/Cargo.toml --target x86_64-pc-windows-msvc `
             --locked --workspace --lib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
