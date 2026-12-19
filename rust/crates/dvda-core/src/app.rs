@@ -490,9 +490,14 @@ impl AppOptions {
         self.optional_integer32(name).unwrap_or(0)
     }
 
+    fn base_directory(&self) -> &Path {
+        crate::runtime::directory()
+            .map_or(self.executable_directory.as_path(), |directory| directory)
+    }
+
     #[must_use]
     pub fn path(&self, name: &str) -> PathBuf {
-        resolve_path(&self.executable_directory, &self.text(name))
+        resolve_path(self.base_directory(), &self.text(name))
     }
     #[must_use]
     pub fn source_directory(&self) -> PathBuf {
@@ -547,6 +552,7 @@ impl AppOptions {
         let menu_enabled = self.boolean("MenuEnabled");
         let image_library = None;
         let configured_author_source = self.path("AuthorSource");
+        let base_directory = self.base_directory().to_path_buf();
         let author_source = if configured_author_source.is_dir() {
             configured_author_source
         } else if let Some(runtime_data) = crate::runtime::directory()
@@ -557,7 +563,7 @@ impl AppOptions {
             // no user-visible configuration should be required for them.
             runtime_data
         } else {
-            self.executable_directory.join("data")
+            base_directory.join("data")
         };
         // The Android host injects its app-private runtime folder as a profile
         // property; every other GUI keeps the embedded/exe-relative default.
@@ -566,6 +572,8 @@ impl AppOptions {
         let explicit_runtime = if menu_enabled {
             let configured_runtime = self.text("MenuRuntimeDirectory");
             if configured_runtime.is_empty() {
+                // AppOptions can be loaded before deferred runtime initialization
+                // completes; resolve the extracted directory lazily here.
                 crate::runtime::menu_native_dir()
                     .map(Path::to_path_buf)
                     .or_else(|| env::var_os("DVDA_MENU_NATIVE_DIR").map(PathBuf::from))
@@ -579,7 +587,7 @@ impl AppOptions {
             explicit_runtime,
             crate::runtime::directory(),
             &author_source,
-            &self.executable_directory,
+            &base_directory,
         )?;
         let menu_font = default_menu_font(&self.language, &self.text("MenuFont")).to_owned();
         let menu_font_japanese = self.text("MenuFontJapanese");

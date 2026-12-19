@@ -496,9 +496,13 @@ class PlatformService {
     };
   }
 
-  Future<DirectorySelection?> ensureSourceLink(String treeUri) async {
+  Future<DirectorySelection?> ensureSourceLink(
+    String treeUri, {
+    String? role,
+  }) async {
     final result = await _invoke<Object?>('ensureSourceLink', <String, Object?>{
       'treeUri': treeUri,
+      'role': ?role,
     });
     return DirectorySelection.fromMap(result);
   }
@@ -513,9 +517,13 @@ class PlatformService {
   }
 
   /// Rebuilds the native mirror for a persisted SAF directory.
-  Future<DirectorySelection?> linkDirectory(String treeUri) async {
+  Future<DirectorySelection?> linkDirectory(
+    String treeUri, {
+    String? role,
+  }) async {
     final result = await _invoke<Object?>('linkDirectory', <String, Object?>{
       'treeUri': treeUri,
+      'role': ?role,
     });
     return DirectorySelection.fromMap(result);
   }

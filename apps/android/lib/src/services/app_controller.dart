@@ -339,6 +339,7 @@ class AppController extends ChangeNotifier {
   bool _disposed = false;
   bool _runtimePathsReady = true;
   bool _runtimeFontsVerified = false;
+  Future<void>? _runtimeFontsFuture;
   bool _deliveryCleanupPending = false;
   String _cleanupDetail = '';
   String _lastNotificationSignature = '';
@@ -570,7 +571,7 @@ class AppController extends ChangeNotifier {
     return strings.statusReady;
   }
 
-  Future<void> initialize() async {
+  Future<void> initialize({bool deferRuntimeFonts = false}) async {
     String? bridgeError;
     String? pathsError;
     Map<String, String>? paths;
@@ -604,22 +605,8 @@ class AppController extends ChangeNotifier {
     if (pathsError != null) {
       _initError = pathsError;
     }
-    // The bundled menu font is unpacked from the APK asset into app-private
-    // storage before any Rust task runs. A development build without the asset
-    // reports a warning instead of blocking the rest of the app.
-    try {
-      final fonts = await platform.ensureRuntimeFonts();
-      if (fonts != null && fonts['path'] is String) {
-        _runtimeFontsVerified = true;
-      } else if (fonts != null && fonts['path'] is! String) {
-        final reason = (fonts['error'] ?? 'unknown error').toString();
-        if (_initError == null && _initErrorCode == null) {
-          _initErrorCode = 'font';
-          _initErrorDetail = reason;
-        }
-      }
-    } catch (error) {
-      _initError ??= error.toString();
+    if (!deferRuntimeFonts) {
+      await ensureRuntimeFontsReady(reportWarning: true);
     }
     final files = paths?['filesDir'];
     final build = paths?['buildDir'];
@@ -653,6 +640,56 @@ class AppController extends ChangeNotifier {
     }
     await persistNow();
     _notify();
+  }
+
+  /// Ensures the bundled menu font collection is installed into app-private
+  /// storage before any Rust task starts. Concurrent callers share one
+  /// in-flight installation future; a failed attempt clears the future so a
+  /// subsequent build can retry.
+  Future<void> ensureRuntimeFontsReady({bool reportWarning = false}) async {
+    if (_runtimeFontsVerified) {
+      return;
+    }
+    final existing = _runtimeFontsFuture;
+    if (existing != null) {
+      await existing;
+      return;
+    }
+    final future = _installRuntimeFonts(reportWarning: reportWarning);
+    _runtimeFontsFuture = future;
+    try {
+      await future;
+    } finally {
+      if (identical(_runtimeFontsFuture, future) && !_runtimeFontsVerified) {
+        _runtimeFontsFuture = null;
+      }
+    }
+  }
+
+  Future<void> _installRuntimeFonts({required bool reportWarning}) async {
+    try {
+      final fonts = await platform.ensureRuntimeFonts();
+      if (fonts != null && fonts['path'] is String) {
+        _runtimeFontsVerified = true;
+        if (_initErrorCode == 'font') {
+          _initErrorCode = null;
+          _initErrorDetail = '';
+          _notify();
+        }
+      } else if (reportWarning && fonts != null && fonts['path'] is! String) {
+        final reason = (fonts['error'] ?? 'unknown error').toString();
+        if (_initError == null && _initErrorCode == null) {
+          _initErrorCode = 'font';
+          _initErrorDetail = reason;
+          _notify();
+        }
+      }
+    } catch (error) {
+      if (reportWarning && _initError == null) {
+        _initError = error.toString();
+        _notify();
+      }
+    }
   }
 
   void update(void Function() mutate) {
@@ -1001,17 +1038,8 @@ class AppController extends ChangeNotifier {
     // folder is built here, which can take a while for a large folder.
     _beginAction(action);
     // The shared menu renderer reads the bundled font from app-private storage;
-    // install it from the APK asset before any Rust task starts (idempotent).
-    if (!_runtimeFontsVerified) {
-      try {
-        final fonts = await platform.ensureRuntimeFonts();
-        if (fonts != null && fonts['path'] is String) {
-          _runtimeFontsVerified = true;
-        }
-      } catch (_) {
-        // The Rust task reports the shared font failure if the asset is missing.
-      }
-    }
+    // await the shared post-frame installation (or start it if not yet queued).
+    await ensureRuntimeFontsReady();
     await persistNow();
     if (_disposed) {
       return null;
@@ -1310,6 +1338,7 @@ class AppController extends ChangeNotifier {
     treeUri: settings.sourceTreeUri,
     nativePath: settings.sourceStagingPath,
     displayRoot: settings.source,
+    mirrorRole: 'source',
     missingMessage: strings.selectSourceRequired,
     force: settings.sourceMirrorDirty,
     apply: (path) => settings.sourceStagingPath = path,
@@ -1320,6 +1349,7 @@ class AppController extends ChangeNotifier {
     treeUri: settings.externalTreeUri,
     nativePath: settings.externalStagingPath,
     displayRoot: settings.externalDir,
+    mirrorRole: 'external',
     allowDescriptors: false,
     missingMessage: strings.selectExternalRequired,
     force: settings.externalMirrorDirty,
@@ -1333,6 +1363,7 @@ class AppController extends ChangeNotifier {
     required String treeUri,
     required String nativePath,
     required String displayRoot,
+    required String mirrorRole,
     bool allowDescriptors = true,
     required String missingMessage,
     required bool force,
@@ -1381,8 +1412,8 @@ class AppController extends ChangeNotifier {
     DirectorySelection? linked;
     try {
       linked = force
-          ? await platform.linkDirectory(treeUri)
-          : await platform.ensureSourceLink(treeUri);
+          ? await platform.linkDirectory(treeUri, role: mirrorRole)
+          : await platform.ensureSourceLink(treeUri, role: mirrorRole);
     } catch (error) {
       if (_stopPreparing) {
         return null;

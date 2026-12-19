@@ -146,6 +146,7 @@ pub(crate) fn spawn(
         .name("dvda-task".into())
         .spawn(move || {
             let result = catch_unwind(AssertUnwindSafe(|| {
+                dvda_core::runtime::ensure_initialized()?;
                 let bound = options.begin_task(restart, false)?;
                 run(bound, events.clone(), cancel, lang, writer)?;
                 Ok::<_, String>(())

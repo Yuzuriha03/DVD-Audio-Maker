@@ -69,7 +69,10 @@ class _FakePlatform extends PlatformService {
   Future<bool> validatePrivateDirectory(String path) async => true;
 
   @override
-  Future<DirectorySelection?> ensureSourceLink(String treeUri) async {
+  Future<DirectorySelection?> ensureSourceLink(
+    String treeUri, {
+    String? role,
+  }) async {
     sourceLinkCalls++;
     await sourceGate?.future;
     if (sourceLinkError != null) {

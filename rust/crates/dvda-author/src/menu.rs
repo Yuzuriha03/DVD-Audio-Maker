@@ -6,6 +6,7 @@
 
 use crate::{Callbacks, atsi};
 use std::{
+    collections::HashMap,
     fmt::Write as _,
     fs::{self, File, OpenOptions},
     io::{Read, Seek, SeekFrom, Write},
@@ -1633,6 +1634,7 @@ pub fn author(
         menu_count = pages.len();
         let mut menus = Vec::new();
         let mut page_sectors = Vec::new();
+        let mut background_mpgs = HashMap::<Vec<u8>, PathBuf>::new();
         let mut fonts = dvda_image::fonts::FontCache::default();
         for (rank, page) in pages.iter().enumerate() {
             check(callbacks)?;
@@ -1670,20 +1672,27 @@ pub fn author(
                             &image_cache,
                         )?;
                     }
-                    let path = temporary.join(format!("menu-background-{rank}.mpg"));
-                    encode_picture(
-                        &PicturePaths {
-                            input: &picture,
-                            y4m: &temporary.join(format!("menu-{rank}.y4m")),
-                            output: &path,
-                            wav: &wav,
-                        },
-                        false,
-                        options,
-                        backend,
-                        callbacks,
-                    )?;
-                    path
+                    let picture_bytes = fs::read(&picture).map_err(|error| error.to_string())?;
+                    if let Some(cached) = background_mpgs.get(&picture_bytes) {
+                        let _ = fs::remove_file(&picture);
+                        cached.clone()
+                    } else {
+                        let path = temporary.join(format!("menu-background-{rank}.mpg"));
+                        encode_picture(
+                            &PicturePaths {
+                                input: &picture,
+                                y4m: &temporary.join(format!("menu-{rank}.y4m")),
+                                output: &path,
+                                wav: &wav,
+                            },
+                            false,
+                            options,
+                            backend,
+                            callbacks,
+                        )?;
+                        background_mpgs.insert(picture_bytes, path.clone());
+                        path
+                    }
                 };
                 let image = temporary.join(format!("impic{rank}.png"));
                 let highlight = temporary.join(format!("hlpic{rank}.png"));
@@ -1798,32 +1807,49 @@ pub fn author(
             fs::copy(input, &output).map_err(|error| error.to_string())?;
         } else {
             let mut streams = Vec::new();
+            let mut still_paths = HashMap::<PathBuf, (PathBuf, u32)>::new();
+            let mut still_contents = HashMap::<Vec<u8>, (PathBuf, u32)>::new();
             for (rank, input) in flat.iter().enumerate() {
                 check(callbacks)?;
-                let picture = temporary.join(format!("still-picture-{rank}.jpg"));
-                prepare_picture_cached(
-                    Some(input),
-                    &picture,
-                    options.height(),
-                    false,
-                    callbacks,
-                    &image_cache,
-                )?;
-                let stream = temporary.join(format!("still-picture-{rank}.mpg"));
-                encode_picture(
-                    &PicturePaths {
-                        input: &picture,
-                        y4m: &temporary.join(format!("still-{rank}.y4m")),
-                        output: &stream,
-                        wav: &wav,
-                    },
-                    true,
-                    options,
-                    backend,
-                    callbacks,
-                )?;
-                repair_still(&stream)?;
-                let size = sector_count(&stream)?;
+                let input_path = input.to_path_buf();
+                let (stream, size) = if let Some(cached) = still_paths.get(&input_path) {
+                    cached.clone()
+                } else {
+                    let picture = temporary.join(format!("still-picture-{rank}.jpg"));
+                    prepare_picture_cached(
+                        Some(input),
+                        &picture,
+                        options.height(),
+                        false,
+                        callbacks,
+                        &image_cache,
+                    )?;
+                    let picture_bytes = fs::read(&picture).map_err(|error| error.to_string())?;
+                    let encoded = if let Some(cached) = still_contents.get(&picture_bytes) {
+                        let _ = fs::remove_file(&picture);
+                        cached.clone()
+                    } else {
+                        let stream = temporary.join(format!("still-picture-{rank}.mpg"));
+                        encode_picture(
+                            &PicturePaths {
+                                input: &picture,
+                                y4m: &temporary.join(format!("still-{rank}.y4m")),
+                                output: &stream,
+                                wav: &wav,
+                            },
+                            true,
+                            options,
+                            backend,
+                            callbacks,
+                        )?;
+                        repair_still(&stream)?;
+                        let size = sector_count(&stream)?;
+                        still_contents.insert(picture_bytes, (stream.clone(), size));
+                        (stream, size)
+                    };
+                    still_paths.insert(input_path, encoded.clone());
+                    encoded
+                };
                 if size > 1024 {
                     callbacks.emit(2, "[menu] Still image exceeds the 2 MiB picture limit\n");
                 }
@@ -2017,6 +2043,195 @@ mod tests {
         assert_eq!(error, "Authoring cancelled");
         assert!(image.exists() && highlight.exists());
         assert!(!select.exists());
+    }
+
+    #[derive(Default)]
+    struct CountingBackend {
+        y4m_count: usize,
+        mpg_count: usize,
+        still_mpg_count: usize,
+        spu_layers: Vec<[Vec<u8>; 3]>,
+        pages: Vec<PathBuf>,
+    }
+
+    fn mock_program(norm: &str, still: bool) -> Vec<u8> {
+        let mut data = vec![255; 4096];
+        data[..4].copy_from_slice(&[0, 0, 1, 0xba]);
+        if still {
+            data[0x400..0x404].copy_from_slice(&[0, 0, 1, 0xbf]);
+        }
+        let height = if norm == "ntsc" { 480u16 } else { 576u16 };
+        data[2100..2104].copy_from_slice(&[0, 0, 1, 0xb3]);
+        data[2104..2112].copy_from_slice(&[
+            0x2d,
+            height.to_be_bytes()[0],
+            height.to_be_bytes()[1],
+            if norm == "ntsc" { 0x24 } else { 0x23 },
+            0,
+            0,
+            0,
+            0,
+        ]);
+        data[2112..2122].copy_from_slice(&[0, 0, 1, 0xb5, 0x10, 0, 0, 0, 0, 0]);
+        data[2122..2132].copy_from_slice(&[0, 0, 1, 0xb5, 0x80, 0, 0xc0, 0x40, 0x80, 0]);
+        data[4092..].copy_from_slice(&[0, 0, 1, 0xb9]);
+        data
+    }
+
+    impl Backend for CountingBackend {
+        fn write_y4m(
+            &mut self,
+            input: &Path,
+            output: &Path,
+            _: &str,
+            _: &str,
+            _: &mut dyn Callbacks,
+        ) -> Result<(), String> {
+            if !input.is_file() {
+                return Err("missing write_y4m input".into());
+            }
+            self.y4m_count += 1;
+            fs::write(output, b"y4m").map_err(|error| error.to_string())
+        }
+
+        fn create_mpg(
+            &mut self,
+            request: MpegRequest<'_>,
+            _: &mut dyn Callbacks,
+        ) -> Result<(), String> {
+            self.mpg_count += 1;
+            if request.still {
+                self.still_mpg_count += 1;
+            }
+            fs::write(request.output, mock_program(request.norm, request.still))
+                .map_err(|error| error.to_string())
+        }
+
+        fn subpictures(
+            &mut self,
+            xml: &Path,
+            input: &Path,
+            output: &Path,
+            _: &mut dyn Callbacks,
+        ) -> Result<(), String> {
+            let document = fs::read_to_string(xml).map_err(|error| error.to_string())?;
+            let layer = |attribute: &str| -> Result<Vec<u8>, String> {
+                let marker = format!("{attribute}=\"");
+                let path = document
+                    .split_once(&marker)
+                    .ok_or_else(|| format!("missing {attribute}"))?
+                    .1
+                    .split('"')
+                    .next()
+                    .ok_or_else(|| format!("malformed {attribute}"))?;
+                fs::read(path).map_err(|error| error.to_string())
+            };
+            let image = layer("image")?;
+            let highlight = layer("highlight")?;
+            let select = layer("select")?;
+            self.spu_layers.push([image, highlight, select]);
+            let mut data = fs::read(input).map_err(|error| error.to_string())?;
+            data.resize(data.len() + 2048, 0);
+            fs::write(output, data).map_err(|error| error.to_string())?;
+            self.pages.push(output.to_path_buf());
+            Ok(())
+        }
+
+        fn navigation(
+            &mut self,
+            _: &Path,
+            output: &Path,
+            _: &mut dyn Callbacks,
+        ) -> Result<(), String> {
+            let mut joined = Vec::new();
+            for page in &self.pages {
+                joined.extend(fs::read(page).map_err(|error| error.to_string())?);
+            }
+            fs::write(output.join("AUDIO_TS/AUDIO_TS.VOB"), joined)
+                .map_err(|error| error.to_string())
+        }
+    }
+
+    fn tracks(count: usize) -> Vec<Track> {
+        (0..count)
+            .map(|index| Track {
+                name: format!("Track {}", index + 1),
+            })
+            .collect()
+    }
+
+    fn solid_png(path: &Path, color: [u8; 4]) {
+        let image = Raster::solid(Dimensions::new(32, 24).unwrap(), color).unwrap();
+        codec::write_png(&image, File::create(path).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn duplicate_stills_encode_once_and_keep_every_picture_extent() {
+        let scratch = Scratch::new();
+        let cover = scratch.0.join("cover.png");
+        solid_png(&cover, [200, 80, 40, 255]);
+        let entry = cover.display().to_string();
+        let options = Options {
+            still_pics: Some(format!("{entry};{entry};{entry}")),
+            ..Options::default()
+        };
+        let mut backend = CountingBackend::default();
+        let output = author(
+            &scratch.0.join("disc/AUDIO_TS"),
+            &scratch.0.join("temporary"),
+            &[tracks(3)],
+            &options,
+            &mut backend,
+            &mut Silent,
+        )
+        .unwrap();
+        assert_eq!(backend.y4m_count, 1);
+        assert_eq!(backend.mpg_count, 1);
+        assert_eq!(backend.still_mpg_count, 1);
+        let still = output.still.unwrap();
+        assert_eq!(still.picture_sectors, [3, 3, 3]);
+        assert_eq!(still.still_vob_sectors, 9);
+        assert_eq!(still.video_attribute, 0x53);
+        let data = fs::read(scratch.0.join("disc/AUDIO_TS/AUDIO_SV.VOB")).unwrap();
+        assert_eq!(data.len(), 9 * 2048);
+        let first = &data[..3 * 2048];
+        for extent in data.chunks(3 * 2048) {
+            assert_eq!(extent, first);
+        }
+    }
+
+    #[test]
+    fn identical_top_menu_backgrounds_encode_once_with_distinct_overlays() {
+        let scratch = Scratch::new();
+        let (first, _) = scratch.blank();
+        let second = scratch.0.join("second-background.png");
+        fs::copy(&first, &second).unwrap();
+        let mut options = Options::default();
+        options.parse_option("topmenu", None).unwrap();
+        options.parse_option("nmenus", Some("2")).unwrap();
+        options.backgrounds = vec![first, second];
+        let mut backend = CountingBackend::default();
+        let output = author(
+            &scratch.0.join("disc/AUDIO_TS"),
+            &scratch.0.join("temporary"),
+            &[tracks(2)],
+            &options,
+            &mut backend,
+            &mut Silent,
+        )
+        .unwrap();
+        assert_eq!(backend.y4m_count, 1);
+        assert_eq!(backend.mpg_count, 1);
+        assert_eq!(backend.still_mpg_count, 0);
+        assert_eq!(backend.spu_layers.len(), 2);
+        for layer in 0..3 {
+            assert_ne!(backend.spu_layers[0][layer], backend.spu_layers[1][layer]);
+        }
+        let menu = output.top_menu.unwrap();
+        assert_eq!(menu.pages.len(), 2);
+        assert_eq!(menu.page_sectors, [3, 3]);
+        assert_eq!(menu.top_vob_sectors, 6);
+        assert!(scratch.0.join("disc/AUDIO_TS/AUDIO_TS.VOB").is_file());
     }
 
     /// One full old-path mask render: direct decode plus three PNG encodes.

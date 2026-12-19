@@ -28,9 +28,10 @@ fn main() {
         std::env::var("DVDA_LANGUAGE").ok().as_deref(),
     )
     .and_then(|args| {
-        // Runtime extraction must finish before Slint or a production worker starts.
-        dvda_core::runtime::initialize(EMBEDDED_RUNTIME)
-            .and_then(|()| app::run(args.profile, args.language.as_deref()))
+        // Extract embedded runtime files asynchronously so the window opens
+        // immediately; build workers wait for extraction before resolving paths.
+        dvda_core::runtime::start_background_initialize(EMBEDDED_RUNTIME)?;
+        app::run(args.profile, args.language.as_deref())
     });
     dvda_core::runtime::shutdown();
     if let Err(error) = started {

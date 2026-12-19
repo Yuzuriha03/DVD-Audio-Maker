@@ -49,6 +49,32 @@ pub fn initialize(archive: &[u8]) -> Result<(), String> {
     Err("embedded runtime extraction is not available on this platform".into())
 }
 
+/// Start initializing embedded components on a background thread.
+///
+/// # Errors
+/// Returns an error when an archive is present because extraction is unavailable
+/// on this platform. An empty archive is a no-op.
+#[cfg(not(windows))]
+pub fn start_background_initialize(archive: &'static [u8]) -> Result<(), String> {
+    if archive.is_empty() {
+        return Ok(());
+    }
+    Err("embedded runtime extraction is not available on this platform".into())
+}
+
+/// Wait for any background initialization to finish.
+///
+/// # Errors
+/// Never fails on this platform.
+#[cfg(not(windows))]
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "Shared cross-platform API reports extraction errors on Windows"
+)]
+pub fn ensure_initialized() -> Result<(), String> {
+    Ok(())
+}
+
 #[cfg(not(windows))]
 pub fn shutdown() {}
 
@@ -66,12 +92,69 @@ mod windows {
         },
         path::{Component, Path, PathBuf},
         sync::{Mutex, PoisonError},
+        thread::{self, JoinHandle},
         time::{Duration, Instant},
     };
+
+    struct BackgroundInit {
+        handle: Option<JoinHandle<Result<(), String>>>,
+        result: Option<Result<(), String>>,
+        shutting_down: bool,
+    }
+
+    impl BackgroundInit {
+        const fn new() -> Self {
+            Self {
+                handle: None,
+                result: None,
+                shutting_down: false,
+            }
+        }
+
+        fn start(
+            &mut self,
+            job: impl FnOnce() -> Result<(), String> + Send + 'static,
+        ) -> Result<(), String> {
+            if self.shutting_down {
+                return Err("Runtime is shutting down".into());
+            }
+            if self.handle.is_some() || self.result.is_some() {
+                return Err("Runtime initialization already started".into());
+            }
+            let handle = thread::Builder::new()
+                .name("dvda-runtime".into())
+                .spawn(job)
+                .map_err(|error| format!("Cannot start runtime initialization: {error}"))?;
+            self.handle = Some(handle);
+            Ok(())
+        }
+
+        fn ensure(&mut self) -> Result<(), String> {
+            if let Some(result) = &self.result {
+                return result.clone();
+            }
+            let Some(handle) = self.handle.take() else {
+                return Ok(());
+            };
+            let result = match handle.join() {
+                Ok(result) => result,
+                Err(_) => Err("Runtime initialization thread panicked".into()),
+            };
+            self.result = Some(result.clone());
+            result
+        }
+
+        /// Permanently reject new workers and wait for any in-flight worker.
+        fn begin_shutdown(&mut self) -> Result<(), String> {
+            self.shutting_down = true;
+            self.ensure()
+        }
+    }
 
     static INIT_LOCK: Mutex<()> = Mutex::new(());
     static LOCKED_FILES: Mutex<Vec<fs::File>> = Mutex::new(Vec::new());
     static OWNED_WORKSPACE: Mutex<Option<crate::workspace::Workspace>> = Mutex::new(None);
+    static BACKGROUND: Mutex<BackgroundInit> = Mutex::new(BackgroundInit::new());
     pub use dvda_native::compression::ARCHIVE_MAGIC;
     const MAX_FILE: usize = 128 * 1024 * 1024;
     const REPARSE_POINT: u32 = 0x400;
@@ -497,20 +580,14 @@ for ($i = 0; $i -lt 30; $i++) {
         Ok(())
     }
 
-    fn configure_library_search(root: &Path) -> Result<(), String> {
-        use std::{ffi::c_void, os::windows::ffi::OsStrExt};
+    fn configure_default_dll_directories() -> Result<(), String> {
         #[link(name = "kernel32")]
         unsafe extern "system" {
             fn SetDefaultDllDirectories(flags: u32) -> i32;
-            fn AddDllDirectory(path: *const u16) -> *mut c_void;
         }
-        let path: Vec<u16> = root.as_os_str().encode_wide().chain(Some(0)).collect();
-        if path[..path.len() - 1].contains(&0) {
-            return Err("Runtime directory contains a null character".to_owned());
-        }
-        // Keep the verified runtime directory registered for the process lifetime.
-        // Search only this directory and System32, not the current directory or PATH.
-        // SAFETY: the flags are valid and the UTF-16 path is NUL-terminated and live.
+        // Restrict DLL search before Slint or workers start: only System32 and
+        // explicitly added runtime directories, never the current directory or PATH.
+        // SAFETY: 0x400 | 0x800 are valid loader search flags and no pointers are passed.
         unsafe {
             if SetDefaultDllDirectories(0x400 | 0x800) == 0 {
                 return Err(format!(
@@ -518,6 +595,23 @@ for ($i = 0; $i -lt 30; $i++) {
                     io::Error::last_os_error()
                 ));
             }
+        }
+        Ok(())
+    }
+
+    fn add_runtime_dll_directory(root: &Path) -> Result<(), String> {
+        use std::{ffi::c_void, os::windows::ffi::OsStrExt};
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn AddDllDirectory(path: *const u16) -> *mut c_void;
+        }
+        let path: Vec<u16> = root.as_os_str().encode_wide().chain(Some(0)).collect();
+        if path[..path.len() - 1].contains(&0) {
+            return Err("Runtime directory contains a null character".to_owned());
+        }
+        // Keep the verified runtime directory registered for the process lifetime.
+        // SAFETY: the UTF-16 path is NUL-terminated and live for the call.
+        unsafe {
             if AddDllDirectory(path.as_ptr()).is_null() {
                 return Err(format!(
                     "Cannot register runtime DLL directory: {}",
@@ -526,6 +620,11 @@ for ($i = 0; $i -lt 30; $i++) {
             }
         }
         Ok(())
+    }
+
+    fn configure_library_search(root: &Path) -> Result<(), String> {
+        configure_default_dll_directories()?;
+        add_runtime_dll_directory(root)
     }
 
     fn current_process_start_time() -> Result<u64, String> {
@@ -616,18 +715,51 @@ for ($i = 0; $i -lt 30; $i++) {
                 .creation_flags(0x0800_0000)
                 .spawn()
                 .map_err(|e| format!("Cannot start runtime cleanup: {e}"))?;
+            configure_library_search(&root)?;
             // Keep the exclusive lease until process teardown; the helper then removes it.
             std::mem::forget(workspace);
         } else {
+            configure_library_search(&root)?;
             *OWNED_WORKSPACE
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner) = Some(workspace);
         }
         *LOCKED_FILES.lock().unwrap_or_else(PoisonError::into_inner) = locked;
-        configure_library_search(&root)?;
         super::DIRECTORY
             .set(root)
             .map_err(|_| "Runtime already initialized".to_owned())
+    }
+
+    /// Start extracting embedded components on a background thread.
+    ///
+    /// An empty archive is a no-op and spawns no thread.
+    ///
+    /// # Errors
+    /// Returns an error if DLL search hardening or thread creation fails, or if
+    /// runtime initialization was already started.
+    pub fn start_background_initialize(archive: &'static [u8]) -> Result<(), String> {
+        if archive.is_empty() {
+            return Ok(());
+        }
+        configure_default_dll_directories()?;
+        if super::DIRECTORY.get().is_some() {
+            return Err("Runtime already initialized".into());
+        }
+        BACKGROUND
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .start(move || initialize(archive))
+    }
+
+    /// Wait for background runtime extraction and cache its result.
+    ///
+    /// # Errors
+    /// Returns the extraction error reported by the background initializer.
+    pub fn ensure_initialized() -> Result<(), String> {
+        BACKGROUND
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .ensure()
     }
 
     fn clear_readonly_tree(root: &Path) {
@@ -653,6 +785,15 @@ for ($i = 0; $i -lt 30; $i++) {
     }
 
     pub fn shutdown() {
+        // Mark shutdown and join any in-flight background initializer before
+        // releasing its files and workspace; otherwise extraction could finish
+        // after cleanup or a new worker could still spawn. The background worker
+        // only touches INIT_LOCK, so holding BACKGROUND while joining is safe.
+        let _ = BACKGROUND
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .begin_shutdown();
+        let _guard = INIT_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         LOCKED_FILES
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -670,6 +811,179 @@ for ($i = 0; $i -lt 30; $i++) {
     #[cfg(test)]
     mod tests {
         use super::*;
+        use std::sync::{Arc, mpsc};
+
+        #[test]
+        fn background_initialization_waits_and_caches_result() {
+            let slot = Arc::new(Mutex::new(BackgroundInit::new()));
+            let (started_tx, started_rx) = mpsc::channel();
+            let (release_tx, release_rx) = mpsc::channel();
+            let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let thread_runs = Arc::clone(&runs);
+            slot.lock()
+                .unwrap()
+                .start(move || {
+                    thread_runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    started_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                    Err("expected extraction failure".into())
+                })
+                .unwrap();
+            started_rx.recv().unwrap();
+            let (result_tx, result_rx) = mpsc::channel();
+            let ensurer = {
+                let slot = Arc::clone(&slot);
+                thread::spawn(move || {
+                    let result = slot.lock().unwrap().ensure();
+                    result_tx.send(result).unwrap();
+                })
+            };
+            assert!(result_rx.recv_timeout(Duration::from_millis(100)).is_err());
+            release_tx.send(()).unwrap();
+            assert_eq!(
+                result_rx
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap()
+                    .unwrap_err(),
+                "expected extraction failure"
+            );
+            ensurer.join().unwrap();
+            assert_eq!(
+                slot.lock().unwrap().ensure().unwrap_err(),
+                "expected extraction failure"
+            );
+            assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
+        }
+
+        #[test]
+        fn shutdown_rejects_background_start_and_joins_in_flight_worker() {
+            let mut idle = BackgroundInit::new();
+            assert_eq!(idle.begin_shutdown(), Ok(()));
+            assert_eq!(
+                idle.start(|| Ok(())).unwrap_err(),
+                "Runtime is shutting down"
+            );
+
+            let slot = Arc::new(Mutex::new(BackgroundInit::new()));
+            let (started_tx, started_rx) = mpsc::channel();
+            let (release_tx, release_rx) = mpsc::channel();
+            let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let thread_runs = Arc::clone(&runs);
+            slot.lock()
+                .unwrap()
+                .start(move || {
+                    thread_runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    started_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                    Ok(())
+                })
+                .unwrap();
+            started_rx.recv().unwrap();
+            assert_eq!(
+                slot.lock().unwrap().start(|| Ok(())).unwrap_err(),
+                "Runtime initialization already started"
+            );
+            let (shutdown_tx, shutdown_rx) = mpsc::channel();
+            let shutdown = {
+                let slot = Arc::clone(&slot);
+                thread::spawn(move || {
+                    let result = slot.lock().unwrap().begin_shutdown();
+                    shutdown_tx.send(result).unwrap();
+                })
+            };
+            assert!(
+                shutdown_rx
+                    .recv_timeout(Duration::from_millis(100))
+                    .is_err()
+            );
+            release_tx.send(()).unwrap();
+            assert_eq!(
+                shutdown_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+                Ok(())
+            );
+            shutdown.join().unwrap();
+            assert_eq!(
+                slot.lock().unwrap().start(|| Ok(())).unwrap_err(),
+                "Runtime is shutting down"
+            );
+            assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
+        }
+
+        /// Only this test may touch the process-global runtime lifecycle statics
+        /// (`BACKGROUND` and `DIRECTORY`), because they are one-shot per process.
+        #[test]
+        fn runtime_lifecycle_awaits_extraction_resolves_paths_and_shuts_down() {
+            let root = std::env::temp_dir().join(format!(
+                "dvda-runtime-lifecycle-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            let input = root.join("input");
+            fs::create_dir_all(input.join("data/menu")).unwrap();
+            fs::write(input.join("data/menu/activeheader"), b"header").unwrap();
+            let archive: &'static [u8] = Box::leak(pack(&input).unwrap().into_boxed_slice());
+
+            crate::runtime::start_background_initialize(&[]).unwrap();
+            assert_eq!(crate::runtime::ensure_initialized(), Ok(()));
+
+            let source = root.join("source");
+            fs::create_dir_all(&source).unwrap();
+            let profile = root.join("profile.json");
+            fs::write(
+                &profile,
+                serde_json::json!({
+                    "Version": 1,
+                    "Language": "en",
+                    "Values": {
+                        "DVDA_SRC": source,
+                        "DVDA_BUILD_DIR": root.join("build"),
+                        "DVDA_MENU": "on",
+                    }
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let options = crate::app::AppOptions::load(Some(&profile)).unwrap();
+            assert!(options.text("MenuRuntimeDirectory").is_empty());
+
+            let guard = INIT_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+            crate::runtime::start_background_initialize(archive).unwrap();
+            assert_eq!(
+                crate::runtime::start_background_initialize(archive).unwrap_err(),
+                "Runtime initialization already started"
+            );
+            let (result_tx, result_rx) = mpsc::channel();
+            let ensurer = thread::spawn(move || {
+                let result = crate::runtime::ensure_initialized();
+                result_tx.send(result).unwrap();
+            });
+            assert!(result_rx.recv_timeout(Duration::from_millis(100)).is_err());
+            drop(guard);
+            assert_eq!(
+                result_rx.recv_timeout(Duration::from_secs(10)).unwrap(),
+                Ok(())
+            );
+            ensurer.join().unwrap();
+
+            let runtime_root = crate::runtime::directory().expect("runtime directory");
+            assert!(runtime_root.join("data/menu/activeheader").is_file());
+            let job = options.build_job(true).unwrap();
+            assert_eq!(job.author_source, runtime_root.join("data"));
+            assert_eq!(job.menu_binary_directory, runtime_root);
+
+            crate::runtime::shutdown();
+            assert!(!runtime_root.exists());
+            let workspace = runtime_root.parent().unwrap().parent().unwrap();
+            assert!(!workspace.exists());
+            assert!(LOCKED_FILES.lock().unwrap().is_empty());
+            assert!(OWNED_WORKSPACE.lock().unwrap().is_none());
+            assert!(crate::runtime::start_background_initialize(archive).is_err());
+            fs::remove_dir_all(root).unwrap();
+        }
+
         #[test]
         fn archive_reuses_repairs_and_serializes_concurrent_startup() {
             let root = std::env::temp_dir().join(format!(
@@ -736,4 +1050,7 @@ for ($i = 0; $i -lt 30; $i++) {
 }
 
 #[cfg(windows)]
-pub use windows::{ARCHIVE_MAGIC, directory, extract, initialize, pack, shutdown};
+pub use windows::{
+    ARCHIVE_MAGIC, directory, ensure_initialized, extract, initialize, pack, shutdown,
+    start_background_initialize,
+};

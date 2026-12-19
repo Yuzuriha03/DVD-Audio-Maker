@@ -40,12 +40,13 @@ Future<void> main() async {
     store: store,
     platform: platform,
   );
-  await controller.initialize();
+  await controller.initialize(deferRuntimeFonts: true);
   final updateService = UpdateService.forCurrentApp(platform);
   runApp(DvdaMakerApp(controller: controller, updateService: updateService));
-  // Background update check is independent of the production task flow and is
-  // silent for "no update", offline and parse failures.
+  // Defer bundled font installation and update checks until after the first
+  // frame so cold install/update XZ extraction never stalls initial rendering.
   WidgetsBinding.instance.addPostFrameCallback((_) {
+    unawaited(controller.ensureRuntimeFontsReady(reportWarning: true));
     unawaited(updateService.autoCheck(controller.strings));
   });
 }

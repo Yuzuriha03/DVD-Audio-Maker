@@ -238,6 +238,7 @@ class MainActivity : FlutterActivity() {
                 val rebuild = call.method == "linkDirectory"
                 val treeUri = arguments?.get("treeUri") as? String
                     ?: return result.error("INVALID_ARGUMENTS", "treeUri must be a string", null)
+                val role = normalizeMirrorRole(arguments?.get("role") as? String)
                 val cancellation = CancellationSignal()
                 if (!activeIoCancellation.compareAndSet(null, cancellation)) {
                     return result.error("SAF_BUSY", "Another SAF operation is pending", null)
@@ -246,7 +247,7 @@ class MainActivity : FlutterActivity() {
                     val selection = runCatching {
                         try {
                             cancellation.throwIfCanceled()
-                            if (treeUri.isEmpty()) null else linkDirectory(treeUri, rebuild, cancellation)
+                            if (treeUri.isEmpty()) null else linkDirectory(treeUri, rebuild, role, cancellation)
                         } finally {
                             activeIoCancellation.compareAndSet(cancellation, null)
                         }
@@ -534,23 +535,59 @@ class MainActivity : FlutterActivity() {
     private fun mirrorMarker(key: String): File =
         File(File(filesDir, SAF_MIRROR_DIRECTORY), "$key.complete")
 
+    private fun normalizeMirrorRole(role: String?): String = when (role?.trim()?.lowercase()) {
+        "source" -> "source"
+        "external" -> "external"
+        else -> "all"
+    }
+
+    private fun mirrorKey(uri: Uri, role: String): String {
+        val base = treeKey(uri)
+        return if (role == "all") base else "$base-$role"
+    }
+
+    private fun isRelevantForMirrorRole(name: String, role: String): Boolean {
+        if (role == "all") return true
+        val lower = name.lowercase()
+        return when (role) {
+            "source" -> lower.endsWith(".flac") ||
+                lower.endsWith(".m4a") ||
+                lower == "cover.jpg" ||
+                lower == "cover.jpeg" ||
+                lower == "cover.png" ||
+                lower == "cover.webp"
+            "external" -> lower.endsWith(".mlp") || lower == "mlp-cache.json"
+            else -> true
+        }
+    }
+
     private fun linkDirectory(
         treeUriText: String,
         rebuild: Boolean,
+        role: String,
         cancellation: CancellationSignal,
     ): Map<String, String>? {
         val uri = contentUri(treeUriText) ?: return null
-        val key = treeKey(uri)
+        val key = mirrorKey(uri, role)
         val mirrorDirectory = privateChildDirectory(filesDir.canonicalFile, SAF_MIRROR_DIRECTORY)
         val root = File(mirrorDirectory, key)
-        if (!rebuild && !isSymlink(root) && root.isDirectory && mirrorMarker(key).isFile) {
+        val marker = mirrorMarker(key)
+        if (!rebuild && !isSymlink(root) && root.isDirectory && marker.isFile &&
+            runCatching { marker.readText().trim() }.getOrNull() == "v2:$role"
+        ) {
             return selectionOf(uri, root.canonicalPath)
         }
         persistTreePermission(uri)
-        return selectionOf(uri, mirrorTree(uri, root, key, cancellation))
+        return selectionOf(uri, mirrorTree(uri, root, key, role, cancellation))
     }
 
-    private fun mirrorTree(treeUri: Uri, root: File, key: String, cancellation: CancellationSignal): String {
+    private fun mirrorTree(
+        treeUri: Uri,
+        root: File,
+        key: String,
+        role: String,
+        cancellation: CancellationSignal,
+    ): String {
         cancellation.throwIfCanceled()
         deleteTree(mirrorMarker(key))
         deleteTree(root)
@@ -561,14 +598,14 @@ class MainActivity : FlutterActivity() {
         val state = SafMirrorState(cancellation)
         try {
             val rootId = DocumentsContract.getTreeDocumentId(treeUri)
-            if (!walkTree(treeUri, rootId, root, 0, staging, state)) {
+            if (!walkTree(treeUri, rootId, root, 0, staging, state, role)) {
                 error(state.failure ?: "Cannot read the selected folder")
             }
             if (state.truncated) {
                 error(state.failure ?: "The selected folder is too large to mirror")
             }
             cancellation.throwIfCanceled()
-            mirrorMarker(key).writeText("v1")
+            mirrorMarker(key).writeText("v2:$role")
             return root.canonicalPath
         } catch (failure: Throwable) {
             deleteTree(root)
@@ -583,6 +620,7 @@ class MainActivity : FlutterActivity() {
         depth: Int,
         staging: File,
         state: SafMirrorState,
+        role: String,
     ): Boolean {
         state.cancellation.throwIfCanceled()
         if (depth > MAX_SAF_DEPTH) {
@@ -624,22 +662,29 @@ class MainActivity : FlutterActivity() {
                     val name = safeSafDocumentName(it.getString(1), ENTRY_FALLBACK_NAME)
                     val mimeType = it.getString(2)
                     val reportedSize = if (it.isNull(3)) null else it.getLong(3)
-                    val childUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
-                    val target = uniqueChild(directory, name)
                     if (mimeType == DocumentsContract.Document.MIME_TYPE_DIR) {
+                        val target = uniqueChild(directory, name)
                         if (target.mkdirs() || target.isDirectory) {
-                            if (!walkTree(treeUri, childId, target, depth + 1, staging, state)) {
+                            if (!walkTree(treeUri, childId, target, depth + 1, staging, state, role)) {
                                 return false
+                            }
+                            // Prune folders that contain no mirrored files.
+                            if (target.listFiles()?.isEmpty() == true) {
+                                target.delete()
                             }
                         } else {
                             state.truncated = true
                             state.failure = "Cannot create the folder ${target.name}"
                             return false
                         }
-                    } else if (!copyDocument(childUri, target, staging, reportedSize, state.cancellation)) {
-                        state.truncated = true
-                        state.failure = "Cannot read the file ${target.name}"
-                        return false
+                    } else if (isRelevantForMirrorRole(name, role)) {
+                        val childUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
+                        val target = uniqueChild(directory, name)
+                        if (!copyDocument(childUri, target, staging, reportedSize, state.cancellation)) {
+                            state.truncated = true
+                            state.failure = "Cannot read the file ${target.name}"
+                            return false
+                        }
                     }
                 }
             }

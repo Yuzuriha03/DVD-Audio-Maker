@@ -2,7 +2,7 @@
 use std::{
     collections::VecDeque,
     fs::File,
-    io::{BufReader, Read, Seek, SeekFrom},
+    io::{BufReader, ErrorKind, Read, Seek, SeekFrom},
     path::PathBuf,
 };
 
@@ -443,6 +443,7 @@ const MASKS: [usize; 13] = [
     4, 3, 0x103, 0x33, 0xb, 0x10b, 0x3b, 7, 0x107, 0x37, 0xf, 0x10f, 0x3f,
 ];
 const DEFAULT_MASKS: [usize; 6] = [4, 3, 7, 0x33, 0x37, 0x3f];
+const BATCH_BYTES: usize = 2048;
 
 struct Pcm<'a> {
     ends: &'a [u8],
@@ -451,6 +452,8 @@ struct Pcm<'a> {
     rate: usize,
     cga: usize,
     packed: [u8; 36],
+    raw_batch: [u8; BATCH_BYTES],
+    packed_batch: [u8; BATCH_BYTES],
     at: usize,
     length: usize,
 }
@@ -463,6 +466,8 @@ impl<'a> Pcm<'a> {
             rate: 0,
             cga: 0,
             packed: [0; 36],
+            raw_batch: [0; BATCH_BYTES],
+            packed_batch: [0; BATCH_BYTES],
             at: 0,
             length: 0,
         }
@@ -601,6 +606,167 @@ impl<'a> Pcm<'a> {
         self.length = unit;
         Ok(())
     }
+    fn verify_bytes(&mut self, c: &mut Compare<'_>, data: &[u8]) -> Result<(), i32> {
+        for &byte in data {
+            if self.at == self.length {
+                self.pair(c)?;
+            }
+            if byte != self.packed[self.at] {
+                return Err(-5);
+            }
+            self.at += 1;
+            c.result.bytes += 1;
+        }
+        Ok(())
+    }
+    fn pack_batch(&mut self, len: usize) {
+        let channels = self.channels;
+        let bits = self.bits;
+        let raw = &self.raw_batch[..len];
+        let packed = &mut self.packed_batch[..len];
+        match (bits, channels) {
+            (16, 2) => Self::pack_16_2(raw, packed),
+            (24, 2) => Self::pack_24_2(raw, packed),
+            (24, 6) => Self::pack_24_6(raw, packed),
+            _ => {
+                let order = ORDER[usize::from(bits == 24)][channels - 1];
+                let unit = channels * (bits / 8) * 2;
+                for (dst, src) in packed.chunks_exact_mut(unit).zip(raw.chunks_exact(unit)) {
+                    for (index, from) in order.iter().enumerate() {
+                        dst[index] = src[*from];
+                    }
+                }
+            }
+        }
+    }
+    fn pack_16_2(raw: &[u8], packed: &mut [u8]) {
+        for (dst, src) in packed.chunks_exact_mut(8).zip(raw.chunks_exact(8)) {
+            dst[0] = src[1];
+            dst[1] = src[0];
+            dst[2] = src[3];
+            dst[3] = src[2];
+            dst[4] = src[5];
+            dst[5] = src[4];
+            dst[6] = src[7];
+            dst[7] = src[6];
+        }
+    }
+    fn pack_24_2(raw: &[u8], packed: &mut [u8]) {
+        for (dst, src) in packed.chunks_exact_mut(12).zip(raw.chunks_exact(12)) {
+            dst[0] = src[2];
+            dst[1] = src[1];
+            dst[2] = src[5];
+            dst[3] = src[4];
+            dst[4] = src[8];
+            dst[5] = src[7];
+            dst[6] = src[11];
+            dst[7] = src[10];
+            dst[8] = src[0];
+            dst[9] = src[3];
+            dst[10] = src[6];
+            dst[11] = src[9];
+        }
+    }
+    fn pack_24_6(raw: &[u8], packed: &mut [u8]) {
+        for (dst, src) in packed.chunks_exact_mut(36).zip(raw.chunks_exact(36)) {
+            dst[0] = src[8];
+            dst[1] = src[7];
+            dst[2] = src[11];
+            dst[3] = src[10];
+            dst[4] = src[26];
+            dst[5] = src[25];
+            dst[6] = src[29];
+            dst[7] = src[28];
+            dst[8] = src[6];
+            dst[9] = src[9];
+            dst[10] = src[24];
+            dst[11] = src[27];
+            dst[12] = src[2];
+            dst[13] = src[1];
+            dst[14] = src[5];
+            dst[15] = src[4];
+            dst[16] = src[14];
+            dst[17] = src[13];
+            dst[18] = src[17];
+            dst[19] = src[16];
+            dst[20] = src[20];
+            dst[21] = src[19];
+            dst[22] = src[23];
+            dst[23] = src[22];
+            dst[24] = src[32];
+            dst[25] = src[31];
+            dst[26] = src[35];
+            dst[27] = src[34];
+            dst[28] = src[0];
+            dst[29] = src[3];
+            dst[30] = src[12];
+            dst[31] = src[15];
+            dst[32] = src[18];
+            dst[33] = src[21];
+            dst[34] = src[30];
+            dst[35] = src[33];
+        }
+    }
+    fn verify_batch(&mut self, c: &mut Compare<'_>, payload: &[u8]) -> Result<usize, i32> {
+        let unit = self.channels * (self.bits / 8) * 2;
+        let available = usize::try_from(c.left / unit as u64).map_err(|_| -4)?;
+        let count = available.min(payload.len() / unit).min(BATCH_BYTES / unit);
+        if count == 0 {
+            return Ok(0);
+        }
+        let batch_bytes = count * unit;
+        let mut bytes_read = 0;
+        while bytes_read < batch_bytes {
+            match c
+                .file
+                .as_mut()
+                .unwrap()
+                .read(&mut self.raw_batch[bytes_read..batch_bytes])
+            {
+                Ok(0) => break,
+                Ok(n) => bytes_read += n,
+                Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+        let complete_pairs = bytes_read / unit;
+        if complete_pairs > 0 {
+            let complete_bytes = complete_pairs * unit;
+            self.pack_batch(complete_bytes);
+            let expected = &payload[..complete_bytes];
+            let actual = &self.packed_batch[..complete_bytes];
+            let offset = c.offset;
+            if actual == expected {
+                c.result.track = result_track(c.index);
+                c.result.offset = offset + ((complete_pairs - 1) as u64) * (unit as u64);
+                c.result.bytes += complete_bytes as u64;
+                c.left -= complete_bytes as u64;
+                c.offset = offset + complete_bytes as u64;
+                if c.left == 0 {
+                    c.file = None;
+                    c.index += 1;
+                    c.offset = 0;
+                }
+                if bytes_read == batch_bytes {
+                    return Ok(batch_bytes);
+                }
+            } else {
+                let mismatch = actual
+                    .iter()
+                    .zip(expected)
+                    .position(|(a, b)| a != b)
+                    .expect("packed batch differs from payload");
+                c.result.track = result_track(c.index);
+                c.result.offset = offset + ((mismatch / unit) as u64) * (unit as u64);
+                c.result.bytes += mismatch as u64;
+                return Err(-5);
+            }
+        }
+        if bytes_read < batch_bytes {
+            return Err(-4);
+        }
+        Ok(batch_bytes)
+    }
     fn sector(&mut self, c: &mut Compare<'_>, s: &[u8]) -> Result<(), i32> {
         packets(s, |id, _, end, q| {
             if id == 0xbd {
@@ -627,15 +793,35 @@ impl<'a> Pcm<'a> {
                 {
                     return Err(-8);
                 }
-                for &byte in &s[start..end] {
-                    if self.at == self.length {
-                        self.pair(c)?;
+                let payload = &s[start..end];
+                let unit = self.channels * (self.bits / 8) * 2;
+                let mut pos = 0;
+                while pos < payload.len() {
+                    if self.at < self.length {
+                        if payload[pos] != self.packed[self.at] {
+                            return Err(-5);
+                        }
+                        self.at += 1;
+                        c.result.bytes += 1;
+                        pos += 1;
+                        continue;
                     }
-                    if byte != self.packed[self.at] {
-                        return Err(-5);
+                    if payload.len() - pos < unit {
+                        self.verify_bytes(c, &payload[pos..])?;
+                        break;
                     }
-                    self.at += 1;
-                    c.result.bytes += 1;
+                    if c.file.is_none() {
+                        if c.index == c.sources.len() {
+                            return Err(-6);
+                        }
+                        self.open(c)?;
+                    }
+                    let consumed = self.verify_batch(c, &payload[pos..])?;
+                    if consumed == 0 {
+                        self.verify_bytes(c, &payload[pos..])?;
+                        break;
+                    }
+                    pos += consumed;
                 }
             }
             Ok(())
@@ -684,31 +870,82 @@ mod tests {
         s
     }
     pub(super) fn wave(data: &[u8]) -> Vec<u8> {
+        wave_format(2, 16, data)
+    }
+    fn wave_format(channels: usize, bits: usize, data: &[u8]) -> Vec<u8> {
+        let channels = u16::try_from(channels).unwrap();
+        let bits = u16::try_from(bits).unwrap();
+        let align = channels * (bits / 8);
         let mut wav = Vec::from(&b"RIFF"[..]);
         wav.extend_from_slice(&u32::try_from(36 + data.len()).unwrap().to_le_bytes());
         wav.extend_from_slice(b"WAVEfmt ");
         wav.extend_from_slice(&16u32.to_le_bytes());
         wav.extend_from_slice(&1u16.to_le_bytes());
-        wav.extend_from_slice(&2u16.to_le_bytes());
-        wav.extend_from_slice(&48000u32.to_le_bytes());
-        wav.extend_from_slice(&192_000u32.to_le_bytes());
-        wav.extend_from_slice(&4u16.to_le_bytes());
-        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(&channels.to_le_bytes());
+        wav.extend_from_slice(&48_000u32.to_le_bytes());
+        wav.extend_from_slice(&(48_000u32 * u32::from(align)).to_le_bytes());
+        wav.extend_from_slice(&align.to_le_bytes());
+        wav.extend_from_slice(&bits.to_le_bytes());
         wav.extend_from_slice(b"data");
         wav.extend_from_slice(&u32::try_from(data.len()).unwrap().to_le_bytes());
         wav.extend_from_slice(data);
         wav
     }
     pub(super) fn lpcm(payload: &[u8]) -> Vec<u8> {
+        lpcm_format(payload, 2, 16)
+    }
+    fn lpcm_format(payload: &[u8], channels: usize, bits: usize) -> Vec<u8> {
         let mut s = mlp(payload);
         s[23] = 0xa0;
         s[26] = 8;
         s[18..20].copy_from_slice(&u16::try_from(payload.len() + 15).unwrap().to_be_bytes());
-        s[30] = 0x0f;
-        s[31] = 0x0f;
-        s[33] = 1;
+        let quant = if bits == 24 { 2u8 } else { 0u8 };
+        s[30] = if channels <= 2 {
+            (quant << 4) | 15
+        } else {
+            (quant << 4) | quant
+        };
+        s[31] = if channels <= 2 { 15 } else { 0 };
+        let mask = DEFAULT_MASKS[channels - 1];
+        let cga = MASKS.iter().position(|m| *m == mask).unwrap();
+        s[33] = u8::try_from(cga).unwrap();
         s[35..35 + payload.len()].copy_from_slice(payload);
         s
+    }
+    fn encode_pcm(raw: &[u8], channels: usize, bits: usize) -> Vec<u8> {
+        let unit = channels * (bits / 8) * 2;
+        let order = ORDER[usize::from(bits == 24)][channels - 1];
+        let mut encoded = Vec::with_capacity(raw.len());
+        for chunk in raw.chunks_exact(unit) {
+            encoded.extend(order.iter().map(|index| chunk[*index]));
+        }
+        encoded
+    }
+    fn verify_lpcm_raw(
+        sources: &[PathBuf],
+        ends: &[u8],
+        channels: usize,
+        bits: usize,
+        payloads: &[Vec<u8>],
+    ) -> (i32, ResultInfo) {
+        let mut compare = Compare::new(sources);
+        let mut pcm = Pcm::new(ends);
+        let mut status = if ends.last().is_some_and(|end| *end != 0) {
+            pcm.open(&mut compare).err().unwrap_or(0)
+        } else {
+            -9
+        };
+        for payload in payloads {
+            if status != 0 {
+                break;
+            }
+            let sector = lpcm_format(payload, channels, bits);
+            if let Err(code) = pcm.sector(&mut compare, &sector) {
+                status = code;
+            }
+        }
+        compare.result.code = status;
+        (status, compare.result)
     }
     #[test]
     fn coded_comparison_excludes_only_validated_stamp() {
@@ -918,6 +1155,244 @@ mod tests {
                 )
                 .unwrap_err(),
             "ISO reader callback panicked"
+        );
+    }
+    #[test]
+    fn lpcm_batched_formats_multi_sector() {
+        let verifier = NativeDiscVerifier::load().unwrap();
+        for (channels, bits) in [(2usize, 16usize), (2, 24), (6, 24)] {
+            let unit = channels * (bits / 8) * 2;
+            let first_len = (2000 / unit) * unit;
+            let total = first_len + 10 * unit;
+            let raw: Vec<u8> = (0..total).map(|i| u8::try_from(i % 251).unwrap()).collect();
+            let encoded = encode_pcm(&raw, channels, bits);
+            let source = Fixture::new(&wave_format(channels, bits, &raw));
+            let paths = [source.0.clone()];
+            let result = verifier
+                .verify_lpcm(
+                    &paths,
+                    &[1],
+                    [
+                        Ok(lpcm_format(&encoded[..first_len], channels, bits)),
+                        Ok(lpcm_format(&encoded[first_len..], channels, bits)),
+                    ]
+                    .into_iter(),
+                )
+                .unwrap();
+            assert_eq!(result.bytes, total as u64);
+            assert_eq!(result.sectors, 2);
+            assert_eq!(result.track, 0);
+            assert_eq!(result.offset, (total - unit) as u64);
+        }
+    }
+    #[test]
+    fn lpcm_batched_format_mismatches_preserve_result() {
+        for (channels, bits) in [(2usize, 16usize), (2, 24), (6, 24)] {
+            let unit = channels * (bits / 8) * 2;
+            let raw: Vec<u8> = (0..16 * unit)
+                .map(|i| u8::try_from((i * 7 + 1) % 251).unwrap())
+                .collect();
+            let encoded = encode_pcm(&raw, channels, bits);
+            let source = Fixture::new(&wave_format(channels, bits, &raw));
+            let paths = [source.0.clone()];
+            for mismatch in [0, 5 * unit + 1, encoded.len() - 1] {
+                let mut corrupted = encoded.clone();
+                corrupted[mismatch] ^= 0x80;
+                let (status, result) = verify_lpcm_raw(&paths, &[1], channels, bits, &[corrupted]);
+                assert_eq!(status, -5);
+                assert_eq!(result.code, -5);
+                assert_eq!(result.track, 0);
+                assert_eq!(result.offset, ((mismatch / unit) * unit) as u64);
+                assert_eq!(result.bytes, mismatch as u64);
+                assert_eq!(result.sectors, 0);
+            }
+        }
+    }
+    #[test]
+    fn lpcm_cross_sector_pair_carryover() {
+        let raw: Vec<u8> = (1u8..=16).collect();
+        let encoded = encode_pcm(&raw, 2, 16);
+        let source = Fixture::new(&wave_format(2, 16, &raw));
+        let paths = [source.0.clone()];
+        let result = NativeDiscVerifier::load()
+            .unwrap()
+            .verify_lpcm(
+                &paths,
+                &[1],
+                [
+                    Ok(lpcm_format(&encoded[..5], 2, 16)),
+                    Ok(lpcm_format(&encoded[5..], 2, 16)),
+                ]
+                .into_iter(),
+            )
+            .unwrap();
+        assert_eq!(
+            (result.bytes, result.sectors, result.track, result.offset),
+            (16, 2, 0, 8)
+        );
+        let mut corrupted = encoded.clone();
+        corrupted[5] ^= 0xff;
+        let (status, result) = verify_lpcm_raw(
+            &paths,
+            &[1],
+            2,
+            16,
+            &[encoded[..5].to_vec(), corrupted[5..].to_vec()],
+        );
+        assert_eq!(status, -5);
+        assert_eq!(
+            (result.track, result.offset, result.bytes, result.sectors),
+            (0, 0, 5, 1)
+        );
+    }
+    #[test]
+    fn lpcm_batched_then_cross_track_pair() {
+        let first_data: Vec<u8> = (1u8..=12).collect();
+        let second_data: Vec<u8> = (13u8..=16).collect();
+        let first = Fixture::new(&wave_format(2, 16, &first_data));
+        let second = Fixture::new(&wave_format(2, 16, &second_data));
+        let paths = [first.0.clone(), second.0.clone()];
+        let raw: Vec<u8> = (1u8..=16).collect();
+        let encoded = encode_pcm(&raw, 2, 16);
+        let result = NativeDiscVerifier::load()
+            .unwrap()
+            .verify_lpcm(
+                &paths,
+                &[0, 1],
+                [Ok(lpcm_format(&encoded, 2, 16))].into_iter(),
+            )
+            .unwrap();
+        assert_eq!(
+            (result.bytes, result.sectors, result.track, result.offset),
+            (16, 1, 1, 0)
+        );
+        let mut corrupted = encoded.clone();
+        corrupted[15] ^= 0x01;
+        let (status, result) =
+            verify_lpcm_raw(&paths, &[0, 1], 2, 16, std::slice::from_ref(&corrupted));
+        assert_eq!(status, -5);
+        assert_eq!(
+            (result.track, result.offset, result.bytes, result.sectors),
+            (1, 0, 15, 0)
+        );
+    }
+    #[test]
+    fn lpcm_batched_then_odd_title_tail_zero_padding() {
+        let raw: Vec<u8> = (1u8..=12).collect();
+        let mut padded = raw.clone();
+        padded.resize(16, 0);
+        let encoded = encode_pcm(&padded, 2, 16);
+        let source = Fixture::new(&wave_format(2, 16, &raw));
+        let paths = [source.0.clone()];
+        let result = NativeDiscVerifier::load()
+            .unwrap()
+            .verify_lpcm(&paths, &[1], [Ok(lpcm_format(&encoded, 2, 16))].into_iter())
+            .unwrap();
+        assert_eq!(
+            (result.bytes, result.sectors, result.track, result.offset),
+            (16, 1, 0, 8)
+        );
+        let mut corrupted = encoded.clone();
+        corrupted[15] ^= 0x01;
+        let (status, result) =
+            verify_lpcm_raw(&paths, &[1], 2, 16, std::slice::from_ref(&corrupted));
+        assert_eq!(status, -5);
+        assert_eq!(
+            (result.track, result.offset, result.bytes, result.sectors),
+            (0, 8, 15, 0)
+        );
+    }
+    #[test]
+    fn lpcm_batch_short_read_checks_complete_pairs_first() {
+        let raw: Vec<u8> = (1u8..=32).collect();
+        let encoded = encode_pcm(&raw, 2, 16);
+        let header_len = wave_format(2, 16, &[]).len();
+        let truncated_len = (header_len + 2 * 8 + 3) as u64;
+        let source = Fixture::new(&wave_format(2, 16, &raw));
+        let paths = [source.0.clone()];
+        let mut compare = Compare::new(&paths);
+        let mut pcm = Pcm::new(&[1]);
+        pcm.open(&mut compare).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&source.0)
+            .unwrap()
+            .set_len(truncated_len)
+            .unwrap();
+        let mut corrupted = encoded.clone();
+        corrupted[11] ^= 0x80;
+        assert_eq!(
+            pcm.sector(&mut compare, &lpcm_format(&corrupted, 2, 16)),
+            Err(-5)
+        );
+        assert_eq!(
+            (
+                compare.result.track,
+                compare.result.offset,
+                compare.result.bytes
+            ),
+            (0, 8, 11)
+        );
+
+        let matching = Fixture::new(&wave_format(2, 16, &raw));
+        let paths = [matching.0.clone()];
+        let mut compare = Compare::new(&paths);
+        let mut pcm = Pcm::new(&[1]);
+        pcm.open(&mut compare).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&matching.0)
+            .unwrap()
+            .set_len(truncated_len)
+            .unwrap();
+        assert_eq!(
+            pcm.sector(&mut compare, &lpcm_format(&encoded, 2, 16)),
+            Err(-4)
+        );
+        assert_eq!(
+            (
+                compare.result.track,
+                compare.result.offset,
+                compare.result.bytes
+            ),
+            (0, 8, 16)
+        );
+    }
+    #[test]
+    fn lpcm_batch_source_boundary_errors_preserve_result() {
+        let raw: Vec<u8> = (1u8..=8).collect();
+        let encoded = encode_pcm(&raw, 2, 16);
+        let source = Fixture::new(&wave_format(2, 16, &raw));
+        let paths = [source.0.clone()];
+        let mut extra = encoded.clone();
+        extra.extend_from_slice(&encoded);
+        let (status, result) = verify_lpcm_raw(&paths, &[1], 2, 16, std::slice::from_ref(&extra));
+        assert_eq!(status, -6);
+        assert_eq!(
+            (result.track, result.offset, result.bytes, result.sectors),
+            (0, 0, 8, 0)
+        );
+        let missing = std::env::current_dir().unwrap().join(format!(
+            ".disc-verify-missing-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let absent = [source.0.clone(), missing];
+        let (status, result) =
+            verify_lpcm_raw(&absent, &[0, 1], 2, 16, std::slice::from_ref(&extra));
+        assert_eq!(status, -4);
+        assert_eq!(
+            (result.track, result.offset, result.bytes, result.sectors),
+            (0, 0, 8, 0)
+        );
+        let other = Fixture::new(&wave_format(2, 24, &[0; 12]));
+        let mismatched = [source.0.clone(), other.0.clone()];
+        let (status, result) =
+            verify_lpcm_raw(&mismatched, &[0, 1], 2, 16, std::slice::from_ref(&extra));
+        assert_eq!(status, -8);
+        assert_eq!(
+            (result.track, result.offset, result.bytes, result.sectors),
+            (0, 0, 8, 0)
         );
     }
 }

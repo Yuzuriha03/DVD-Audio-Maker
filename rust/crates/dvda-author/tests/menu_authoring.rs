@@ -348,7 +348,8 @@ fn complete_pipeline_accounts_for_all_pages_and_still_pictures() {
     assert_eq!(still.picture_sectors, [3, 3, 3]);
     assert_eq!(still.still_vob_sectors, 9);
     assert_eq!(still.video_attribute, 0x43);
-    assert_eq!(backend.still_count, 3);
+    // `first` appears twice; the repeated still reuses the repaired extent.
+    assert_eq!(backend.still_count, 2);
     assert_eq!(output.track_pictures[0][0].len(), 1);
     assert!(output.track_pictures[0][1].is_empty());
     assert_eq!(output.track_pictures[1][0].len(), 2);
