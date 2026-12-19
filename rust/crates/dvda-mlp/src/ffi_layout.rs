@@ -1,7 +1,7 @@
 use super::{
     AssertUnwindSafe, Config, EncoderConfig, EncoderResult, Metadata, Profile, Read, Write, c_void,
-    callback_reader, callback_writer, callbacks, catch_unwind, fail, metadata_records, reset_result,
-    stream, validate_config, validate_metadata,
+    callback_reader, callback_writer, callbacks, catch_unwind, fail, metadata_records,
+    reset_result, stream, validate_config, validate_metadata,
 };
 use crate::format::{FIRST, SPEAKERS};
 
@@ -399,7 +399,9 @@ pub(crate) fn groups(
         return fail(result, -1, message);
     }
     let ratio = c.sample_rate / config.group2_sample_rate;
-    if c.frames % u64::from(ratio) != 0 || config.group2_frames != c.frames / u64::from(ratio) {
+    if !c.frames.is_multiple_of(u64::from(ratio))
+        || config.group2_frames != c.frames / u64::from(ratio)
+    {
         return fail(result, -1, "Unequal group durations");
     }
     let Ok(frames) = usize::try_from(c.frames) else {
@@ -441,15 +443,7 @@ pub(crate) fn groups(
                 }
             }
         });
-        stream(
-            c,
-            Some(profile),
-            metadata,
-            read,
-            write,
-            None,
-            result,
-        )
+        stream(c, Some(profile), metadata, read, write, None, result)
     };
     if source.panicked {
         fail(result, -5, "Rust group source panic")

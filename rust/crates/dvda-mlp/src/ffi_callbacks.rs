@@ -1,7 +1,10 @@
 //! Validated, synchronous access to foreign callbacks.
 
+type ReadCallback<'a> = Box<dyn FnMut(&mut [i32], usize) -> Result<usize, ()> + 'a>;
+type WriteCallback<'a> = Box<dyn FnMut(&[u8]) -> Result<(), ()> + 'a>;
+
 pub(crate) struct Reader<'a> {
-    read: Box<dyn FnMut(&mut [i32], usize) -> Result<usize, ()> + 'a>,
+    read: ReadCallback<'a>,
     channels: usize,
 }
 
@@ -31,7 +34,7 @@ impl<'a> Reader<'a> {
 }
 
 pub(crate) struct Writer<'a> {
-    write: Box<dyn FnMut(&[u8]) -> Result<(), ()> + 'a>,
+    write: WriteCallback<'a>,
 }
 
 impl<'a> Writer<'a> {

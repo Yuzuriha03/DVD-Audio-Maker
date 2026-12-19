@@ -110,14 +110,7 @@ unsafe fn callback_reader(
         // SAFETY: The caller guarantees callback/context obey [`Read`]. Reader
         // validates capacity against buffer, so the writable region holds
         // capacity * channels samples, and `received` is exclusive stack storage.
-        let status = unsafe {
-            callback(
-                context,
-                buffer.as_mut_ptr(),
-                capacity,
-                &raw mut received,
-            )
-        };
+        let status = unsafe { callback(context, buffer.as_mut_ptr(), capacity, &raw mut received) };
         if status == 0 { Ok(received) } else { Err(()) }
     })
 }

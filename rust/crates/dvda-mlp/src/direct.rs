@@ -47,7 +47,7 @@ fn make_reader<'a, I: StreamIo>(
     panicked: &'a Cell<bool>,
 ) -> ffi::callbacks::Reader<'a> {
     ffi::callbacks::Reader::from_closure(channels, move |buffer, capacity| {
-        match catch_unwind(AssertUnwindSafe(|| {
+        let result = catch_unwind(AssertUnwindSafe(|| {
             let mut io = io.borrow_mut();
             if io.cancelled() {
                 return Err(());
@@ -56,13 +56,11 @@ fn make_reader<'a, I: StreamIo>(
                 .read(group, &mut buffer[..capacity * channels])
                 .map_err(|_| ())?;
             if count > capacity { Err(()) } else { Ok(count) }
-        })) {
-            Ok(status) => status,
-            Err(_) => {
-                panicked.set(true);
-                Err(())
-            }
-        }
+        }));
+        result.unwrap_or_else(|_| {
+            panicked.set(true);
+            Err(())
+        })
     })
 }
 
@@ -71,19 +69,17 @@ fn make_writer<'a, I: StreamIo>(
     panicked: &'a Cell<bool>,
 ) -> ffi::callbacks::Writer<'a> {
     ffi::callbacks::Writer::from_closure(move |bytes| {
-        match catch_unwind(AssertUnwindSafe(|| {
+        let result = catch_unwind(AssertUnwindSafe(|| {
             let mut io = io.borrow_mut();
             if io.cancelled() {
                 return Err(());
             }
             io.write(bytes).map_err(|_| ())
-        })) {
-            Ok(status) => status,
-            Err(_) => {
-                panicked.set(true);
-                Err(())
-            }
-        }
+        }));
+        result.unwrap_or_else(|_| {
+            panicked.set(true);
+            Err(())
+        })
     })
 }
 

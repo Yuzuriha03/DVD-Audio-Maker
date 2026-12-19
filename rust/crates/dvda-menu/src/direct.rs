@@ -54,12 +54,7 @@ fn read_image_rgba(path: &Path, buffer: &mut [u8]) -> Result<(u32, u32), String>
     Ok((image.dimensions().width(), image.dimensions().height()))
 }
 
-fn run_spu_paths(
-    xml: &Path,
-    input: &Path,
-    output: &Path,
-    read_rgba: Option<ReadRgba>,
-) -> c_int {
+fn run_spu_paths(xml: &Path, input: &Path, output: &Path, read_rgba: Option<ReadRgba>) -> c_int {
     let mut callback = |path: &Path, buffer: &mut [u8]| -> Result<(u32, u32), String> {
         let Some(read) = read_rgba else {
             return read_image_rgba(path, buffer);
@@ -146,8 +141,7 @@ pub unsafe extern "C" fn dvda_menu_run_navigation(request: *const MenuRequest) -
     }
     // SAFETY: the path pointers were checked non-null and the C ABI guarantees
     // they are NUL-terminated strings valid for the duration of this call.
-    let (Some(xml), Some(output)) =
-        (unsafe { (c_path(request.xml), c_path(request.output)) })
+    let (Some(xml), Some(output)) = (unsafe { (c_path(request.xml), c_path(request.output)) })
     else {
         return 1;
     };
