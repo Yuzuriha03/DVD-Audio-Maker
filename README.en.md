@@ -6,10 +6,10 @@ Create DVD-Audio ISO images from FLAC and ALAC/M4A music. Windows and Android sh
 
 ## Download and install
 
-Get the file for your device from [GitHub Releases](https://github.com/Yuzuriha03/DVD-Audio-Maker/releases/latest). The filenames below are for v1.3.3.
+Get the file for your device from [GitHub Releases](https://github.com/Yuzuriha03/DVD-Audio-Maker/releases/latest). The filenames below are for v1.3.4.
 
-- **Windows 10 / 11:** use `DVD-Audio-Maker-v1.3.3-win-x64.exe` on Intel / AMD PCs or `DVD-Audio-Maker-v1.3.3-win-arm64.exe` on Windows on ARM. Run the single EXE directly. It includes the runtime and prepares its components on first launch.
-- **Android 7.0 or later (ARM64):** download and open `DVD-Audio-Maker-v1.3.3-android-arm64.apk`. If prompted, allow your browser or file manager to install apps from that source. The APK is distributed here for sideloading, not through Google Play.
+- **Windows 10 / 11:** use `DVD-Audio-Maker-v1.3.4-win-x64.exe` on Intel / AMD PCs or `DVD-Audio-Maker-v1.3.4-win-arm64.exe` on Windows on ARM. Run the single EXE directly. It includes the runtime and prepares its components on first launch.
+- **Android 7.0 or later (ARM64):** download and open `DVD-Audio-Maker-v1.3.4-android-arm64.apk`. If prompted, allow your browser or file manager to install apps from that source. The APK is distributed here for sideloading, not through Google Play.
 
 Allow enough space for intermediate files and the finished ISOs. On Android, check both app-internal storage and the selected output location.
 

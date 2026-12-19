@@ -1,5 +1,94 @@
 # Update log
 
+## v1.3.4 (2026-12-19)
+
+### 中文
+
+v1.3.4 聚焦运行性能、启动速度与安全性加固：MLP 无损编码引入 AVX2 / NEON 向量化加速，菜单生成与成品验证显著减少重复计算和磁盘 I/O，同时清理了多余的 SHA-256 校验与非必要 `unsafe` 代码。
+
+**MLP 编码与音频打包**
+
+- 为 MLP 编码引擎引入比特精确的 AVX2（x86_64）与 NEON（ARM64 / Android / Windows on ARM）SIMD 加速，并新增零克隆脉冲自相关缓存与 `state_fit` 基矩阵优化，在保持 100% 比特精确无损输出的前提下大幅缩短高采样率与多声道音轨的编码耗时。
+- 为全部 18 种位深与声道组合实现专用批量 LPCM 打包，并优化 MLP 探测流式跳过逻辑。
+
+**菜单生成与成品验证**
+
+- 批量化 LPCM 扇区验证，新增原始字节比对与零拷贝 MLP 接入单元验证，显著降低大型镜像校验开销。
+- 合并复用重复的菜单静帧与背景 MPEG-2 编码；菜单验证改用栈上定长色表并直接流式校验 ISO 页面区间。
+
+**启动速度、I/O 与校验去重**
+
+- Windows 桌面端改为后台异步初始化内嵌运行时组件，加快主窗口启动响应；Android 端延迟至首帧渲染后再异步校验安装菜单字体，并按文件角色过滤 SAF 镜像扫描。
+- 清理编码签名、断点恢复签名、小文件头尾采样、Windows 运行时热缓存复用及打包流程中的多余重复 SHA-256 计算；同时完整保留自动更新下载、Android SAF 写后回读及运行时防篡改校验。
+
+**内存安全与稳定性**
+
+- 全面清理非必要 `unsafe` 代码、废弃 C ABI 导出及冗余 Win32 声明，并按目标平台收紧 `unsafe_code` 编译期约束。
+- 加固 Windows 内嵌运行时冷启动与修复路径的持锁逐字节校验及只读属性恢复，防范并发替换风险。
+- 修复并行菜单构建时临时 XML 文件路径冲突问题。
+
+**升级提示**
+
+Windows 版与 Android 版均可从 v1.3.3 直接覆盖升级，Android 版沿用相同正式签名密钥，原有设置、方案和未完成进度均会保留。
+
+### English
+
+v1.3.4 focuses on encoding and verification performance, faster startup, and memory-safety hardening. The MLP lossless encoder gains AVX2 and NEON SIMD acceleration, menu authoring and disc verification eliminate redundant work and I/O, and duplicate SHA-256 hashes and unnecessary `unsafe` code have been removed.
+
+**MLP encoding and audio packing**
+
+- Added bit-exact AVX2 (x86_64) and NEON (ARM64 / Android / Windows on ARM) SIMD acceleration to the MLP encoder, along with a zero-clone impulse autocorrelation cache and `state_fit` base-matrix hoisting. High-rate and multichannel tracks encode noticeably faster while preserving bit-exact lossless output.
+- Specialized batched LPCM packing across all 18 bit-depth and channel combinations, and optimized streaming skip paths in MLP probing.
+
+**Menu generation and disc verification**
+
+- Batched LPCM sector verification and added raw byte comparison and zero-copy MLP access-unit verification to cut overhead when checking large disc images.
+- Deduplicated repeated menu still-picture and background MPEG-2 encodes; menu verification now uses a bounded stack palette and streams ISO page ranges directly.
+
+**Startup speed, I/O, and hash deduplication**
+
+- Deferred Windows embedded runtime initialization to a background thread for faster window startup; on Android, deferred menu font verification/installation until after the first frame and filtered SAF mirror scans by file role.
+- Removed redundant duplicate SHA-256 computations across encoding signatures, resume signatures, small-file identity sampling, warm Windows runtime reuse, and release packaging while keeping all update, Android SAF read-back, and runtime tamper checks intact.
+
+**Memory safety and reliability**
+
+- Removed unnecessary `unsafe` code, dead C ABI exports, and unused Win32 declarations, and tightened target-specific `unsafe_code` lints.
+- Hardened Windows embedded runtime cold/repair extraction with locked byte-for-byte verification and read-only attribute restoration.
+- Isolated temporary XML paths during parallel menu builds to avoid filename collisions.
+
+**Updating**
+
+Install directly over v1.3.3 on both Windows and Android to keep existing settings, profiles, and unfinished progress. The Android APK uses the same release signing key.
+
+### 日本語
+
+v1.3.4 は処理性能・起動速度・安全性の強化に焦点を当てたアップデートです。MLP ロスレスエンコーダーに AVX2 / NEON の SIMD 高速化を導入し、メニュー生成やディスク検証の重複処理と I/O を削減するとともに、不要な SHA-256 計算や `unsafe` コードを整理しました。
+
+**MLP エンコードと音声パッキング**
+
+- MLP エンコーダーにビット完全一致の AVX2（x86_64）・NEON（ARM64 / Android / Windows on ARM）SIMD 最適化を追加し、ゼロクローンのインパルス自己相関キャッシュおよび `state_fit` 基底行列最適化を実装しました。100% ビット完全一致のロスレス出力を保ったまま、高サンプリングレート・マルチチャンネル音源のエンコード時間を大幅に短縮しています。
+- 全 18 通りのビット深度・チャンネル構成向けに一括 LPCM パッキングを専用化し、MLP 判定のストリーミングスキップ処理を最適化しました。
+
+**メニュー生成と完成品検証**
+
+- LPCM セクター検証を一括化し、生バイト比較およびゼロコピーの MLP アクセスユニット検証を追加して大規模 ISO の検証負荷を軽減しました。
+- 重複するメニュー静止画・背景 MPEG-2 エンコードを再利用するように統合し、メニュー検証ではスタック上の固定長パレットと ISO ページ範囲の直接ストリーミング検証を採用しました。
+
+**起動速度・I/O・ハッシュ重複の削減**
+
+- Windows 版の内蔵ランタイム初期化をバックグラウンド化して起動応答を高速化しました。Android 版ではメニューフォントの検証・配置を初回フレーム描画後へ遅延させ、SAF ミラー走査をファイル種別で絞り込んでいます。
+- 自動更新・Android SAF 書き出し後の読み戻し検証・ランタイム改ざん検知はそのまま維持しつつ、エンコード署名、再開署名、小ファイル識別、Windows ランタイムのウォームヒット再利用、パッケージング処理内の重複した SHA-256 計算を削除しました。
+
+**メモリ安全性と安定性**
+
+- 不要な `unsafe` コード、未使用の C ABI エクスポート、冗長な Win32 宣言を整理し、対象プラットフォーム単位で `unsafe_code` の制約を強化しました。
+- Windows 内蔵ランタイムのコールド展開／修復経路において、ロック保持中のバイト単位一致検証と読み取り専用属性の復元を強化しました。
+- 並列メニュー構築時の一時 XML ファイルパス衝突を修正しました。
+
+**更新方法**
+
+Windows 版・Android 版ともに v1.3.3 から上書きで更新でき、設定・プロファイル・未完了の進捗を引き継ぎます（Android 版は同じ正式署名鍵を使用します）。
+
 ## v1.3.3 (2026-12-18)
 
 ### 中文
