@@ -11,7 +11,7 @@ use dvda_native::media::{Callbacks, Operation, OutputFormat, Request};
 use serde_json::Value;
 use std::{
     fs,
-    io::{Read, Seek, SeekFrom, Write},
+    io::Write,
     path::{Path, PathBuf},
 };
 fn read16(data: &[u8], offset: usize) -> Result<u16, String> {
@@ -340,11 +340,21 @@ impl Drop for Workspace {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
-fn stats(
+const MAX_NEAR_SOLID_COLORS: usize = 50;
+const TRACKED_COLOR_LIMIT: usize = MAX_NEAR_SOLID_COLORS + 1;
+
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "RGB sums and squares stay below 2^53 and convert exactly to f64"
+)]
+fn integer_f64(value: u64) -> f64 {
+    value as f64
+}
+
+fn validated_crop(
     image: &dvda_image::raster::Raster,
     crop: Option<(usize, usize, usize, usize)>,
-    caller: &mut dyn Callbacks,
-) -> Result<[f64; 4], String> {
+) -> Result<(usize, usize, usize, usize, usize), String> {
     let size = image.dimensions();
     let width = size.width() as usize;
     let height = size.height() as usize;
@@ -356,19 +366,117 @@ fn stats(
     {
         return Err("Invalid menu statistics crop".into());
     }
-    let mut sum = [0.0; 3];
-    let mut squares = [0.0; 3];
-    let mut maximum = 0u8;
-    let mut colors = std::collections::HashSet::new();
+    Ok((width, x, y, w, h))
+}
+
+struct FrameStatistics {
+    deviation: f64,
+    distinct_colors: usize,
+}
+
+impl FrameStatistics {
+    const fn is_near_solid(&self) -> bool {
+        self.deviation <= 1.0 || self.distinct_colors <= MAX_NEAR_SOLID_COLORS
+    }
+}
+
+fn frame_statistics(
+    image: &dvda_image::raster::Raster,
+    caller: &mut dyn Callbacks,
+) -> Result<FrameStatistics, String> {
+    let (width, x, y, w, h) = validated_crop(image, None)?;
+    let mut sum = [0u64; 3];
+    let mut squares = [0u64; 3];
+    let mut colors = [0u32; TRACKED_COLOR_LIMIT];
+    let mut distinct = 0usize;
     for row in y..y + h {
         cancel(caller)?;
         for pixel in image.rgba()[(row * width + x) * 4..(row * width + x + w) * 4]
             .as_chunks::<4>()
             .0
         {
-            colors.insert([pixel[0], pixel[1], pixel[2]]);
             for channel in 0..3 {
-                let value = f64::from(pixel[channel]);
+                let value = u64::from(pixel[channel]);
+                sum[channel] += value;
+                squares[channel] += value * value;
+            }
+            if distinct < TRACKED_COLOR_LIMIT {
+                let packed =
+                    (u32::from(pixel[0]) << 16) | (u32::from(pixel[1]) << 8) | u32::from(pixel[2]);
+                if !colors[..distinct].contains(&packed) {
+                    colors[distinct] = packed;
+                    distinct += 1;
+                }
+            }
+        }
+    }
+    let count =
+        f64::from(u32::try_from(w * h).expect("crop is bounded by 16384-square raster dimensions"));
+    let deviation = (0..3)
+        .map(|channel| {
+            let total = integer_f64(sum[channel]);
+            let square_total = integer_f64(squares[channel]);
+            ((square_total - total * total / count) / (count - 1.0).max(1.0))
+                .max(0.0)
+                .sqrt()
+        })
+        .sum::<f64>()
+        / 3.0;
+    Ok(FrameStatistics {
+        deviation,
+        distinct_colors: distinct,
+    })
+}
+
+fn crop_mean_max(
+    image: &dvda_image::raster::Raster,
+    crop: (usize, usize, usize, usize),
+    caller: &mut dyn Callbacks,
+) -> Result<(f64, f64), String> {
+    let (width, x, y, w, h) = validated_crop(image, Some(crop))?;
+    let mut sum = 0u64;
+    let mut maximum = 0u8;
+    for row in y..y + h {
+        cancel(caller)?;
+        for pixel in image.rgba()[(row * width + x) * 4..(row * width + x + w) * 4]
+            .as_chunks::<4>()
+            .0
+        {
+            for &value in &pixel[..3] {
+                sum += u64::from(value);
+                maximum = maximum.max(value);
+            }
+        }
+    }
+    let count =
+        f64::from(u32::try_from(w * h).expect("crop is bounded by 16384-square raster dimensions"));
+    Ok((integer_f64(sum) / (3.0 * count), f64::from(maximum)))
+}
+
+#[cfg(test)]
+fn stats(
+    image: &dvda_image::raster::Raster,
+    crop: Option<(usize, usize, usize, usize)>,
+    caller: &mut dyn Callbacks,
+) -> Result<[f64; 4], String> {
+    let (width, x, y, w, h) = validated_crop(image, crop)?;
+    let mut sum = [0u64; 3];
+    let mut squares = [0u64; 3];
+    let mut maximum = 0u8;
+    let mut colors = Vec::new();
+    for row in y..y + h {
+        cancel(caller)?;
+        for pixel in image.rgba()[(row * width + x) * 4..(row * width + x + w) * 4]
+            .as_chunks::<4>()
+            .0
+        {
+            let packed =
+                (u32::from(pixel[0]) << 16) | (u32::from(pixel[1]) << 8) | u32::from(pixel[2]);
+            if !colors.contains(&packed) {
+                colors.push(packed);
+            }
+            for channel in 0..3 {
+                let value = u64::from(pixel[channel]);
                 sum[channel] += value;
                 squares[channel] += value * value;
                 maximum = maximum.max(pixel[channel]);
@@ -377,10 +485,12 @@ fn stats(
     }
     let count =
         f64::from(u32::try_from(w * h).expect("crop is bounded by 16384-square raster dimensions"));
-    let mean = sum.iter().sum::<f64>() / (3.0 * count);
+    let mean = (0..3).map(|channel| integer_f64(sum[channel])).sum::<f64>() / (3.0 * count);
     let deviation = (0..3)
         .map(|channel| {
-            ((squares[channel] - sum[channel] * sum[channel] / count) / (count - 1.0).max(1.0))
+            let total = integer_f64(sum[channel]);
+            let square_total = integer_f64(squares[channel]);
+            ((square_total - total * total / count) / (count - 1.0).max(1.0))
                 .max(0.0)
                 .sqrt()
         })
@@ -504,15 +614,7 @@ pub fn verify_with_cache(
     fs::create_dir_all(&job.work_directory).map_err(|e| e.to_string())?;
     let work = Workspace(media::temporary_path(&job.work_directory.join("menu")));
     fs::create_dir(&work.0).map_err(|e| e.to_string())?;
-    let vob_path = work.0.join("menu.vob");
-    let mut writer = fs::File::create(&vob_path).map_err(|e| e.to_string())?;
-    let mut reader = formats::iso_file_chunks(iso, "AUDIO_TS/AUDIO_TS.VOB", 128 * 1024)?;
-    while let Some(data) = reader.next_chunk()? {
-        cancel(caller)?;
-        writer.write_all(&data).map_err(|e| e.to_string())?;
-    }
-    drop(writer);
-    let mut source = fs::File::open(vob_path).map_err(|e| e.to_string())?;
+    let vob_ranges = formats::iso_file_ranges(iso, "AUDIO_TS/AUDIO_TS.VOB", 128 * 1024)?;
     let index_pages = usize::try_from(
         expected
             .and_then(|v| v["index_pages"].as_u64())
@@ -541,7 +643,7 @@ pub fn verify_with_cache(
             )
             .to_string_lossy(),
         );
-        let image = decode_page(&mut source, &work.0, (start, end), job, caller)?;
+        let image = decode_page(&vob_ranges, &work.0, (start, end), job, caller)?;
         issues.extend(page_issues(&image, page, index_pages, albums, caller)?);
     }
     caller.progress(page_total as u64, page_total as u64);
@@ -549,7 +651,7 @@ pub fn verify_with_cache(
 }
 
 fn decode_page(
-    source: &mut fs::File,
+    source: &formats::IsoFileRanges,
     work: &Path,
     (start, end): (u32, u32),
     job: &Job,
@@ -558,21 +660,20 @@ fn decode_page(
     let input = work.join("page.vob");
     let output = work.join("frame.png");
     let mut file = fs::File::create(&input).map_err(|e| e.to_string())?;
-    source
-        .seek(SeekFrom::Start(u64::from(start) * 2048))
-        .map_err(|e| e.to_string())?;
-    let mut remaining = (u64::from(end) - u64::from(start) + 1) * 2048;
-    let mut buffer = vec![0; 128 * 1024];
-    while remaining > 0 {
+    let first_sector = u64::from(start);
+    let sector_count = u64::from(end)
+        .checked_sub(first_sector)
+        .and_then(|count| count.checked_add(1))
+        .ok_or("ISO range overflow")?;
+    let range_start = first_sector.checked_mul(2048).ok_or("ISO range overflow")?;
+    let range_length = sector_count.checked_mul(2048).ok_or("ISO range overflow")?;
+    let mut range = source.range(range_start, range_length)?;
+    while !range.is_empty() {
         cancel(caller)?;
-        let count = usize::try_from(remaining.min(buffer.len() as u64))
-            .expect("chunk byte count is bounded by the buffer length");
-        source
-            .read_exact(&mut buffer[..count])
-            .map_err(|e| e.to_string())?;
-        file.write_all(&buffer[..count])
-            .map_err(|e| e.to_string())?;
-        remaining -= count as u64;
+        let Some(data) = range.next_chunk()? else {
+            break;
+        };
+        file.write_all(&data).map_err(|e| e.to_string())?;
     }
     drop(file);
     let result = media::execute(
@@ -612,12 +713,12 @@ fn page_issues(
     caller: &mut dyn Callbacks,
 ) -> Result<Vec<Value>, String> {
     let mut issues = Vec::new();
-    let frame = stats(image, None, caller)?;
+    let frame = frame_statistics(image, caller)?;
     let height = image.dimensions().height() as usize;
     if !matches!(height, 480 | 576) {
         return Err("Invalid menu frame statistics".into());
     }
-    if frame[2] <= 1.0 || frame[3] <= 50.0 {
+    if frame.is_near_solid() {
         issues.push(issue(
             "MENU_FRAME_NEAR_SOLID",
             format!("Menu page {} is nearly solid", page + 1),
@@ -642,11 +743,11 @@ fn page_issues(
                     2,
                 ),
             ] {
-                let value = stats(image, Some(crop), caller)?;
+                let (mean, maximum) = crop_mean_max(image, crop, caller)?;
                 let bad = match kind {
-                    0 => value[0] > 160.0,
-                    1 => value[0] <= 3.0,
-                    _ => value[1] <= 200.0 || value[0] > 200.0,
+                    0 => mean > 160.0,
+                    1 => mean <= 3.0,
+                    _ => maximum <= 200.0 || mean > 200.0,
                 };
                 if bad {
                     issues.push(issue(
@@ -663,6 +764,37 @@ fn page_issues(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct TestCallbacks(bool);
+    impl Callbacks for TestCallbacks {
+        fn emit(&mut self, _: i32, _: &str) {}
+        fn cancelled(&mut self) -> bool {
+            self.0
+        }
+    }
+
+    fn color_raster(columns: usize, height: usize) -> dvda_image::raster::Raster {
+        let mut rgba = Vec::with_capacity(columns * height * 4);
+        for _ in 0..height {
+            for index in 0..columns {
+                let color = [
+                    u8::try_from(index * 5).unwrap(),
+                    u8::try_from(columns - index).unwrap(),
+                    u8::try_from(index * 3 % 256).unwrap(),
+                ];
+                rgba.extend_from_slice(&[color[0], color[1], color[2], 255]);
+            }
+        }
+        dvda_image::raster::Raster::from_rgba(
+            dvda_image::geometry::Dimensions::new(
+                u32::try_from(columns).unwrap(),
+                u32::try_from(height).unwrap(),
+            )
+            .unwrap(),
+            rgba,
+        )
+        .unwrap()
+    }
 
     #[test]
     fn rust_statistics_preserve_channel_mean_sample_deviation_and_crop() {
@@ -945,5 +1077,133 @@ mod tests {
         assert!(ranges(&amg[..6500], 40960).is_err());
         amg[a + 0x9d] = 3;
         assert_eq!(ranges(&amg, 40960).unwrap_err(), "AMG_NEXT_MENU_INVALID");
+    }
+
+    #[test]
+    fn bounded_distinct_color_count_flags_fifty_but_not_fifty_one_colors() {
+        let mut caller = TestCallbacks(false);
+        let fifty = color_raster(50, 480);
+        let statistics = frame_statistics(&fifty, &mut caller).unwrap();
+        assert_eq!(statistics.distinct_colors, 50);
+        assert!(statistics.is_near_solid());
+        let issues = page_issues(&fifty, 0, 0, 0, &mut caller).unwrap();
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0]["Code"], "MENU_FRAME_NEAR_SOLID");
+
+        let fifty_one = color_raster(51, 480);
+        let statistics = frame_statistics(&fifty_one, &mut caller).unwrap();
+        assert_eq!(statistics.distinct_colors, 51);
+        assert!(statistics.deviation > 1.0);
+        assert!(!statistics.is_near_solid());
+        let issues = page_issues(&fifty_one, 0, 0, 0, &mut caller).unwrap();
+        assert_eq!(issues.len(), 0);
+    }
+
+    #[test]
+    fn crop_mean_max_matches_stats_and_rejects_the_same_invalid_crops() {
+        let image = color_raster(3, 2);
+        let mut caller = TestCallbacks(false);
+        for crop in [(0, 0, 3, 2), (1, 0, 2, 1), (2, 1, 1, 1), (0, 0, 1, 2)] {
+            let expected = stats(&image, Some(crop), &mut caller).unwrap();
+            let (mean, maximum) = crop_mean_max(&image, crop, &mut caller).unwrap();
+            assert_eq!(mean.to_bits(), expected[0].to_bits());
+            assert_eq!(maximum.to_bits(), expected[1].to_bits());
+        }
+        for crop in [
+            (usize::MAX, 0, 1, 1),
+            (0, 0, 0, 1),
+            (0, 0, 1, 0),
+            (2, 0, 2, 1),
+            (0, 1, 1, 2),
+        ] {
+            let expected = stats(&image, Some(crop), &mut caller).unwrap_err();
+            assert_eq!(
+                crop_mean_max(&image, crop, &mut caller).unwrap_err(),
+                expected
+            );
+        }
+    }
+
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn iso_record(name: &[u8], lba: u32, size: u32, directory: bool) -> Vec<u8> {
+        let mut data = vec![0; 33 + name.len() + usize::from(name.len().is_multiple_of(2))];
+        data[0] = u8::try_from(data.len()).unwrap();
+        data[2..6].copy_from_slice(&lba.to_le_bytes());
+        data[6..10].copy_from_slice(&lba.to_be_bytes());
+        data[10..14].copy_from_slice(&size.to_le_bytes());
+        data[14..18].copy_from_slice(&size.to_be_bytes());
+        data[25] = if directory { 2 } else { 0 };
+        data[32] = u8::try_from(name.len()).unwrap();
+        data[33..33 + name.len()].copy_from_slice(name);
+        data
+    }
+
+    fn write_range_iso(path: &Path) {
+        let mut bytes = vec![0u8; 30 * 2048];
+        let pvd = &mut bytes[16 * 2048..17 * 2048];
+        pvd[0] = 1;
+        pvd[1..6].copy_from_slice(b"CD001");
+        pvd[6] = 1;
+        pvd[128..130].copy_from_slice(&2048u16.to_le_bytes());
+        pvd[130..132].copy_from_slice(&2048u16.to_be_bytes());
+        pvd[156..190].copy_from_slice(&iso_record(&[0], 20, 2048, true));
+        let root = [
+            iso_record(&[0], 20, 2048, true),
+            iso_record(&[1], 20, 2048, true),
+            iso_record(b"AUDIO_TS", 21, 2048, true),
+        ]
+        .concat();
+        bytes[20 * 2048..20 * 2048 + root.len()].copy_from_slice(&root);
+        let audio = [
+            iso_record(&[0], 21, 2048, true),
+            iso_record(&[1], 20, 2048, true),
+            iso_record(b"AUDIO_TS.VOB;1", 22, 6 * 2048, false),
+        ]
+        .concat();
+        bytes[21 * 2048..21 * 2048 + audio.len()].copy_from_slice(&audio);
+        for (offset, byte) in bytes[22 * 2048..28 * 2048].iter_mut().enumerate() {
+            *byte = u8::try_from((offset * 31 + 7) % 256).unwrap();
+        }
+        fs::write(path, &bytes).unwrap();
+    }
+
+    #[test]
+    fn direct_iso_ranges_match_full_file_chunks_and_reject_out_of_bounds() {
+        let scratch =
+            Scratch(std::env::temp_dir().join(format!("dvda-menu-range-{}", std::process::id())));
+        fs::create_dir_all(&scratch.0).unwrap();
+        let path = scratch.0.join("menu.iso");
+        write_range_iso(&path);
+        let mut full = Vec::new();
+        let mut chunks = formats::iso_file_chunks(&path, "AUDIO_TS/AUDIO_TS.VOB", 2048).unwrap();
+        while let Some(chunk) = chunks.next_chunk().unwrap() {
+            full.extend(chunk);
+        }
+        assert_eq!(full.len(), 6 * 2048);
+        let ranges = formats::iso_file_ranges(&path, "AUDIO_TS/AUDIO_TS.VOB", 2048).unwrap();
+        assert_eq!(ranges.len(), u64::try_from(full.len()).unwrap());
+        for (start_sector, sector_count) in [(0usize, 1usize), (1, 2), (3, 2), (5, 1), (0, 6)] {
+            let start = u64::try_from(start_sector * 2048).unwrap();
+            let length = u64::try_from(sector_count * 2048).unwrap();
+            let mut range = ranges.range(start, length).unwrap();
+            let mut actual = Vec::new();
+            while let Some(chunk) = range.next_chunk().unwrap() {
+                actual.extend(chunk);
+            }
+            let begin = start_sector * 2048;
+            assert_eq!(actual, full[begin..begin + sector_count * 2048]);
+        }
+        let Err(error) = ranges.range(5 * 2048, 2 * 2048) else {
+            panic!("expected out-of-range ISO extent error");
+        };
+        assert_eq!(error, "failed to fill whole buffer");
+        assert!(ranges.range(7 * 2048, 2048).is_err());
+        assert!(ranges.range(u64::MAX, 1).is_err());
     }
 }

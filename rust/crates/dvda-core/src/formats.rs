@@ -380,6 +380,31 @@ impl IsoMetadataCache {
     }
 }
 
+struct IsoFileLocation {
+    source: IsoSource,
+    offset: u64,
+    size: u64,
+}
+
+fn locate_iso_file(path: &Path, inner_path: &str) -> Result<IsoFileLocation, String> {
+    let path = path.to_string_lossy();
+    let source = IsoSource::open(&path)?;
+    let info = parse_iso_info(&path, &source)?;
+    let entry = iso_lookup(&source, &info, inner_path)?;
+    if entry.is_directory {
+        return Err(format!("ISO entry is a directory: {inner_path}"));
+    }
+    if entry.is_multi_extent {
+        return Err(format!("ISO entry is multi-extent: {inner_path}"));
+    }
+    let offset = iso_data_offset(&info, &entry)?;
+    Ok(IsoFileLocation {
+        source,
+        offset,
+        size: u64::from(entry.size),
+    })
+}
+
 /// A bounded, sector-aligned reader for one ISO9660 file.
 pub struct IsoFileChunks {
     source: IsoSource,
@@ -389,6 +414,87 @@ pub struct IsoFileChunks {
 }
 
 impl IsoFileChunks {
+    /// # Errors
+    /// Returns an error on ISO read failure, a short read relative to the
+    /// directory-declared size, or chunk-size/offset overflow.
+    pub fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, String> {
+        if self.remaining == 0 {
+            return Ok(None);
+        }
+        let count = self
+            .remaining
+            .min(self.chunk_size as u64)
+            .try_into()
+            .map_err(|_| "ISO chunk size overflow")?;
+        let bytes = self.source.read_at(self.offset, count)?;
+        if bytes.len() != count {
+            return Err("ISO file ended before its directory-declared size".into());
+        }
+        self.offset = self
+            .offset
+            .checked_add(count as u64)
+            .ok_or("ISO file offset overflow")?;
+        self.remaining -= count as u64;
+        Ok(Some(bytes))
+    }
+}
+
+/// A bounded, sector-aligned reader over byte ranges of one ISO9660 file.
+pub struct IsoFileRanges {
+    source: IsoSource,
+    offset: u64,
+    size: u64,
+    chunk_size: usize,
+}
+
+impl IsoFileRanges {
+    /// Returns the directory-declared file length in bytes.
+    #[must_use]
+    pub const fn len(&self) -> u64 {
+        self.size
+    }
+
+    /// Returns whether the directory-declared file length is zero.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.size == 0
+    }
+
+    /// Creates a chunk reader for `[start, start + length)` bytes of the file.
+    ///
+    /// # Errors
+    /// Returns an error if the byte range overflows or extends beyond the
+    /// directory-declared file length.
+    pub fn range(&self, start: u64, length: u64) -> Result<IsoFileRange<'_>, String> {
+        let end = start.checked_add(length).ok_or("ISO range overflow")?;
+        if end > self.size {
+            return Err("failed to fill whole buffer".into());
+        }
+        let offset = self.offset.checked_add(start).ok_or("ISO range overflow")?;
+        Ok(IsoFileRange {
+            source: &self.source,
+            offset,
+            remaining: length,
+            chunk_size: self.chunk_size,
+        })
+    }
+}
+
+/// A bounded chunk reader over one byte range of an ISO9660 file.
+pub struct IsoFileRange<'a> {
+    source: &'a IsoSource,
+    offset: u64,
+    remaining: u64,
+    chunk_size: usize,
+}
+
+impl IsoFileRange<'_> {
+    /// Returns whether all bytes in the requested range have been read.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.remaining == 0
+    }
+
     /// # Errors
     /// Returns an error on ISO read failure, a short read relative to the
     /// directory-declared size, or chunk-size/offset overflow.
@@ -443,20 +549,42 @@ pub fn iso_file_chunks(
     if chunk_size == 0 || !chunk_size.is_multiple_of(2048) {
         return Err("ISO chunk size must be a non-zero multiple of 2048".into());
     }
-    let source = IsoSource::open(&path.to_string_lossy())?;
-    let info = parse_iso_info(&path.to_string_lossy(), &source)?;
-    let entry = iso_lookup(&source, &info, inner_path)?;
-    if entry.is_directory {
-        return Err(format!("ISO entry is a directory: {inner_path}"));
-    }
-    if entry.is_multi_extent {
-        return Err(format!("ISO entry is multi-extent: {inner_path}"));
-    }
-    let offset = iso_data_offset(&info, &entry)?;
+    let location = locate_iso_file(path, inner_path)?;
     Ok(IsoFileChunks {
-        source,
-        offset,
-        remaining: u64::from(entry.size),
+        source: location.source,
+        offset: location.offset,
+        remaining: location.size,
+        chunk_size,
+    })
+}
+
+/// Resolves one single-extent ISO9660 file once for repeated byte-range reads.
+///
+/// # Errors
+/// Rejects a zero or non-sector-aligned chunk size and propagates ISO open,
+/// parse, lookup, directory, multi-extent, and data-offset errors like
+/// [`iso_file_chunks`]. Also rejects a directory-declared file extent that
+/// extends past the end of the ISO image.
+pub fn iso_file_ranges(
+    path: &Path,
+    inner_path: &str,
+    chunk_size: usize,
+) -> Result<IsoFileRanges, String> {
+    if chunk_size == 0 || !chunk_size.is_multiple_of(2048) {
+        return Err("ISO chunk size must be a non-zero multiple of 2048".into());
+    }
+    let location = locate_iso_file(path, inner_path)?;
+    let end = location
+        .offset
+        .checked_add(location.size)
+        .ok_or("ISO file extent overflow")?;
+    if location.size > 0 && end > location.source.length {
+        return Err("ISO file ended before its directory-declared size".into());
+    }
+    Ok(IsoFileRanges {
+        source: location.source,
+        offset: location.offset,
+        size: location.size,
         chunk_size,
     })
 }

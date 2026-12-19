@@ -2,7 +2,7 @@
 use crate::{Callbacks, Silent};
 use std::{
     fs::File,
-    io::{BufReader, Read, Seek, SeekFrom},
+    io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
     path::Path,
 };
 
@@ -298,16 +298,32 @@ fn mlp_sync_crc(data: &[u8]) -> u16 {
     crc
 }
 
+fn skip_exact(input: &mut impl BufRead, mut count: usize) -> io::Result<()> {
+    while count > 0 {
+        let available = input.fill_buf()?;
+        if available.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "failed to fill whole buffer",
+            ));
+        }
+        let step = available.len().min(count);
+        input.consume(step);
+        count -= step;
+    }
+    Ok(())
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "Keep MLP frame/CRC validation and access-unit scheduling in input order"
 )]
 fn mlp(
-    input: &mut (impl Read + Seek),
+    input: &mut impl BufRead,
     size: u64,
     callbacks: &mut dyn Callbacks,
 ) -> Result<AudioInfo, String> {
-    let mut packet = vec![0; 8190];
+    let mut packet = [0u8; 40];
     let mut position = 0;
     let mut count = 0u64;
     let mut samples = 0u64;
@@ -328,9 +344,14 @@ fn mlp(
         if length < 6 || position + length as u64 > size {
             return Err("Invalid/truncated MLP access unit".into());
         }
+        let head = length.min(packet.len());
         input
-            .read_exact(&mut packet[4..length])
+            .read_exact(&mut packet[4..head])
             .map_err(|e| e.to_string())?;
+        let skip = length - head;
+        if skip > 0 {
+            skip_exact(input, skip).map_err(|e| e.to_string())?;
+        }
         let major = length >= 32 && packet[4..8] == [0xf8, 0x72, 0x6f, 0xbb];
         if major {
             let crc = mlp_sync_crc(&packet[4..28])
@@ -505,6 +526,55 @@ pub(crate) fn append_pcm_pair(input: &[u8], bits: u8, channels: u8, output: &mut
     output.extend_from_slice(&packed[..len]);
 }
 
+fn pack_permuted<const IN: usize>(input: &[u8], output: &mut Vec<u8>, permutation: &[usize]) {
+    let start = output.len();
+    output.resize(start + input.len(), 0);
+    let tail = &mut output[start..];
+    for (source, target) in input
+        .as_chunks::<IN>()
+        .0
+        .iter()
+        .zip(tail.as_chunks_mut::<IN>().0.iter_mut())
+    {
+        for (slot, &index) in permutation.iter().enumerate() {
+            target[slot] = source[index];
+        }
+    }
+}
+
+fn pack20<const CHANNELS: usize, const IN: usize, const OUT: usize>(
+    input: &[u8],
+    output: &mut Vec<u8>,
+) {
+    let permutation = PERM24[CHANNELS - 1];
+    let group2 = [0, 0, 1, 2, 2, 2][CHANNELS - 1];
+    let start = output.len();
+    output.resize(start + input.len() / IN * OUT, 0);
+    let tail = &mut output[start..];
+    for (source, target) in input
+        .as_chunks::<IN>()
+        .0
+        .iter()
+        .zip(tail.as_chunks_mut::<OUT>().0.iter_mut())
+    {
+        let mut len = 0;
+        let mut position = 0;
+        for group in [group2, CHANNELS - group2] {
+            let high = group * 4;
+            let indices = &permutation[position..position + group * 6];
+            for &index in &indices[..high] {
+                target[len] = source[index];
+                len += 1;
+            }
+            for pair in indices[high..].as_chunks::<2>().0 {
+                target[len] = (source[pair[0]] & 0xf0) | (source[pair[1]] >> 4);
+                len += 1;
+            }
+            position += group * 6;
+        }
+    }
+}
+
 /// Append zero or more complete PCM sample pairs into the author's big-endian
 /// channel order.
 ///
@@ -535,6 +605,17 @@ pub(crate) fn append_pcm_pairs(input: &[u8], bits: u8, channels: u8, output: &mu
                 *target = [source[1], source[0]];
             }
         }
+        (16, 3) => pack_permuted::<12>(input, output, PERM16[2]),
+        (16, 4) => pack_permuted::<16>(input, output, PERM16[3]),
+        (16, 5) => pack_permuted::<20>(input, output, PERM16[4]),
+        (16, 6) => pack_permuted::<24>(input, output, PERM16[5]),
+        (20, 1) => pack20::<1, 6, 5>(input, output),
+        (20, 2) => pack20::<2, 12, 10>(input, output),
+        (20, 3) => pack20::<3, 18, 15>(input, output),
+        (20, 4) => pack20::<4, 24, 20>(input, output),
+        (20, 5) => pack20::<5, 30, 25>(input, output),
+        (20, 6) => pack20::<6, 36, 30>(input, output),
+        (24, 1) => pack_permuted::<6>(input, output, PERM24[0]),
         (24, 2) => {
             let start = output.len();
             output.resize(start + input.len(), 0);
@@ -549,17 +630,11 @@ pub(crate) fn append_pcm_pairs(input: &[u8], bits: u8, channels: u8, output: &mu
                 *target = [b2, b1, b5, b4, b8, b7, b11, b10, b0, b3, b6, b9];
             }
         }
-        _ => {
-            let packed_pair_len = if bits == 20 {
-                usize::from(channels) * 5
-            } else {
-                pair_in_bytes
-            };
-            output.reserve(input.len() / pair_in_bytes * packed_pair_len);
-            for pair in input.chunks_exact(pair_in_bytes) {
-                append_pcm_pair(pair, bits, channels, output);
-            }
-        }
+        (24, 3) => pack_permuted::<18>(input, output, PERM24[2]),
+        (24, 4) => pack_permuted::<24>(input, output, PERM24[3]),
+        (24, 5) => pack_permuted::<30>(input, output, PERM24[4]),
+        (24, 6) => pack_permuted::<36>(input, output, PERM24[5]),
+        _ => unreachable!("validated LPCM packing format"),
     }
 }
 
@@ -600,6 +675,35 @@ mod tests {
             let parity = packet[..4]
                 .iter()
                 .chain(&packet[header..])
+                .fold(0u8, |a, b| a ^ b);
+            packet[0] |= (((parity >> 4) ^ parity) ^ 15) << 4;
+            result.extend(packet);
+        }
+        result
+    }
+
+    fn stream_with_lengths(rate_code: u8, arrivals: &[u16], lengths: &[usize]) -> Vec<u8> {
+        let mut result = Vec::new();
+        for (index, (arrival, &length)) in arrivals.iter().zip(lengths).enumerate() {
+            let major = index == 0;
+            let mut packet = vec![0u8; length];
+            let half = u16::try_from(length / 2).unwrap();
+            packet[..2].copy_from_slice(&half.to_be_bytes());
+            packet[2..4].copy_from_slice(&arrival.to_be_bytes());
+            let header = if major {
+                packet[4..8].copy_from_slice(&[0xf8, 0x72, 0x6f, 0xbb]);
+                packet[9] = rate_code << 4;
+                packet[11] = 12;
+                packet[20] = 0x10;
+                let crc = mlp_sync_crc(&packet[4..28]);
+                packet[30..32].copy_from_slice(&crc.to_be_bytes());
+                32
+            } else {
+                4
+            };
+            let parity = packet[..4]
+                .iter()
+                .chain(&packet[header..header + 2])
                 .fold(0u8, |a, b| a ^ b);
             packet[0] |= (((parity >> 4) ^ parity) ^ 15) << 4;
             result.extend(packet);
@@ -655,6 +759,40 @@ mod tests {
     }
 
     #[test]
+    fn mlp_large_au_bodies_are_skipped_and_truncation_still_fails() {
+        let bytes = stream_with_lengths(1, &[0, 40, 80, 120], &[150, 100, 102, 6]);
+        let info = mlp(&mut Cursor::new(&bytes), bytes.len() as u64, &mut Silent).unwrap();
+        assert_eq!(info.samples, 4 * 80);
+
+        let large_final = stream_with_lengths(1, &[0, 40], &[150, 200]);
+        let info = mlp(
+            &mut Cursor::new(&large_final),
+            large_final.len() as u64,
+            &mut Silent,
+        )
+        .unwrap();
+        assert_eq!(info.samples, 2 * 80);
+
+        let truncated = &large_final[..large_final.len() - 1];
+        assert!(
+            mlp(
+                &mut Cursor::new(truncated),
+                large_final.len() as u64,
+                &mut Silent
+            )
+            .is_err()
+        );
+        assert!(
+            mlp(
+                &mut Cursor::new(truncated),
+                truncated.len() as u64,
+                &mut Silent
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
     fn mlp_arrival_corruption_still_fails_header_parity() {
         let mut bytes = stream(1, &[65454, 0, 80]);
         bytes[36] ^= 1;
@@ -685,6 +823,29 @@ mod tests {
         assert_eq!(mlp_sync_crc(&pattern), bit_crc(&pattern));
         let single: Vec<u8> = (0..=u8::MAX).collect();
         assert_eq!(mlp_sync_crc(&single), bit_crc(&single));
+    }
+
+    #[test]
+    fn batched_pcm_packing_matches_pair_reference_for_all_geometries() {
+        for bits in [16u8, 20, 24] {
+            for channels in 1u8..=6 {
+                let width = if bits == 16 { 2 } else { 3 };
+                let pair_in_bytes = 2 * usize::from(channels) * width;
+                let pairs = 9usize;
+                let input: Vec<u8> = (0..pairs * pair_in_bytes)
+                    .map(|index| u8::try_from((index * 73 + index / 97 + 19) % 256).unwrap())
+                    .collect();
+                let mut expected = Vec::new();
+                for pair in input.chunks_exact(pair_in_bytes) {
+                    append_pcm_pair(pair, bits, channels, &mut expected);
+                }
+                let mut actual = vec![0x7cu8; 5];
+                let mut reference = actual.clone();
+                append_pcm_pairs(&input, bits, channels, &mut actual);
+                reference.extend_from_slice(&expected);
+                assert_eq!(actual, reference, "{bits}b/{channels}ch");
+            }
+        }
     }
 
     #[test]

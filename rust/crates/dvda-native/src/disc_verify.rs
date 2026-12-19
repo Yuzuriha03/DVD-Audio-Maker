@@ -227,11 +227,12 @@ impl<'a> Compare<'a> {
                     &data[..n],
                     &self.scratch[..n],
                 )?;
-            } else if let Some(i) = data[..n]
-                .iter()
-                .zip(&self.scratch[..n])
-                .position(|(a, b)| a != b)
-            {
+            } else if data[..n] != self.scratch[..n] {
+                let i = data[..n]
+                    .iter()
+                    .zip(&self.scratch[..n])
+                    .position(|(a, b)| a != b)
+                    .unwrap_or(0);
                 self.result.offset = self.offset + i as u64;
                 return Err(-5);
             }
@@ -260,30 +261,49 @@ impl<'a> Compare<'a> {
         actual: &[u8],
         expected: &[u8],
     ) -> Result<(), i32> {
-        coded_buffers[0].extend(actual);
-        coded_buffers[1].extend(expected);
+        let mut actual = actual;
+        let mut expected = expected;
         loop {
+            // Zero-copy fast path: compare complete AUs in place while no carry-over
+            // from a previous PES packet is pending.
+            if coded_buffers.iter().all(VecDeque::is_empty) {
+                while actual.len() >= 4 && expected.len() >= 4 {
+                    let length = coded_unit_length([actual[0], actual[1]]);
+                    if length != coded_unit_length([expected[0], expected[1]]) || length < 8 {
+                        return Err(-5);
+                    }
+                    if actual.len() < length || expected.len() < length {
+                        break;
+                    }
+                    compare_coded_units(&actual[..length], &expected[..length], substreams)?;
+                    actual = &actual[length..];
+                    expected = &expected[length..];
+                }
+                if actual.is_empty() && expected.is_empty() {
+                    return Ok(());
+                }
+            }
+            // Boundary path: finish at most one AU spanning a packet boundary.
+            fill_coded_buffers(coded_buffers, &mut actual, &mut expected, 4);
             if coded_buffers.iter().any(|b| b.len() < 4) {
                 return Ok(());
             }
-            let lengths = coded_buffers
+            let headers = coded_buffers
                 .each_ref()
-                .map(|b| ((usize::from(b[0]) << 8 | usize::from(b[1])) & 0xfff) * 2);
-            if lengths[0] != lengths[1] || lengths[0] < 8 {
+                .map(|b| coded_unit_length([b[0], b[1]]));
+            if headers[0] != headers[1] || headers[0] < 8 {
                 return Err(-5);
             }
-            let length = lengths[0];
+            let length = headers[0];
+            fill_coded_buffers(coded_buffers, &mut actual, &mut expected, length);
             if coded_buffers.iter().any(|b| b.len() < length) {
                 return Ok(());
             }
             for (i, unit) in coded_units.iter_mut().enumerate() {
                 unit.clear();
                 unit.extend(coded_buffers[i].drain(..length));
-                normalize_mlp_unit(unit, &mut substreams[i])?;
             }
-            if coded_units[0] != coded_units[1] {
-                return Err(-5);
-            }
+            compare_coded_units(&coded_units[0], &coded_units[1], substreams)?;
         }
     }
     fn sector(&mut self, s: &[u8]) -> Result<(), i32> {
@@ -313,9 +333,26 @@ impl<'a> Compare<'a> {
     }
 }
 
+fn coded_unit_length(header: [u8; 2]) -> usize {
+    ((usize::from(header[0]) << 8 | usize::from(header[1])) & 0xfff) * 2
+}
+
+fn fill_coded_buffers<'a>(
+    buffers: &mut [VecDeque<u8>; 2],
+    actual: &mut &'a [u8],
+    expected: &mut &'a [u8],
+    target: usize,
+) {
+    for (buffer, data) in buffers.iter_mut().zip([actual, expected]) {
+        let take = target.saturating_sub(buffer.len()).min(data.len());
+        buffer.extend(&data[..take]);
+        *data = &data[take..];
+    }
+}
+
 // mlp-coded-v1-no-auxiliary-stamp: validate original parity before normalizing
 // only the first directory stamp and its dependent header parity bit in memory.
-fn normalize_mlp_unit(unit: &mut [u8], substreams: &mut Option<usize>) -> Result<(), i32> {
+fn validate_mlp_unit(unit: &[u8], substreams: &mut Option<usize>) -> Result<(usize, u8, u8), i32> {
     let directory = if unit[4..8] == [0xf8, 0x72, 0x6f, 0xbb] {
         if unit.len() < 34 {
             return Err(-8);
@@ -347,9 +384,37 @@ fn normalize_mlp_unit(unit: &mut [u8], substreams: &mut Option<usize>) -> Result
         return Err(-8);
     }
     let stamp = unit[directory] & 0x10;
-    unit[directory] &= 0xef;
-    unit[0] ^= stamp;
-    Ok(())
+    Ok((directory, unit[0] ^ stamp, unit[directory] & 0xef))
+}
+
+fn compare_coded_units(
+    actual: &[u8],
+    expected: &[u8],
+    substreams: &mut [Option<usize>; 2],
+) -> Result<(), i32> {
+    // Error precedence matches the original streaming loop: actual validation runs
+    // first, then expected validation, and only then the normalized comparison.
+    // Both units are validated even when their raw bytes are identical.
+    let (directory_actual, byte0_actual, dirbyte_actual) =
+        validate_mlp_unit(actual, &mut substreams[0])?;
+    let (directory_expected, byte0_expected, dirbyte_expected) =
+        validate_mlp_unit(expected, &mut substreams[1])?;
+    // A differing directory layout can never normalize equal. The short layout
+    // (directory 4) clears bit 0x10 of byte 4 (`& 0xef`), while the major-sync
+    // layout (directory 32) leaves byte 4 untouched as 0xf8, which has bit 0x10
+    // set. Byte 4 therefore always differs.
+    if directory_actual != directory_expected {
+        return Err(-5);
+    }
+    if byte0_actual == byte0_expected
+        && dirbyte_actual == dirbyte_expected
+        && actual[1..directory_actual] == expected[1..directory_actual]
+        && actual[directory_actual + 1..] == expected[directory_actual + 1..]
+    {
+        Ok(())
+    } else {
+        Err(-5)
+    }
 }
 
 fn be16(s: &[u8]) -> usize {
@@ -1006,6 +1071,189 @@ mod tests {
                 .verify_mlp_coded(&sources, [Ok(mlp(&original[..35]))].into_iter())
                 .is_err()
         );
+    }
+    fn coded_parity(value: usize) -> u8 {
+        let mut value = value;
+        let mut parity = 15;
+        while value != 0 {
+            parity ^= value & 15;
+            value >>= 4;
+        }
+        u8::try_from(parity).unwrap() << 4
+    }
+    fn coded_major_unit(length: usize, body: u8) -> Vec<u8> {
+        let mut unit = vec![body; length];
+        unit[..2].copy_from_slice(&u16::try_from(length / 2).unwrap().to_be_bytes());
+        unit[2] = 0;
+        unit[3] = 0;
+        unit[4..8].copy_from_slice(&[0xf8, 0x72, 0x6f, 0xbb]);
+        unit[20] = 0x10;
+        unit[32] = 0;
+        unit[33] = 0;
+        let value = (be16(&unit) & 0xfff) ^ be16(&unit[2..]) ^ be16(&unit[32..]);
+        unit[0] = coded_parity(value) | (unit[0] & 0x0f);
+        unit
+    }
+    fn flip_first_stamp(unit: &mut [u8]) {
+        unit[32] ^= 0x10;
+        unit[0] ^= 0x10;
+    }
+    fn verify_coded_packets(stream: &[u8], packets: &[Vec<u8>]) -> Result<ResultInfo, String> {
+        let source = Fixture::new(stream);
+        NativeDiscVerifier.verify_mlp_coded(
+            std::slice::from_ref(&source.0),
+            packets.iter().cloned().map(Ok),
+        )
+    }
+    #[test]
+    fn raw_mlp_mismatch_offsets() {
+        let data: Vec<u8> = (0..128u8).collect();
+        let source = Fixture::new(&data);
+        let sources = [source.0.clone()];
+        for index in [0usize, 63, 127] {
+            let mut payload = data.clone();
+            payload[index] ^= 0xff;
+            let mut compare = Compare::new(&sources);
+            assert_eq!(compare.consume(&payload), Err(-5));
+            assert_eq!(compare.result.offset, index as u64);
+        }
+        let mut payload = data.clone();
+        payload[70] ^= 1;
+        let mut compare = Compare::new(&sources);
+        assert_eq!(compare.consume(&payload[..64]), Ok(()));
+        assert_eq!(compare.consume(&payload[64..]), Err(-5));
+        assert_eq!(compare.result.offset, 70);
+    }
+    #[test]
+    fn coded_contiguous_aus_in_one_pes_packet() {
+        let first = coded_major_unit(36, 0x11);
+        let second = coded_major_unit(36, 0x22);
+        let mut stream = first.clone();
+        stream.extend_from_slice(&second);
+        assert_eq!(
+            verify_coded_packets(&stream, &[mlp(&stream)])
+                .unwrap()
+                .bytes,
+            72
+        );
+
+        let mut stamped_first = first;
+        flip_first_stamp(&mut stamped_first);
+        let mut stamped_second = second;
+        flip_first_stamp(&mut stamped_second);
+        let mut stamped = stamped_first;
+        stamped.extend_from_slice(&stamped_second);
+        assert_eq!(
+            verify_coded_packets(&stream, &[mlp(&stamped)])
+                .unwrap()
+                .bytes,
+            72
+        );
+    }
+    #[test]
+    fn coded_identical_invalid_parity_is_rejected() {
+        let mut stream = coded_major_unit(36, 0x33);
+        stream[0] ^= 0x10;
+        let source = Fixture::new(&stream);
+        let sources = [source.0.clone()];
+        let verifier = NativeDiscVerifier;
+        assert!(
+            verifier
+                .verify_mlp(&sources, [Ok(stream.clone())].into_iter())
+                .is_ok()
+        );
+        let error = verifier
+            .verify_mlp_coded(&sources, [Ok(stream)].into_iter())
+            .unwrap_err();
+        assert!(error.contains("status -8"), "{error}");
+    }
+    #[test]
+    fn coded_mismatch_locations_return_minus_five() {
+        let base = coded_major_unit(36, 0x5a);
+        let expect_mismatch = |mutated: &[u8]| {
+            let error = verify_coded_packets(&base, &[mlp(mutated)]).unwrap_err();
+            assert!(error.contains("status -5"), "{error}");
+        };
+
+        // Byte 0 parity bit changed; byte 2 compensates parity (nibble XOR 0x02)
+        // so both AUs remain parity-valid.
+        let mut byte0 = base.clone();
+        byte0[2] ^= 0x02;
+        byte0[0] ^= 0x20;
+        expect_mismatch(&byte0);
+
+        // Byte 0 length nibble changed, so the declared AU lengths differ.
+        let mut length_nibble = base.clone();
+        length_nibble[0] ^= 0x01;
+        expect_mismatch(&length_nibble);
+
+        // Byte in 1..directory changed; delta 0x11 has a zero nibble XOR, so the
+        // header parity is unchanged.
+        let mut header = base.clone();
+        header[2] ^= 0x11;
+        expect_mismatch(&header);
+
+        // Directory byte changed in non-stamp bits; delta 0x22 has a zero nibble
+        // XOR in the 16-bit directory entry, preserving header parity.
+        let mut directory = base.clone();
+        directory[32] ^= 0x22;
+        expect_mismatch(&directory);
+
+        // Body byte after the directory.
+        let mut body = base.clone();
+        body[35] ^= 0x01;
+        expect_mismatch(&body);
+
+        // Declared AU length field differs between the two streams.
+        let mut length_field = base.clone();
+        length_field[1] ^= 0x02;
+        expect_mismatch(&length_field);
+    }
+    #[test]
+    fn coded_aus_split_across_pes_boundaries() {
+        let first = coded_major_unit(36, 0x01);
+        let second = coded_major_unit(36, 0x02);
+        let third = coded_major_unit(36, 0x03);
+        let mut stream = first.clone();
+        stream.extend_from_slice(&second);
+        stream.extend_from_slice(&third);
+        let packets = |payload: &[u8]| {
+            [
+                mlp(&payload[..9]),
+                mlp(&payload[9..46]),
+                mlp(&payload[46..]),
+            ]
+        };
+        assert_eq!(
+            verify_coded_packets(&stream, &packets(&stream))
+                .unwrap()
+                .bytes,
+            108
+        );
+
+        let mut stamped_first = first;
+        flip_first_stamp(&mut stamped_first);
+        let mut stamped = stamped_first;
+        stamped.extend_from_slice(&second);
+        stamped.extend_from_slice(&third);
+        assert_eq!(
+            verify_coded_packets(&stream, &packets(&stamped))
+                .unwrap()
+                .bytes,
+            108
+        );
+
+        // Mismatch inside the AU spanning the second packet boundary.
+        let mut boundary = stream.clone();
+        boundary[36 + 35] ^= 0x01;
+        let error = verify_coded_packets(&stream, &packets(&boundary)).unwrap_err();
+        assert!(error.contains("status -5"), "{error}");
+
+        // Mismatch in the AU after the boundary-spanning AU.
+        let mut trailing = stream.clone();
+        trailing[72 + 35] ^= 0x01;
+        let error = verify_coded_packets(&stream, &packets(&trailing)).unwrap_err();
+        assert!(error.contains("status -5"), "{error}");
     }
 
     #[test]
