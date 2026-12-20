@@ -654,14 +654,12 @@ fn finalize_legacy_in_place_rename_with_launcher(
         let _ = fs::rename(&target_backup, &old_backup);
         return false;
     }
-    match launch(desired_exe, profile_arg, language_arg) {
-        Ok(()) => true,
-        Err(_) => {
-            let _ = fs::rename(desired_exe, current_exe);
-            let _ = fs::rename(&target_backup, &old_backup);
-            false
-        }
+    if launch(desired_exe, profile_arg, language_arg).is_ok() {
+        return true;
     }
+    let _ = fs::rename(desired_exe, current_exe);
+    let _ = fs::rename(&target_backup, &old_backup);
+    false
 }
 
 struct StagedTempFile {
