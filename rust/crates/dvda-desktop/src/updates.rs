@@ -1,5 +1,5 @@
 use std::{
-    ffi::c_void,
+    ffi::{OsStr, c_void},
     fmt,
     fs::{self, File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
@@ -109,6 +109,7 @@ pub(crate) enum DownloadOutcome {
 pub(crate) struct StagedExecutable {
     pub(crate) file: TempFileGuard,
     pub(crate) target_exe: PathBuf,
+    pub(crate) filename: String,
     pub(crate) version: String,
     pub(crate) sha256: String,
 }
@@ -175,6 +176,12 @@ fn executable_backup_path(target_exe: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
+fn executable_displaced_path(install_exe: &Path) -> PathBuf {
+    let mut name = install_exe.as_os_str().to_os_string();
+    name.push(".dvda-update.prev");
+    PathBuf::from(name)
+}
+
 fn is_regular_update_file(metadata: &fs::Metadata) -> bool {
     let file_type = metadata.file_type();
     file_type.is_file()
@@ -186,6 +193,21 @@ fn regular_backup_path(target_exe: &Path) -> Option<PathBuf> {
     let backup = executable_backup_path(target_exe);
     let metadata = fs::symlink_metadata(&backup).ok()?;
     is_regular_update_file(&metadata).then_some(backup)
+}
+
+fn regular_displaced_path(target_exe: &Path) -> Option<PathBuf> {
+    let displaced = executable_displaced_path(target_exe);
+    let metadata = fs::symlink_metadata(&displaced).ok()?;
+    is_regular_update_file(&metadata).then_some(displaced)
+}
+
+fn same_windows_filename(left: &Path, right: &Path) -> bool {
+    left.parent() == right.parent()
+        && left
+            .file_name()
+            .and_then(OsStr::to_str)
+            .zip(right.file_name().and_then(OsStr::to_str))
+            .is_some_and(|(left, right)| left.eq_ignore_ascii_case(right))
 }
 
 fn remove_file_with_retries(path: &Path, attempts: u32, delay: Duration) -> bool {
@@ -212,13 +234,22 @@ pub(crate) fn cleanup_replaced_executable() {
     let Ok(current_exe) = std::env::current_exe() else {
         return;
     };
-    let Some(backup) = regular_backup_path(&current_exe) else {
+    let mut stale = Vec::new();
+    if let Some(backup) = regular_backup_path(&current_exe) {
+        stale.push(backup);
+    }
+    if let Some(displaced) = regular_displaced_path(&current_exe) {
+        stale.push(displaced);
+    }
+    if stale.is_empty() {
         return;
-    };
+    }
     let _ = thread::Builder::new()
         .name("update-cleanup".into())
         .spawn(move || {
-            let _ = remove_file_with_retries(&backup, CLEANUP_ATTEMPTS, CLEANUP_RETRY_DELAY);
+            for path in stale {
+                let _ = remove_file_with_retries(&path, CLEANUP_ATTEMPTS, CLEANUP_RETRY_DELAY);
+            }
         });
 }
 
@@ -242,8 +273,15 @@ fn remove_stale_backup(backup: &Path) -> Result<(), String> {
     }
 }
 
-fn launch_detached_executable(target_exe: &Path, language_arg: Option<&str>) -> Result<(), String> {
+fn launch_detached_executable_with_args(
+    target_exe: &Path,
+    profile_arg: Option<&Path>,
+    language_arg: Option<&str>,
+) -> Result<(), String> {
     let mut command = Command::new(target_exe);
+    if let Some(profile) = profile_arg {
+        command.arg("--profile").arg(profile);
+    }
     if let Some(language) = language_arg {
         command.arg("--language").arg(language);
     }
@@ -256,6 +294,10 @@ fn launch_detached_executable(target_exe: &Path, language_arg: Option<&str>) -> 
         .map_err(|error| format!("Could not restart {}: {error}", target_exe.display()))?;
     drop(child);
     Ok(())
+}
+
+fn launch_detached_executable(target_exe: &Path, language_arg: Option<&str>) -> Result<(), String> {
+    launch_detached_executable_with_args(target_exe, None, language_arg)
 }
 
 // Deny writes while the verified image is being renamed. Open the final
@@ -307,9 +349,11 @@ pub(crate) fn apply_staged_update_and_relaunch(
 ) -> Result<ApplyOutcome, String> {
     let _verified =
         verify_staged_file(&staged.file.path, &staged.sha256).map_err(|error| error.to_string())?;
+    let install_exe = resolve_install_target_exe(&staged.target_exe, &staged.filename);
     match apply_staged_update_with_launcher(
         &staged.file.path,
         &staged.target_exe,
+        &install_exe,
         language_arg,
         launch_detached_executable,
     )? {
@@ -339,29 +383,189 @@ enum Replacement {
     ReadOnly,
 }
 
+enum DisplaceOutcome {
+    NotNeeded,
+    Displaced(PathBuf),
+    ReadOnly,
+}
+
+fn restore_displaced_executable(
+    install_exe: &Path,
+    displaced: Option<&Path>,
+) -> Result<(), String> {
+    let Some(displaced) = displaced else {
+        return Ok(());
+    };
+    fs::rename(displaced, install_exe).map_err(|error| {
+        format!(
+            "could not restore {} from {}: {error}",
+            install_exe.display(),
+            displaced.display()
+        )
+    })
+}
+
+fn displace_existing_install_target(
+    current_exe: &Path,
+    install_exe: &Path,
+) -> Result<DisplaceOutcome, String> {
+    if same_windows_filename(current_exe, install_exe) {
+        return Ok(DisplaceOutcome::NotNeeded);
+    }
+    let metadata = match fs::symlink_metadata(install_exe) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(DisplaceOutcome::NotNeeded);
+        }
+        Err(error) => {
+            return Err(format!(
+                "Could not inspect existing update target {}: {error}",
+                install_exe.display()
+            ));
+        }
+    };
+    if !is_regular_update_file(&metadata) {
+        return Err(format!(
+            "Cannot replace existing update target {} because it is not a regular file",
+            install_exe.display()
+        ));
+    }
+    let displaced = executable_displaced_path(install_exe);
+    remove_stale_backup(&displaced)?;
+    if let Err(error) = fs::rename(install_exe, &displaced) {
+        if is_read_only_directory_error(&error) {
+            return Ok(DisplaceOutcome::ReadOnly);
+        }
+        return Err(format!(
+            "Could not move {} to {}: {error}",
+            install_exe.display(),
+            displaced.display()
+        ));
+    }
+    Ok(DisplaceOutcome::Displaced(displaced))
+}
+
+fn restore_after_staged_rename_failure(
+    backup: &Path,
+    current_exe: &Path,
+    install_exe: &Path,
+    displaced: Option<&Path>,
+) -> Result<(), String> {
+    let mut failures = Vec::new();
+    if let Err(error) = fs::rename(backup, current_exe) {
+        failures.push(format!(
+            "could not restore {} from {}: {error}",
+            current_exe.display(),
+            backup.display()
+        ));
+    }
+    if let Some(displaced) = displaced
+        && let Err(error) = fs::rename(displaced, install_exe)
+    {
+        failures.push(format!(
+            "could not restore {} from {}: {error}",
+            install_exe.display(),
+            displaced.display()
+        ));
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("rollback incomplete: {}", failures.join("; ")))
+    }
+}
+
+fn rollback_launched_update(
+    backup: &Path,
+    current_exe: &Path,
+    install_exe: &Path,
+    staged_path: &Path,
+    displaced: Option<&Path>,
+) -> Result<(), String> {
+    let mut failures = Vec::new();
+    if let Err(move_error) = fs::rename(install_exe, staged_path)
+        && let Err(remove_error) = fs::remove_file(install_exe)
+    {
+        failures.push(format!(
+            "could not move {} back to {} ({move_error}) or remove it ({remove_error})",
+            install_exe.display(),
+            staged_path.display()
+        ));
+    }
+    if let Err(restore_error) = fs::rename(backup, current_exe) {
+        failures.push(format!(
+            "could not restore {} from {}: {restore_error}",
+            current_exe.display(),
+            backup.display()
+        ));
+    }
+    if let Some(displaced) = displaced
+        && let Err(restore_error) = fs::rename(displaced, install_exe)
+    {
+        failures.push(format!(
+            "could not restore {} from {}: {restore_error}",
+            install_exe.display(),
+            displaced.display()
+        ));
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("rollback incomplete: {}", failures.join("; ")))
+    }
+}
+
 fn apply_staged_update_with_launcher(
     staged_path: &Path,
-    target_exe: &Path,
+    current_exe: &Path,
+    install_exe: &Path,
     language_arg: Option<&str>,
     launch: impl FnOnce(&Path, Option<&str>) -> Result<(), String>,
 ) -> Result<Replacement, String> {
-    let backup = executable_backup_path(target_exe);
-    remove_stale_backup(&backup)?;
-    if let Err(error) = fs::rename(target_exe, &backup) {
+    let displaced = match displace_existing_install_target(current_exe, install_exe)? {
+        DisplaceOutcome::ReadOnly => return Ok(Replacement::ReadOnly),
+        DisplaceOutcome::NotNeeded => None,
+        DisplaceOutcome::Displaced(path) => Some(path),
+    };
+    let backup = executable_backup_path(install_exe);
+    if let Err(error) = remove_stale_backup(&backup) {
+        return Err(
+            match restore_displaced_executable(install_exe, displaced.as_deref()) {
+                Ok(()) => error,
+                Err(rollback_error) => format!("{error}; rollback incomplete: {rollback_error}"),
+            },
+        );
+    }
+    if let Err(error) = fs::rename(current_exe, &backup) {
+        if let Err(rollback_error) = restore_displaced_executable(install_exe, displaced.as_deref())
+        {
+            return Err(format!(
+                "Could not move {} to {}: {error}; rollback incomplete: {rollback_error}",
+                current_exe.display(),
+                backup.display()
+            ));
+        }
         if is_read_only_directory_error(&error) {
             return Ok(Replacement::ReadOnly);
         }
         return Err(format!(
             "Could not move {} to {}: {error}",
-            target_exe.display(),
+            current_exe.display(),
             backup.display()
         ));
     }
-    if let Err(error) = fs::rename(staged_path, target_exe) {
-        fs::rename(&backup, target_exe).map_err(|rollback_error| format!(
-            "Could not install staged update {}: {error}; could not restore {} from {}: {rollback_error}",
-            staged_path.display(), target_exe.display(), backup.display()
-        ))?;
+    if let Err(error) = fs::rename(staged_path, install_exe) {
+        if let Err(rollback_error) = restore_after_staged_rename_failure(
+            &backup,
+            current_exe,
+            install_exe,
+            displaced.as_deref(),
+        ) {
+            return Err(format!(
+                "Could not install staged update {}: {error}; {rollback_error}",
+                staged_path.display()
+            ));
+        }
         if is_read_only_directory_error(&error) {
             return Ok(Replacement::ReadOnly);
         }
@@ -370,33 +574,93 @@ fn apply_staged_update_with_launcher(
             staged_path.display()
         ));
     }
-    let Err(error) = launch(target_exe, language_arg) else {
+    let Err(error) = launch(install_exe, language_arg) else {
+        if let Some(displaced) = displaced.as_deref() {
+            let _ = remove_stale_backup(displaced);
+        }
         return Ok(Replacement::Relaunched);
     };
-    let mut rollback_failures = Vec::new();
-    if let Err(move_error) = fs::rename(target_exe, staged_path)
-        && let Err(remove_error) = fs::remove_file(target_exe)
-    {
-        rollback_failures.push(format!(
-            "could not move {} back to {} ({move_error}) or remove it ({remove_error})",
-            target_exe.display(),
-            staged_path.display()
-        ));
+    match rollback_launched_update(
+        &backup,
+        current_exe,
+        install_exe,
+        staged_path,
+        displaced.as_deref(),
+    ) {
+        Ok(()) => Err(error),
+        Err(rollback_error) => Err(format!("{error}; {rollback_error}")),
     }
-    if let Err(restore_error) = fs::rename(&backup, target_exe) {
-        rollback_failures.push(format!(
-            "could not restore {} from {}: {restore_error}",
-            target_exe.display(),
-            backup.display()
-        ));
+}
+
+fn rename_file_exclusively(source: &Path, destination: &Path) -> io::Result<()> {
+    let source = crate::native::wide_os(source.as_os_str());
+    let destination = crate::native::wide_os(destination.as_os_str());
+    // SAFETY: both paths are NUL-terminated and live through the call. Zero
+    // flags prohibit replacing an existing destination file.
+    if unsafe { MoveFileExW(source.as_ptr(), destination.as_ptr(), 0) } == 0 {
+        return Err(io::Error::last_os_error());
     }
-    if rollback_failures.is_empty() {
-        Err(error)
-    } else {
-        Err(format!(
-            "{error}; rollback incomplete: {}",
-            rollback_failures.join("; ")
-        ))
+    Ok(())
+}
+
+pub(crate) fn finalize_legacy_in_place_rename(
+    profile_arg: Option<&Path>,
+    language_arg: Option<&str>,
+) -> bool {
+    let Ok(current_exe) = std::env::current_exe() else {
+        return false;
+    };
+    let desired_exe = resolve_install_target_exe(&current_exe, &current_release_filename());
+    finalize_legacy_in_place_rename_with_launcher(
+        &current_exe,
+        &desired_exe,
+        profile_arg,
+        language_arg,
+        launch_detached_executable_with_args,
+    )
+}
+
+fn finalize_legacy_in_place_rename_with_launcher(
+    current_exe: &Path,
+    desired_exe: &Path,
+    profile_arg: Option<&Path>,
+    language_arg: Option<&str>,
+    launch: impl FnOnce(&Path, Option<&Path>, Option<&str>) -> Result<(), String>,
+) -> bool {
+    let Some(old_backup) = regular_backup_path(current_exe) else {
+        return false;
+    };
+    let current_is_versioned = current_exe
+        .file_name()
+        .and_then(OsStr::to_str)
+        .is_some_and(is_versioned_release_exe_name);
+    if !current_is_versioned || same_windows_filename(current_exe, desired_exe) {
+        return false;
+    }
+    if !matches!(
+        fs::symlink_metadata(desired_exe),
+        Err(error) if error.kind() == io::ErrorKind::NotFound
+    ) {
+        return false;
+    }
+    let target_backup = executable_backup_path(desired_exe);
+    if remove_stale_backup(&target_backup).is_err() {
+        return false;
+    }
+    if fs::rename(&old_backup, &target_backup).is_err() {
+        return false;
+    }
+    if rename_file_exclusively(current_exe, desired_exe).is_err() {
+        let _ = fs::rename(&target_backup, &old_backup);
+        return false;
+    }
+    match launch(desired_exe, profile_arg, language_arg) {
+        Ok(()) => true,
+        Err(_) => {
+            let _ = fs::rename(desired_exe, current_exe);
+            let _ = fs::rename(&target_backup, &old_backup);
+            false
+        }
     }
 }
 
@@ -600,6 +864,122 @@ fn safe_file_component(value: &str) -> String {
     }
 }
 
+fn strip_ascii_prefix_ignore_case<'a>(value: &'a str, prefix: &str) -> Option<&'a str> {
+    let bytes = value.as_bytes();
+    let prefix_bytes = prefix.as_bytes();
+    if bytes.len() < prefix_bytes.len()
+        || !bytes[..prefix_bytes.len()].eq_ignore_ascii_case(prefix_bytes)
+    {
+        return None;
+    }
+    value.get(prefix_bytes.len()..)
+}
+
+fn strip_ascii_suffix_ignore_case<'a>(value: &'a str, suffix: &str) -> Option<&'a str> {
+    let bytes = value.as_bytes();
+    let suffix_bytes = suffix.as_bytes();
+    if bytes.len() < suffix_bytes.len()
+        || !bytes[bytes.len() - suffix_bytes.len()..].eq_ignore_ascii_case(suffix_bytes)
+    {
+        return None;
+    }
+    value.get(..bytes.len() - suffix_bytes.len())
+}
+
+fn is_ascii_digits(value: &str) -> bool {
+    !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn strip_duplicate_release_suffix(value: &str) -> &str {
+    if let Some(stem) = value.strip_suffix(')')
+        && let Some(open) = stem.rfind(" (")
+        && is_ascii_digits(&stem[open + 2..])
+    {
+        return &value[..open];
+    }
+    if let Some(dash) = value.rfind('-') {
+        let suffix = &value[dash + 1..];
+        if is_ascii_digits(suffix) {
+            return &value[..dash];
+        }
+    }
+    value
+}
+
+fn strip_release_arch_suffix(value: &str) -> Option<&str> {
+    for architecture in ["win-x64", "win-arm64", "x64", "arm64"] {
+        let Some(split) = value.len().checked_sub(architecture.len() + 1) else {
+            continue;
+        };
+        let bytes = value.as_bytes();
+        if bytes[split] == b'-'
+            && bytes[split + 1..].eq_ignore_ascii_case(architecture.as_bytes())
+            && value.is_char_boundary(split)
+        {
+            return value.get(..split);
+        }
+    }
+    None
+}
+
+fn is_valid_release_version(version: &str) -> bool {
+    let version = version.strip_prefix(['v', 'V']).unwrap_or(version);
+    if version.is_empty() {
+        return false;
+    }
+    let mut segments = 0_usize;
+    for segment in version.split('.') {
+        if !is_ascii_digits(segment) {
+            return false;
+        }
+        segments += 1;
+        if segments > 3 {
+            return false;
+        }
+    }
+    matches!(segments, 2 | 3)
+}
+
+fn is_versioned_release_exe_name(file_name: &str) -> bool {
+    let Some(stem) = strip_ascii_suffix_ignore_case(file_name, ".exe") else {
+        return false;
+    };
+    let Some(rest) = strip_ascii_prefix_ignore_case(stem, "DVD-Audio-Maker-") else {
+        return false;
+    };
+    let rest = strip_duplicate_release_suffix(rest);
+    let Some(version) = strip_release_arch_suffix(rest) else {
+        return false;
+    };
+    is_valid_release_version(version)
+}
+
+fn is_safe_release_executable_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    if bytes.len() < 4 || !bytes[bytes.len() - 4..].eq_ignore_ascii_case(b".exe") {
+        return false;
+    }
+    if name.contains(['/', '\\', ':']) || name.contains("..") {
+        return false;
+    }
+    Path::new(name).file_name() == Some(OsStr::new(name))
+}
+
+fn resolve_install_target_exe(current_exe: &Path, release_filename: &str) -> PathBuf {
+    let is_versioned = current_exe
+        .file_name()
+        .and_then(OsStr::to_str)
+        .is_some_and(is_versioned_release_exe_name);
+    if is_versioned
+        && is_safe_release_executable_name(release_filename)
+        && let Some(parent) = current_exe.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        return parent.join(release_filename);
+    }
+    current_exe.to_path_buf()
+}
+
 fn saved_download_base_name(version: &str) -> String {
     let architecture = if cfg!(target_arch = "aarch64") {
         "arm64"
@@ -607,9 +987,13 @@ fn saved_download_base_name(version: &str) -> String {
         "x64"
     };
     format!(
-        "DVD-Audio-Maker-{}-{architecture}",
+        "DVD-Audio-Maker-{}-win-{architecture}",
         safe_file_component(version)
     )
+}
+
+fn current_release_filename() -> String {
+    format!("{}.exe", saved_download_base_name(&display_version()))
 }
 
 fn save_download(
@@ -1418,7 +1802,7 @@ pub(crate) fn download_update(
     cancel: &CancelSignal,
     mut on_event: impl FnMut(DownloadEvent),
 ) -> Result<DownloadOutcome, UpdateDownloadError> {
-    let (urls, _filename) = validate_download_request(update)?;
+    let (urls, filename) = validate_download_request(update)?;
     let expected_sha256 = normalized_download_sha256(update)?;
     let deadline = Instant::now() + DOWNLOAD_TIMEOUT;
     ensure_active(cancel, deadline)?;
@@ -1508,6 +1892,7 @@ pub(crate) fn download_update(
     Ok(DownloadOutcome::ReadyToRestart(StagedExecutable {
         file: guard,
         target_exe,
+        filename,
         version: update.version.clone(),
         sha256: expected_sha256,
     }))
@@ -3170,6 +3555,16 @@ mod tests {
     fn saved_download_name_uses_numeric_suffixes_without_overwriting() {
         let directory = TestDir::new("downloads");
         let base = saved_download_base_name("v1.3");
+        let architecture = if cfg!(target_arch = "aarch64") {
+            "arm64"
+        } else {
+            "x64"
+        };
+        assert_eq!(base, format!("DVD-Audio-Maker-v1.3-win-{architecture}"));
+        assert_eq!(
+            current_release_filename(),
+            format!("{}.exe", saved_download_base_name(&display_version()))
+        );
         let first = directory.path().join(format!("{base}.exe"));
         fs::write(&first, b"existing").unwrap();
         let cancel = CancelSignal::new().unwrap();
@@ -3214,6 +3609,73 @@ mod tests {
     }
 
     #[test]
+    fn versioned_release_exe_names_are_recognized_case_insensitively() {
+        for accepted in [
+            "DVD-Audio-Maker-v1.3-win-x64.exe",
+            "DVD-Audio-Maker-v1.3.4-win-x64.exe",
+            "DVD-Audio-Maker-1.3.4-win-arm64.exe",
+            "DVD-Audio-Maker-v1.3-x64.exe",
+            "DVD-Audio-Maker-v1.3-arm64.exe",
+            "dvd-audio-maker-V1.3.4-WIN-X64.EXE",
+            "DVD-Audio-Maker-v1.3.4-win-x64 (1).exe",
+            "DVD-Audio-Maker-v1.3.4-win-x64-12.exe",
+            "DVD-Audio-Maker-v1.3.4-win-arm64 (3).exe",
+        ] {
+            assert!(
+                is_versioned_release_exe_name(accepted),
+                "rejected: {accepted}"
+            );
+        }
+        for rejected in [
+            "DVD-Audio-Maker.exe",
+            "dvda-desktop.exe",
+            "MyTool.exe",
+            "DVD-Audio-Maker-v1.3-win-x64-extra.exe",
+            "DVD-Audio-Maker-custom-win-x64.exe",
+            "DVD-Audio-Maker-v1-win-x64.exe",
+            "DVD-Audio-Maker-v1.3.4.5-win-x64.exe",
+            "DVD-Audio-Maker-v1.3-win-x64 (x).exe",
+            "DVD-Audio-Maker-v1.3-win-x64 (1).txt",
+        ] {
+            assert!(
+                !is_versioned_release_exe_name(rejected),
+                "accepted: {rejected}"
+            );
+        }
+    }
+
+    #[test]
+    fn install_target_renames_versioned_release_names_and_preserves_custom_names() {
+        let directory = Path::new("C:\\Program Files\\DVD-Audio-Maker");
+        let versioned = directory.join("DVD-Audio-Maker-v1.3.3-win-x64.exe");
+        assert_eq!(
+            resolve_install_target_exe(&versioned, "DVD-Audio-Maker-v1.3.4-win-x64.exe"),
+            directory.join("DVD-Audio-Maker-v1.3.4-win-x64.exe")
+        );
+        for custom in ["DVD-Audio-Maker.exe", "dvda-desktop.exe", "MyApp.exe"] {
+            let current = directory.join(custom);
+            assert_eq!(
+                resolve_install_target_exe(&current, "DVD-Audio-Maker-v1.3.4-win-x64.exe"),
+                current
+            );
+        }
+        for invalid in [
+            "",
+            "DVD-Audio-Maker.txt",
+            "../DVD-Audio-Maker-v1.3.4-win-x64.exe",
+            "sub\\DVD-Audio-Maker-v1.3.4-win-x64.exe",
+            "C:DVD-Audio-Maker-v1.3.4-win-x64.exe",
+            "DVD-Audio-Maker..v1.3.4.exe",
+        ] {
+            assert_eq!(
+                resolve_install_target_exe(&versioned, invalid),
+                versioned,
+                "accepted: {invalid}"
+            );
+        }
+    }
+
+    #[test]
     fn applying_staged_update_backs_up_target_and_passes_language_to_launcher() {
         let directory = TestDir::new("apply-ok");
         let target = directory.path().join("DVD-Audio-Maker.exe");
@@ -3221,10 +3683,16 @@ mod tests {
         fs::write(&target, b"old").unwrap();
         fs::write(&staged, b"new").unwrap();
         let mut launched = None;
-        apply_staged_update_with_launcher(&staged, &target, Some("ja"), |exe, language| {
-            launched = Some((exe.to_path_buf(), language.map(str::to_owned)));
-            Ok(())
-        })
+        apply_staged_update_with_launcher(
+            &staged,
+            &target,
+            &target,
+            Some("ja"),
+            |exe, language| {
+                launched = Some((exe.to_path_buf(), language.map(str::to_owned)));
+                Ok(())
+            },
+        )
         .unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"new");
         assert_eq!(fs::read(executable_backup_path(&target)).unwrap(), b"old");
@@ -3238,7 +3706,8 @@ mod tests {
         let target = directory.path().join("DVD-Audio-Maker.exe");
         let staged = directory.path().join("missing.tmp");
         fs::write(&target, b"old").unwrap();
-        let result = apply_staged_update_with_launcher(&staged, &target, None, |_, _| Ok(()));
+        let result =
+            apply_staged_update_with_launcher(&staged, &target, &target, None, |_, _| Ok(()));
         assert!(result.is_err());
         assert_eq!(fs::read(&target).unwrap(), b"old");
         assert!(!executable_backup_path(&target).exists());
@@ -3252,8 +3721,9 @@ mod tests {
         let staged = directory.path().join("staged.tmp");
         fs::write(&target, b"old").unwrap();
         fs::write(&staged, b"new").unwrap();
-        let result =
-            apply_staged_update_with_launcher(&staged, &target, None, |_, _| Err("boom".into()));
+        let result = apply_staged_update_with_launcher(&staged, &target, &target, None, |_, _| {
+            Err("boom".into())
+        });
         assert!(result.unwrap_err().contains("boom"));
         assert_eq!(fs::read(&target).unwrap(), b"old");
         assert_eq!(fs::read(&staged).unwrap(), b"new");
@@ -3269,7 +3739,7 @@ mod tests {
         fs::write(&target, b"old").unwrap();
         fs::write(&staged, b"new").unwrap();
         fs::write(&backup, b"stale").unwrap();
-        apply_staged_update_with_launcher(&staged, &target, None, |_, _| Ok(())).unwrap();
+        apply_staged_update_with_launcher(&staged, &target, &target, None, |_, _| Ok(())).unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"new");
         assert_eq!(fs::read(&backup).unwrap(), b"old");
 
@@ -3280,10 +3750,222 @@ mod tests {
         fs::write(&target, b"old").unwrap();
         fs::write(&staged, b"new").unwrap();
         fs::create_dir(&backup).unwrap();
-        assert!(apply_staged_update_with_launcher(&staged, &target, None, |_, _| Ok(())).is_err());
+        assert!(
+            apply_staged_update_with_launcher(&staged, &target, &target, None, |_, _| Ok(()))
+                .is_err()
+        );
         assert_eq!(fs::read(&target).unwrap(), b"old");
         assert_eq!(fs::read(&staged).unwrap(), b"new");
         assert!(backup.is_dir());
+    }
+
+    #[test]
+    fn applying_staged_update_renames_versioned_exe_and_replaces_existing_target() {
+        let directory = TestDir::new("apply-cross-name");
+        let current = directory.path().join("DVD-Audio-Maker-v1.3.3-win-x64.exe");
+        let install = directory.path().join("DVD-Audio-Maker-v1.3.4-win-x64.exe");
+        let staged = directory.path().join("staged.tmp");
+        let backup = executable_backup_path(&install);
+        let displaced = executable_displaced_path(&install);
+        fs::write(&current, b"running").unwrap();
+        fs::write(&install, b"existing").unwrap();
+        fs::write(&displaced, b"stale").unwrap();
+        fs::write(&staged, b"new").unwrap();
+        let mut launched = None;
+        apply_staged_update_with_launcher(
+            &staged,
+            &current,
+            &install,
+            Some("ko"),
+            |exe, language| {
+                launched = Some((exe.to_path_buf(), language.map(str::to_owned)));
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(fs::read(&install).unwrap(), b"new");
+        assert_eq!(fs::read(&backup).unwrap(), b"running");
+        assert!(!current.exists());
+        assert!(!staged.exists());
+        assert!(!displaced.exists());
+        assert_eq!(launched, Some((install, Some("ko".into()))));
+    }
+
+    #[test]
+    fn applying_staged_update_rejects_non_regular_existing_target_before_touching_current() {
+        let directory = TestDir::new("apply-cross-dir");
+        let current = directory.path().join("DVD-Audio-Maker-v1.3.3-win-x64.exe");
+        let install = directory.path().join("DVD-Audio-Maker-v1.3.4-win-x64.exe");
+        let staged = directory.path().join("staged.tmp");
+        fs::write(&current, b"running").unwrap();
+        fs::create_dir(&install).unwrap();
+        fs::write(&staged, b"new").unwrap();
+        let result =
+            apply_staged_update_with_launcher(&staged, &current, &install, None, |_, _| Ok(()));
+        assert!(result.is_err());
+        assert_eq!(fs::read(&current).unwrap(), b"running");
+        assert!(install.is_dir());
+        assert_eq!(fs::read(&staged).unwrap(), b"new");
+        assert!(!executable_backup_path(&install).exists());
+        assert!(!executable_displaced_path(&install).exists());
+    }
+
+    #[test]
+    fn applying_staged_update_restores_displaced_target_when_staged_rename_fails() {
+        let directory = TestDir::new("apply-cross-rename-fail");
+        let current = directory.path().join("DVD-Audio-Maker-v1.3.3-win-x64.exe");
+        let install = directory.path().join("DVD-Audio-Maker-v1.3.4-win-x64.exe");
+        let staged = directory.path().join("missing.tmp");
+        fs::write(&current, b"running").unwrap();
+        fs::write(&install, b"existing").unwrap();
+        let result =
+            apply_staged_update_with_launcher(&staged, &current, &install, None, |_, _| Ok(()));
+        assert!(result.is_err());
+        assert_eq!(fs::read(&current).unwrap(), b"running");
+        assert_eq!(fs::read(&install).unwrap(), b"existing");
+        assert!(!executable_backup_path(&install).exists());
+        assert!(!executable_displaced_path(&install).exists());
+        assert!(!staged.exists());
+    }
+
+    #[test]
+    fn applying_staged_update_restores_displaced_target_when_relaunch_fails() {
+        let directory = TestDir::new("apply-cross-launch-fail");
+        let current = directory.path().join("DVD-Audio-Maker-v1.3.3-win-x64.exe");
+        let install = directory.path().join("DVD-Audio-Maker-v1.3.4-win-x64.exe");
+        let staged = directory.path().join("staged.tmp");
+        fs::write(&current, b"running").unwrap();
+        fs::write(&install, b"existing").unwrap();
+        fs::write(&staged, b"new").unwrap();
+        let result =
+            apply_staged_update_with_launcher(&staged, &current, &install, None, |_, _| {
+                Err("boom".into())
+            });
+        assert!(result.unwrap_err().contains("boom"));
+        assert_eq!(fs::read(&current).unwrap(), b"running");
+        assert_eq!(fs::read(&install).unwrap(), b"existing");
+        assert_eq!(fs::read(&staged).unwrap(), b"new");
+        assert!(!executable_backup_path(&install).exists());
+        assert!(!executable_displaced_path(&install).exists());
+    }
+
+    #[test]
+    fn legacy_in_place_rename_moves_running_exe_and_backup_for_versioned_names() {
+        let directory = TestDir::new("legacy-rename-ok");
+        let current = directory.path().join("DVD-Audio-Maker-v1.3.3-win-x64.exe");
+        let desired = directory.path().join("DVD-Audio-Maker-v1.3.4-win-x64.exe");
+        let old_backup = executable_backup_path(&current);
+        let moved_backup = executable_backup_path(&desired);
+        let profile = PathBuf::from("profile.json");
+        fs::write(&current, b"current").unwrap();
+        fs::write(&old_backup, b"older").unwrap();
+        let mut launched = None;
+        let renamed = finalize_legacy_in_place_rename_with_launcher(
+            &current,
+            &desired,
+            Some(&profile),
+            Some("ja"),
+            |exe, profile_arg, language| {
+                launched = Some((
+                    exe.to_path_buf(),
+                    profile_arg.map(Path::to_path_buf),
+                    language.map(str::to_owned),
+                ));
+                Ok(())
+            },
+        );
+        assert!(renamed);
+        assert!(!current.exists());
+        assert_eq!(fs::read(&desired).unwrap(), b"current");
+        assert!(!old_backup.exists());
+        assert_eq!(fs::read(&moved_backup).unwrap(), b"older");
+        assert_eq!(launched, Some((desired, Some(profile), Some("ja".into()))));
+    }
+
+    #[test]
+    fn legacy_in_place_rename_requires_existing_backup_and_missing_target() {
+        let directory = TestDir::new("legacy-rename-guards");
+        let current = directory.path().join("DVD-Audio-Maker-v1.3.3-win-x64.exe");
+        let desired = directory.path().join("DVD-Audio-Maker-v1.3.4-win-x64.exe");
+        fs::write(&current, b"current").unwrap();
+        let mut called = false;
+        let no_backup = finalize_legacy_in_place_rename_with_launcher(
+            &current,
+            &desired,
+            None,
+            None,
+            |_, _, _| {
+                called = true;
+                Ok(())
+            },
+        );
+        assert!(!no_backup);
+        assert!(!called);
+        assert_eq!(fs::read(&current).unwrap(), b"current");
+        assert!(!desired.exists());
+
+        let old_backup = executable_backup_path(&current);
+        fs::write(&old_backup, b"older").unwrap();
+        fs::write(&desired, b"existing").unwrap();
+        let target_exists = finalize_legacy_in_place_rename_with_launcher(
+            &current,
+            &desired,
+            None,
+            None,
+            |_, _, _| {
+                called = true;
+                Ok(())
+            },
+        );
+        assert!(!target_exists);
+        assert!(!called);
+        assert_eq!(fs::read(&current).unwrap(), b"current");
+        assert_eq!(fs::read(&desired).unwrap(), b"existing");
+        assert_eq!(fs::read(&old_backup).unwrap(), b"older");
+    }
+
+    #[test]
+    fn legacy_in_place_rename_ignores_unversioned_exe_names() {
+        let directory = TestDir::new("legacy-rename-custom");
+        let current = directory.path().join("DVD-Audio-Maker.exe");
+        let desired = directory.path().join("DVD-Audio-Maker-v1.3.4-win-x64.exe");
+        let old_backup = executable_backup_path(&current);
+        fs::write(&current, b"current").unwrap();
+        fs::write(&old_backup, b"older").unwrap();
+        let renamed = finalize_legacy_in_place_rename_with_launcher(
+            &current,
+            &desired,
+            None,
+            None,
+            |_, _, _| Ok(()),
+        );
+        assert!(!renamed);
+        assert_eq!(fs::read(&current).unwrap(), b"current");
+        assert_eq!(fs::read(&old_backup).unwrap(), b"older");
+        assert!(!desired.exists());
+    }
+
+    #[test]
+    fn legacy_in_place_rename_rolls_back_when_launch_fails() {
+        let directory = TestDir::new("legacy-rename-launch-fail");
+        let current = directory.path().join("DVD-Audio-Maker-v1.3.3-win-x64.exe");
+        let desired = directory.path().join("DVD-Audio-Maker-v1.3.4-win-x64.exe");
+        let old_backup = executable_backup_path(&current);
+        let moved_backup = executable_backup_path(&desired);
+        fs::write(&current, b"current").unwrap();
+        fs::write(&old_backup, b"older").unwrap();
+        let renamed = finalize_legacy_in_place_rename_with_launcher(
+            &current,
+            &desired,
+            None,
+            None,
+            |_, _, _| Err("boom".into()),
+        );
+        assert!(!renamed);
+        assert_eq!(fs::read(&current).unwrap(), b"current");
+        assert_eq!(fs::read(&old_backup).unwrap(), b"older");
+        assert!(!desired.exists());
+        assert!(!moved_backup.exists());
     }
 
     #[test]
@@ -3291,11 +3973,17 @@ mod tests {
         let directory = TestDir::new("cleanup");
         let target = directory.path().join("DVD-Audio-Maker.exe");
         let backup = executable_backup_path(&target);
+        let displaced = executable_displaced_path(&target);
         assert_eq!(
             backup.file_name().unwrap(),
             "DVD-Audio-Maker.exe.dvda-update.old"
         );
+        assert_eq!(
+            displaced.file_name().unwrap(),
+            "DVD-Audio-Maker.exe.dvda-update.prev"
+        );
         assert_eq!(regular_backup_path(&target), None);
+        assert_eq!(regular_displaced_path(&target), None);
         fs::write(&backup, b"old").unwrap();
         assert_eq!(regular_backup_path(&target), Some(backup.clone()));
         assert!(remove_file_with_retries(
@@ -3306,6 +3994,16 @@ mod tests {
         assert!(!backup.exists());
         fs::create_dir(&backup).unwrap();
         assert_eq!(regular_backup_path(&target), None);
+        fs::write(&displaced, b"old").unwrap();
+        assert_eq!(regular_displaced_path(&target), Some(displaced.clone()));
+        assert!(remove_file_with_retries(
+            &displaced,
+            2,
+            Duration::from_millis(1)
+        ));
+        assert!(!displaced.exists());
+        fs::create_dir(&displaced).unwrap();
+        assert_eq!(regular_displaced_path(&target), None);
     }
 
     #[test]

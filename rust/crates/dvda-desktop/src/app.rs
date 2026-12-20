@@ -2813,6 +2813,7 @@ mod tests {
                 DownloadOutcome::ReadyToRestart(updates::StagedExecutable {
                     file: updates::TempFileGuard::new(&staged_path),
                     target_exe: staged_path.with_extension("exe"),
+                    filename: "DVD-Audio-Maker-v1.3-win-x64.exe".into(),
                     version: "v1.3".into(),
                     sha256: String::new(),
                 }),

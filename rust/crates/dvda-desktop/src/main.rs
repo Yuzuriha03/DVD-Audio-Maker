@@ -28,6 +28,12 @@ fn main() {
         std::env::var("DVDA_LANGUAGE").ok().as_deref(),
     )
     .and_then(|args| {
+        if updates::finalize_legacy_in_place_rename(
+            args.profile.as_deref(),
+            args.language.as_deref(),
+        ) {
+            return Ok(());
+        }
         // Extract embedded runtime files asynchronously so the window opens
         // immediately; build workers wait for extraction before resolving paths.
         dvda_core::runtime::start_background_initialize(EMBEDDED_RUNTIME)?;
