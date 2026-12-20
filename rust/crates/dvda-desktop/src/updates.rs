@@ -1060,6 +1060,54 @@ struct DownloadResponse {
     completion: Arc<Completion>,
 }
 
+fn configure_download_request(
+    request: HInternet,
+    completion: &Arc<Completion>,
+    cancel: &CancelSignal,
+    deadline: Instant,
+) -> Result<usize, UpdateDownloadError> {
+    let callback_context = Arc::into_raw(Arc::clone(completion));
+    let context = callback_context as usize;
+    let context_size = u32::try_from(mem::size_of::<usize>()).unwrap_or(0);
+    if unsafe {
+        WinHttpSetOption(
+            request,
+            WINHTTP_OPTION_CONTEXT_VALUE,
+            (&raw const context).cast(),
+            context_size,
+        )
+    } == 0
+    {
+        // SAFETY: the context option failed before WinHTTP took ownership.
+        unsafe {
+            drop(Arc::from_raw(callback_context));
+        }
+        return Err(download_network_error(
+            NetworkStage::ConfigureRequest,
+            cancel,
+            deadline,
+        ));
+    }
+    let disabled = WINHTTP_DISABLE_REDIRECTS;
+    if unsafe {
+        WinHttpSetOption(
+            request,
+            WINHTTP_OPTION_DISABLE_FEATURE,
+            (&raw const disabled).cast(),
+            4,
+        )
+    } == 0
+    {
+        return Err(download_network_error(
+            NetworkStage::ConfigureRequest,
+            cancel,
+            deadline,
+        ));
+    }
+    set_download_timeouts(request, cancel, deadline)?;
+    Ok(context)
+}
+
 fn send_download_request(
     session: HInternet,
     host: &str,
@@ -1101,45 +1149,7 @@ fn send_download_request(
             deadline,
         ));
     }
-    let callback_context = Arc::into_raw(Arc::clone(&completion));
-    let context = callback_context as usize;
-    let context_size = u32::try_from(mem::size_of::<usize>()).unwrap_or(0);
-    if unsafe {
-        WinHttpSetOption(
-            request.0,
-            WINHTTP_OPTION_CONTEXT_VALUE,
-            (&raw const context).cast(),
-            context_size,
-        )
-    } == 0
-    {
-        // SAFETY: the context option failed before WinHTTP took ownership.
-        unsafe {
-            drop(Arc::from_raw(callback_context));
-        }
-        return Err(download_network_error(
-            NetworkStage::ConfigureRequest,
-            cancel,
-            deadline,
-        ));
-    }
-    let disabled = WINHTTP_DISABLE_REDIRECTS;
-    if unsafe {
-        WinHttpSetOption(
-            request.0,
-            WINHTTP_OPTION_DISABLE_FEATURE,
-            (&raw const disabled).cast(),
-            4,
-        )
-    } == 0
-    {
-        return Err(download_network_error(
-            NetworkStage::ConfigureRequest,
-            cancel,
-            deadline,
-        ));
-    }
-    set_download_timeouts(request.0, cancel, deadline)?;
+    let context = configure_download_request(request.0, &completion, cancel, deadline)?;
     let headers = wide("Accept: application/octet-stream\r\n");
     ensure_active(cancel, deadline)?;
     completion.arm();
