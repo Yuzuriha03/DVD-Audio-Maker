@@ -1,10 +1,10 @@
 # Update log
 
-## v1.3.4 (2026-12-19)
+## v1.3.4 (2026-12-20)
 
 ### 中文
 
-v1.3.4 聚焦运行性能、启动速度与安全性加固：MLP 无损编码引入 AVX2 / NEON 向量化加速，菜单生成与成品验证显著减少重复计算和磁盘 I/O，同时清理了多余的 SHA-256 校验与非必要 `unsafe` 代码。
+v1.3.4 聚焦运行性能、启动速度、自动更新可靠性与安全性加固：MLP 无损编码引入 AVX2 / NEON 向量化加速，菜单生成与成品验证显著减少重复计算和磁盘 I/O，自动更新升级为三级回退机制，同时清理了多余的 SHA-256 校验与非必要 `unsafe` 代码，并改善了 Windows 按钮文字渲染。
 
 **MLP 编码与音频打包**
 
@@ -27,13 +27,18 @@ v1.3.4 聚焦运行性能、启动速度与安全性加固：MLP 无损编码引
 - 加固 Windows 内嵌运行时冷启动与修复路径的持锁逐字节校验及只读属性恢复，防范并发替换风险。
 - 修复并行菜单构建时临时 XML 文件路径冲突问题。
 
+**自动更新与界面细节**
+
+- Windows 与 Android 端的自动更新检查和安装包下载均改为优先直连 GitHub，不可达时按顺序自动回退至镜像代理与备用更新服务，各层均保留严格 URL 白名单与 SHA-256 校验；Android 端候选地址列表由共享 Rust 核心通过 FRB 统一生成。
+- 修复 Windows 桌面端主按钮文字发糊的问题，将主按钮字重调整为常规（400），避免微软雅黑在「下载」等汉字上出现笔画粘连。
+
 **升级提示**
 
 Windows 版与 Android 版均可从 v1.3.3 直接覆盖升级，Android 版沿用相同正式签名密钥，原有设置、方案和未完成进度均会保留。
 
 ### English
 
-v1.3.4 focuses on encoding and verification performance, faster startup, and memory-safety hardening. The MLP lossless encoder gains AVX2 and NEON SIMD acceleration, menu authoring and disc verification eliminate redundant work and I/O, and duplicate SHA-256 hashes and unnecessary `unsafe` code have been removed.
+v1.3.4 focuses on encoding and verification performance, faster startup, auto-update resilience, and memory-safety hardening. The MLP lossless encoder gains AVX2 and NEON SIMD acceleration, menu authoring and disc verification eliminate redundant work and I/O, auto-updates gain a three-tier fallback chain, duplicate SHA-256 hashes and unnecessary `unsafe` code have been removed, and Windows button typography is cleaner.
 
 **MLP encoding and audio packing**
 
@@ -56,13 +61,18 @@ v1.3.4 focuses on encoding and verification performance, faster startup, and mem
 - Hardened Windows embedded runtime cold/repair extraction with locked byte-for-byte verification and read-only attribute restoration.
 - Isolated temporary XML paths during parallel menu builds to avoid filename collisions.
 
+**Auto-update and UI polish**
+
+- Updated Windows and Android auto-update checks and package downloads to prefer direct GitHub connections and automatically fall back through proxy mirrors and a backup update endpoint when unreachable, keeping strict URL allowlists and SHA-256 verification on every tier; Android candidate URL lists are now generated centrally by the shared Rust core via FRB.
+- Switched Windows primary button labels to regular font weight (400) so CJK glyphs such as 「下载」 no longer merge strokes under Microsoft YaHei.
+
 **Updating**
 
 Install directly over v1.3.3 on both Windows and Android to keep existing settings, profiles, and unfinished progress. The Android APK uses the same release signing key.
 
 ### 日本語
 
-v1.3.4 は処理性能・起動速度・安全性の強化に焦点を当てたアップデートです。MLP ロスレスエンコーダーに AVX2 / NEON の SIMD 高速化を導入し、メニュー生成やディスク検証の重複処理と I/O を削減するとともに、不要な SHA-256 計算や `unsafe` コードを整理しました。
+v1.3.4 は処理性能・起動速度・自動更新の信頼性・安全性の強化に焦点を当てたアップデートです。MLP ロスレスエンコーダーに AVX2 / NEON の SIMD 高速化を導入し、メニュー生成やディスク検証の重複処理と I/O を削減しました。自動更新は 3 段階フォールバックに対応し、不要な SHA-256 計算や `unsafe` コードを整理したほか、Windows 版ボタン文字の視認性も改善しています。
 
 **MLP エンコードと音声パッキング**
 
@@ -84,6 +94,11 @@ v1.3.4 は処理性能・起動速度・安全性の強化に焦点を当てた�
 - 不要な `unsafe` コード、未使用の C ABI エクスポート、冗長な Win32 宣言を整理し、対象プラットフォーム単位で `unsafe_code` の制約を強化しました。
 - Windows 内蔵ランタイムのコールド展開／修復経路において、ロック保持中のバイト単位一致検証と読み取り専用属性の復元を強化しました。
 - 並列メニュー構築時の一時 XML ファイルパス衝突を修正しました。
+
+**自動更新と UI の改善**
+
+- Windows 版・Android 版の自動更新確認とパッケージダウンロードで GitHub への直接接続を優先し、接続できない場合はプロキシミラーと予備更新サービスへ順に自動フォールバックするようにしました。すべての段階で厳格な URL 許可リストと SHA-256 検証を維持し、Android の候補 URL リストは FRB 経由で共有 Rust コアから統一生成します。
+- Windows 版の主要ボタンを通常ウェイト（400）に変更し、Microsoft YaHei 環境で「下载」などの漢字の画がつぶれる現象を修正しました。
 
 **更新方法**
 
