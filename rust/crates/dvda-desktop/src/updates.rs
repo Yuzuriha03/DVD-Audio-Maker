@@ -2,7 +2,7 @@ use std::{
     ffi::c_void,
     fmt,
     fs::{self, File, OpenOptions},
-    io::{self, Read, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     mem,
     os::windows::{
         fs::{MetadataExt, OpenOptionsExt},
@@ -21,12 +21,14 @@ use std::{
 };
 
 use dvda_core::updates::{
-    Platform, RELEASE_API_URL, Sha256Hasher, Update, UpdateError, select_update,
+    Platform, RELEASE_API_URLS, Sha256Hasher, Update, UpdateError, download_urls_for, select_update,
 };
 
 use crate::i18n::Lang;
 
+const WINHTTP_QUERY_CONTENT_LENGTH: u32 = 5;
 const WINHTTP_QUERY_STATUS_CODE: u32 = 19;
+const WINHTTP_QUERY_LOCATION: u32 = 33;
 const WINHTTP_QUERY_FLAG_NUMBER: u32 = 0x2000_0000;
 const WINHTTP_FLAG_SECURE: u32 = 0x0080_0000;
 const WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY: u32 = 4;
@@ -54,10 +56,10 @@ const WAIT_TIMEOUT: u32 = 258;
 const FORMAT_MESSAGE_FROM_HMODULE: u32 = 0x0000_0800;
 const FORMAT_MESSAGE_IGNORE_INSERTS: u32 = 0x0000_0200;
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
+const MAX_HEADER_BYTES: u32 = 16 * 1024;
 const READ_BUFFER_BYTES: usize = 64 * 1024;
 const MIN_EXECUTABLE_BYTES: u64 = 64 * 1024;
 const MAX_DOWNLOAD_BYTES: u64 = 256 * 1024 * 1024;
-const DOWNLOAD_URL_PREFIX: &str = "https://dvda.maphymistry.com/releases/download/";
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_mins(15);
 const DOWNLOAD_OPERATION_TIMEOUT: Duration = Duration::from_secs(30);
 const DOWNLOAD_PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
@@ -66,7 +68,20 @@ const CLEANUP_RETRY_DELAY: Duration = Duration::from_millis(250);
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
 const DETACHED_PROCESS: u32 = 0x0000_0008;
 const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-pub(crate) const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_GITHUB_REDIRECTS: u8 = 2;
+const CHECK_ATTEMPT_BUDGETS: [Duration; 4] = [
+    Duration::from_secs(5),
+    Duration::from_secs(6),
+    Duration::from_secs(6),
+    Duration::from_secs(10),
+];
+const DOWNLOAD_TIER_TIMEOUTS: [Duration; 4] = [
+    Duration::from_secs(8),
+    Duration::from_secs(10),
+    Duration::from_secs(10),
+    Duration::from_secs(15),
+];
+pub(crate) const CHECK_TIMEOUT: Duration = Duration::from_secs(27);
 const PRODUCT_VERSION: &str = env!("DVDA_DESKTOP_PRODUCT_VERSION");
 
 pub(crate) fn update_version() -> &'static str {
@@ -512,14 +527,7 @@ fn is_sha256_hex(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-fn validate_download_request(
-    update: &Update,
-) -> Result<(String, u16, String, String), UpdateDownloadError> {
-    if !update.download_url.starts_with(DOWNLOAD_URL_PREFIX) {
-        return Err(UpdateDownloadError::InvalidUrl);
-    }
-    let (host, port, path) =
-        parse_https_url(&update.download_url).map_err(|_| UpdateDownloadError::InvalidUrl)?;
+fn normalized_download_sha256(update: &Update) -> Result<String, UpdateDownloadError> {
     let expected_sha256 = update
         .sha256
         .as_deref()
@@ -527,10 +535,24 @@ fn validate_download_request(
     if !is_sha256_hex(expected_sha256) {
         return Err(UpdateDownloadError::InvalidSha256);
     }
+    Ok(expected_sha256.to_ascii_lowercase())
+}
+
+fn validate_download_request(
+    update: &Update,
+) -> Result<(Vec<String>, String), UpdateDownloadError> {
+    let urls = download_urls_for(&update.download_url).ok_or(UpdateDownloadError::InvalidUrl)?;
+    let _sha256 = normalized_download_sha256(update)?;
     if update.size.is_some_and(|size| size > MAX_DOWNLOAD_BYTES) {
         return Err(UpdateDownloadError::TooLarge);
     }
-    Ok((host, port, path, expected_sha256.to_ascii_lowercase()))
+    let filename = urls
+        .first()
+        .and_then(|url| url.rsplit('/').next())
+        .filter(|name| !name.is_empty())
+        .ok_or(UpdateDownloadError::InvalidUrl)?
+        .to_owned();
+    Ok((urls, filename))
 }
 
 fn verify_download_integrity(
@@ -649,26 +671,67 @@ fn save_download(
     )))
 }
 
-/// Check the update server for a newer stable Windows release. Every network operation
-/// shares one fifteen-second deadline. Asynchronous `WinHTTP` completions and
+/// Check the update server for a newer stable Windows release. Each endpoint
+/// receives a bounded attempt budget while the whole check shares one
+/// twenty-seven-second deadline. Asynchronous `WinHTTP` completions and
 /// cancellation are awaited together, so cancellation promptly wakes an
 /// in-flight request without periodic polling.
 pub(crate) fn check(cancel: &CancelSignal) -> Result<Option<(Update, String)>, UpdateCheckError> {
     check_with_timeout(cancel, CHECK_TIMEOUT)
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "The asynchronous request lifecycle stays together so every handle and context release is visible"
-)]
+fn attempt_deadline(now: Instant, overall_deadline: Instant, budget: Duration) -> Instant {
+    (now + budget).min(overall_deadline)
+}
+
+fn is_terminal_check_error(error: &UpdateCheckError) -> bool {
+    matches!(
+        error,
+        UpdateCheckError::Cancelled | UpdateCheckError::Update(UpdateError::InvalidCurrentVersion)
+    )
+}
+
+fn stops_download_fallback(error: &UpdateDownloadError) -> bool {
+    matches!(
+        error,
+        UpdateDownloadError::Cancelled | UpdateDownloadError::Io(_)
+    )
+}
+
+fn is_github_redirect_status(status: u32) -> bool {
+    matches!(status, 301 | 302 | 303 | 307 | 308)
+}
+
 fn check_with_timeout(
     cancel: &CancelSignal,
     timeout: Duration,
 ) -> Result<Option<(Update, String)>, UpdateCheckError> {
-    let deadline = Instant::now() + timeout;
+    let overall_deadline = Instant::now() + timeout;
+    ensure_active(cancel, overall_deadline)?;
+    let mut last_error = UpdateCheckError::Transport;
+    for (url, budget) in RELEASE_API_URLS.iter().copied().zip(CHECK_ATTEMPT_BUDGETS) {
+        ensure_active(cancel, overall_deadline)?;
+        let endpoint_deadline = attempt_deadline(Instant::now(), overall_deadline, budget);
+        match check_endpoint(cancel, url, endpoint_deadline) {
+            Ok(result) => return Ok(result),
+            Err(error) if is_terminal_check_error(&error) => return Err(error),
+            Err(error) => last_error = error,
+        }
+    }
+    Err(last_error)
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "The asynchronous request lifecycle stays together so every handle and context release is visible"
+)]
+fn check_endpoint(
+    cancel: &CancelSignal,
+    url: &str,
+    deadline: Instant,
+) -> Result<Option<(Update, String)>, UpdateCheckError> {
     ensure_active(cancel, deadline)?;
-    let (host, port, path) =
-        parse_https_url(RELEASE_API_URL).map_err(|_| UpdateCheckError::Transport)?;
+    let (host, port, path) = parse_https_url(url).map_err(|_| UpdateCheckError::Transport)?;
     let agent = wide("DVD-Audio-Maker");
     let session = WinHttpHandle(unsafe {
         WinHttpOpen(
@@ -761,11 +824,11 @@ fn check_with_timeout(
             deadline,
         ));
     }
-    // Async Completion::wait_value enforces the overall 15s deadline, so each
-    // WinHTTP phase may use the remaining wall-clock budget without premature
-    // 7.5s connect timeouts on high-latency links.
+    // Async Completion::wait_value enforces this endpoint's attempt deadline,
+    // so each WinHTTP phase may use the remaining wall-clock budget without
+    // premature connect timeouts on high-latency links.
     set_timeouts(request.0, cancel, deadline)?;
-    let headers = wide("Accept: application/json\r\n");
+    let headers = wide("Accept: application/vnd.github+json, application/json\r\n");
     ensure_active(cancel, deadline)?;
     completion.arm();
     if unsafe {
@@ -860,11 +923,11 @@ fn set_download_timeouts(
     Ok(())
 }
 
-fn require_download_http_ok(
+fn query_download_status(
     request: &WinHttpHandle,
     cancel: &CancelSignal,
     deadline: Instant,
-) -> Result<(), UpdateDownloadError> {
+) -> Result<u32, UpdateDownloadError> {
     ensure_active(cancel, deadline)?;
     let mut status = 0_u32;
     let mut status_len = u32::try_from(size_of::<u32>()).unwrap_or(4);
@@ -886,65 +949,129 @@ fn require_download_http_ok(
         ));
     }
     ensure_active(cancel, deadline)?;
-    if status == 200 {
-        Ok(())
-    } else {
-        Err(UpdateDownloadError::Http(status))
-    }
+    Ok(status)
 }
 
-/// Stream a verified Windows executable update into a staging file. The caller
-/// receives throttled progress events, then applies the staging file or reveals
-/// the verified downloads copy when the installation directory is read-only.
-#[allow(
-    clippy::too_many_lines,
-    reason = "The async WinHTTP request lifecycle and staging cleanup remain together for auditability"
-)]
-pub(crate) fn download_update(
-    update: &Update,
-    cancel: &CancelSignal,
-    mut on_event: impl FnMut(DownloadEvent),
-) -> Result<DownloadOutcome, UpdateDownloadError> {
-    let (host, port, path, expected_sha256) = validate_download_request(update)?;
-    let deadline = Instant::now() + DOWNLOAD_TIMEOUT;
-    ensure_active(cancel, deadline)?;
-    let staged = create_staging_file()?;
-    let guard = TempFileGuard::new(&staged.path);
-    let StagedTempFile {
-        path: staged_path,
-        file: mut output,
-        target_exe,
-        read_only_fallback,
-    } = staged;
+fn query_header_utf16(request: &WinHttpHandle, info_level: u32) -> Option<String> {
+    let mut length = 0_u32;
+    let first = unsafe {
+        WinHttpQueryHeaders(
+            request.0,
+            info_level,
+            ptr::null(),
+            ptr::null_mut(),
+            &raw mut length,
+            ptr::null_mut(),
+        )
+    };
+    if first != 0 || length == 0 || length > MAX_HEADER_BYTES {
+        return None;
+    }
+    let characters = usize::try_from(length).ok()?.checked_add(2)?;
+    let mut buffer = vec![0_u16; characters];
+    let mut buffer_len = u32::try_from(buffer.len().checked_mul(2)?).ok()?;
+    let second = unsafe {
+        WinHttpQueryHeaders(
+            request.0,
+            info_level,
+            ptr::null(),
+            buffer.as_mut_ptr().cast::<c_void>(),
+            &raw mut buffer_len,
+            ptr::null_mut(),
+        )
+    };
+    if second == 0 {
+        return None;
+    }
+    let end = buffer
+        .iter()
+        .position(|&value| value == 0)
+        .unwrap_or(buffer.len());
+    String::from_utf16(&buffer[..end]).ok()
+}
 
-    let agent = wide("DVD-Audio-Maker");
-    let session = WinHttpHandle(unsafe {
-        WinHttpOpen(
-            agent.as_ptr(),
-            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-            ptr::null(),
-            ptr::null(),
-            WINHTTP_FLAG_ASYNC,
-        )
-    });
-    if session.0.is_null() {
-        return Err(download_network_error(NetworkStage::Open, cancel, deadline));
-    }
-    if unsafe {
-        WinHttpSetStatusCallback(
-            session.0,
-            Some(http_status_callback),
-            WINHTTP_CALLBACK_FLAG_COMPLETIONS,
-            0,
-        )
-    } == usize::MAX
-    {
-        return Err(download_network_error(NetworkStage::Open, cancel, deadline));
-    }
-    set_download_timeouts(session.0, cancel, deadline)?;
-    let host_wide = wide(&host);
+fn query_location_header(
+    request: &WinHttpHandle,
+    cancel: &CancelSignal,
+    deadline: Instant,
+) -> Result<Option<String>, UpdateDownloadError> {
     ensure_active(cancel, deadline)?;
-    let connect = WinHttpHandle(unsafe { WinHttpConnect(session.0, host_wide.as_ptr(), port, 0) });
+    let location = query_header_utf16(request, WINHTTP_QUERY_LOCATION);
+    ensure_active(cancel, deadline)?;
+    Ok(location)
+}
+
+fn query_content_length_header(
+    request: &WinHttpHandle,
+    cancel: &CancelSignal,
+    deadline: Instant,
+) -> Result<Option<u64>, UpdateDownloadError> {
+    ensure_active(cancel, deadline)?;
+    let content_length = query_header_utf16(request, WINHTTP_QUERY_CONTENT_LENGTH)
+        .and_then(|value| value.trim().parse::<u64>().ok());
+    ensure_active(cancel, deadline)?;
+    Ok(content_length)
+}
+
+fn is_github_redirect_host(host: &str) -> bool {
+    matches!(
+        host,
+        "release-assets.githubusercontent.com" | "objects.githubusercontent.com"
+    )
+}
+
+fn validate_github_redirect_url(location: &str) -> Option<(String, u16, String)> {
+    if location.chars().any(|character| {
+        character.is_whitespace() || character.is_control() || matches!(character, '\\' | '#')
+    }) {
+        return None;
+    }
+    let scheme = location.get(..8)?;
+    if !scheme.eq_ignore_ascii_case("https://") {
+        return None;
+    }
+    let rest = location.get(8..)?;
+    let (authority, target_rest) = rest.split_once('/')?;
+    if authority.is_empty() || authority.contains(['@', '[', ']', '?', '\\']) {
+        return None;
+    }
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((host, port)) => {
+            if port != "443" || host.is_empty() {
+                return None;
+            }
+            (host, 443_u16)
+        }
+        None => (authority, 443_u16),
+    };
+    if !is_github_redirect_host(host) {
+        return None;
+    }
+    let path_only = target_rest.split('?').next()?;
+    if path_only.is_empty() {
+        return None;
+    }
+    Some((host.to_owned(), port, format!("/{target_rest}")))
+}
+
+struct DownloadResponse {
+    request: WinHttpHandle,
+    _connect: WinHttpHandle,
+    completion: Arc<Completion>,
+}
+
+fn send_download_request(
+    session: HInternet,
+    host: &str,
+    port: u16,
+    path: &str,
+    cancel: &CancelSignal,
+    deadline: Instant,
+) -> Result<DownloadResponse, UpdateDownloadError> {
+    ensure_active(cancel, deadline)?;
+    set_download_timeouts(session, cancel, deadline)?;
+    let host_wide = wide(host);
+    let connect = WinHttpHandle(unsafe { WinHttpConnect(session, host_wide.as_ptr(), port, 0) });
     if connect.0.is_null() {
         return Err(download_network_error(
             NetworkStage::Connect,
@@ -954,7 +1081,7 @@ pub(crate) fn download_update(
     }
     ensure_active(cancel, deadline)?;
     let verb = wide("GET");
-    let path_wide = wide(&path);
+    let path_wide = wide(path);
     let completion = Arc::new(Completion::new(cancel, deadline)?);
     let request = WinHttpHandle(unsafe {
         WinHttpOpenRequest(
@@ -1055,28 +1182,137 @@ pub(crate) fn download_update(
         deadline,
         NetworkStage::ReceiveResponse,
     )?;
-    require_download_http_ok(&request, cancel, deadline)?;
+    Ok(DownloadResponse {
+        request,
+        _connect: connect,
+        completion,
+    })
+}
 
-    let total = update.size;
+fn open_download_response(
+    session: HInternet,
+    host: &str,
+    port: u16,
+    path: &str,
+    cancel: &CancelSignal,
+    initial_deadline: Instant,
+) -> Result<DownloadResponse, UpdateDownloadError> {
+    let allow_redirects = host == "github.com";
+    let mut current_host = host.to_owned();
+    let mut current_port = port;
+    let mut current_path = path.to_owned();
+    let mut redirects = 0_u8;
+    loop {
+        let response = send_download_request(
+            session,
+            &current_host,
+            current_port,
+            &current_path,
+            cancel,
+            initial_deadline,
+        )?;
+        let status = query_download_status(&response.request, cancel, initial_deadline)?;
+        if status == 200 {
+            return Ok(response);
+        }
+        if !allow_redirects || !is_github_redirect_status(status) {
+            return Err(UpdateDownloadError::Http(status));
+        }
+        if redirects >= MAX_GITHUB_REDIRECTS {
+            return Err(UpdateDownloadError::InvalidUrl);
+        }
+        let Some(location) = query_location_header(&response.request, cancel, initial_deadline)?
+        else {
+            return Err(UpdateDownloadError::InvalidUrl);
+        };
+        let Some((next_host, next_port, next_path)) = validate_github_redirect_url(&location)
+        else {
+            return Err(UpdateDownloadError::InvalidUrl);
+        };
+        drop(response);
+        ensure_active(cancel, initial_deadline)?;
+        current_host = next_host;
+        current_port = next_port;
+        current_path = next_path;
+        redirects += 1;
+    }
+}
+
+fn reset_staged_output(
+    output: &mut File,
+    staged_path: &Path,
+    total: Option<u64>,
+    on_event: &mut impl FnMut(DownloadEvent),
+) -> Result<(), UpdateDownloadError> {
+    output
+        .set_len(0)
+        .map_err(|error| io_failure("Could not truncate update file", staged_path, &error))?;
+    output
+        .seek(SeekFrom::Start(0))
+        .map_err(|error| io_failure("Could not rewind update file", staged_path, &error))?;
+    on_event(DownloadEvent::Progress {
+        downloaded: 0,
+        total,
+    });
+    Ok(())
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "The async WinHTTP read loop stays together with its progress and integrity checks"
+)]
+fn download_candidate(
+    session: HInternet,
+    url: &str,
+    update: &Update,
+    expected_sha256: &str,
+    output: &mut File,
+    staged_path: &Path,
+    cancel: &CancelSignal,
+    overall_deadline: Instant,
+    initial_deadline: Instant,
+    on_event: &mut impl FnMut(DownloadEvent),
+) -> Result<(), UpdateDownloadError> {
+    let (host, port, path) = parse_https_url(url).map_err(|_| UpdateDownloadError::InvalidUrl)?;
+    let response = open_download_response(session, &host, port, &path, cancel, initial_deadline)?;
+    let content_length = query_content_length_header(&response.request, cancel, initial_deadline)?;
+    if let Some(header_len) = content_length {
+        if header_len > MAX_DOWNLOAD_BYTES {
+            return Err(UpdateDownloadError::TooLarge);
+        }
+        if let Some(expected) = update.size
+            && header_len != expected
+        {
+            return Err(UpdateDownloadError::SizeMismatch {
+                expected,
+                actual: header_len,
+            });
+        }
+    }
+    let expected_size = update.size.or(content_length);
     let mut downloaded = 0_u64;
     let mut prefix = Vec::with_capacity(2);
     let mut hasher = Sha256Hasher::new();
     let mut last_progress = Instant::now();
-    on_event(DownloadEvent::Progress { downloaded, total });
+    on_event(DownloadEvent::Progress {
+        downloaded,
+        total: expected_size,
+    });
     loop {
-        set_download_timeouts(request.0, cancel, deadline)?;
-        completion.arm();
-        if unsafe { WinHttpQueryDataAvailable(request.0, ptr::null_mut()) } == 0 {
+        set_download_timeouts(response.request.0, cancel, overall_deadline)?;
+        response.completion.arm();
+        if unsafe { WinHttpQueryDataAvailable(response.request.0, ptr::null_mut()) } == 0 {
             return Err(download_network_error(
                 NetworkStage::ReadResponse,
                 cancel,
-                deadline,
+                overall_deadline,
             ));
         }
-        let available = completion.wait_value(
+        let available = response.completion.wait_value(
             WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE,
             cancel,
-            deadline,
+            overall_deadline,
             NetworkStage::ReadResponse,
         )?;
         if available == 0 {
@@ -1088,11 +1324,11 @@ pub(crate) fn download_update(
         let to_read = usize::try_from(available)
             .unwrap_or(READ_BUFFER_BYTES)
             .min(READ_BUFFER_BYTES);
-        completion.arm();
+        response.completion.arm();
         if unsafe {
             WinHttpReadData(
-                request.0,
-                completion.buffer_pointer(),
+                response.request.0,
+                response.completion.buffer_pointer(),
                 u32::try_from(to_read).unwrap_or(0),
                 ptr::null_mut(),
             )
@@ -1101,13 +1337,13 @@ pub(crate) fn download_update(
             return Err(download_network_error(
                 NetworkStage::ReadResponse,
                 cancel,
-                deadline,
+                overall_deadline,
             ));
         }
-        let read = usize::try_from(completion.wait_value(
+        let read = usize::try_from(response.completion.wait_value(
             WINHTTP_CALLBACK_STATUS_READ_COMPLETE,
             cancel,
-            deadline,
+            overall_deadline,
             NetworkStage::ReadResponse,
         )?)
         .unwrap_or(0)
@@ -1115,7 +1351,7 @@ pub(crate) fn download_update(
         if read == 0 {
             return Err(UpdateDownloadError::Transport);
         }
-        let bytes = completion.read_bytes(read);
+        let bytes = response.completion.read_bytes(read);
         if prefix.len() < 2 {
             let needed = 2 - prefix.len();
             prefix.extend_from_slice(&bytes[..bytes.len().min(needed)]);
@@ -1123,32 +1359,130 @@ pub(crate) fn download_update(
         hasher.update(bytes);
         output
             .write_all(bytes)
-            .map_err(|error| io_failure("Could not write update file", &staged_path, &error))?;
+            .map_err(|error| io_failure("Could not write update file", staged_path, &error))?;
         downloaded = downloaded
             .checked_add(u64::try_from(read).unwrap_or(u64::MAX))
             .ok_or(UpdateDownloadError::TooLarge)?;
         if last_progress.elapsed() >= DOWNLOAD_PROGRESS_INTERVAL {
-            on_event(DownloadEvent::Progress { downloaded, total });
+            on_event(DownloadEvent::Progress {
+                downloaded,
+                total: expected_size,
+            });
             last_progress = Instant::now();
         }
     }
-    ensure_active(cancel, deadline)?;
-    on_event(DownloadEvent::Progress { downloaded, total });
+    ensure_active(cancel, overall_deadline)?;
+    on_event(DownloadEvent::Progress {
+        downloaded,
+        total: expected_size,
+    });
     on_event(DownloadEvent::Verifying);
     output
         .flush()
-        .map_err(|error| io_failure("Could not flush update file", &staged_path, &error))?;
+        .map_err(|error| io_failure("Could not flush update file", staged_path, &error))?;
     output
         .sync_all()
-        .map_err(|error| io_failure("Could not finalize update file", &staged_path, &error))?;
+        .map_err(|error| io_failure("Could not finalize update file", staged_path, &error))?;
     let actual_sha256 = hasher.finalize_hex();
     verify_download_integrity(
         downloaded,
         &prefix,
-        update.size,
-        &expected_sha256,
+        expected_size,
+        expected_sha256,
         &actual_sha256,
     )?;
+    Ok(())
+}
+
+/// Stream a verified Windows executable update into a staging file. The caller
+/// receives throttled progress events, then applies the staging file or reveals
+/// the verified downloads copy when the installation directory is read-only.
+/// Candidate endpoints are tried in strict priority order and share one
+/// overall fifteen-minute deadline.
+#[allow(
+    clippy::too_many_lines,
+    reason = "The async WinHTTP request lifecycle and staging cleanup remain together for auditability"
+)]
+pub(crate) fn download_update(
+    update: &Update,
+    cancel: &CancelSignal,
+    mut on_event: impl FnMut(DownloadEvent),
+) -> Result<DownloadOutcome, UpdateDownloadError> {
+    let (urls, _filename) = validate_download_request(update)?;
+    let expected_sha256 = normalized_download_sha256(update)?;
+    let deadline = Instant::now() + DOWNLOAD_TIMEOUT;
+    ensure_active(cancel, deadline)?;
+    let staged = create_staging_file()?;
+    let guard = TempFileGuard::new(&staged.path);
+    let StagedTempFile {
+        path: staged_path,
+        file: mut output,
+        target_exe,
+        read_only_fallback,
+    } = staged;
+
+    let agent = wide("DVD-Audio-Maker");
+    let session = WinHttpHandle(unsafe {
+        WinHttpOpen(
+            agent.as_ptr(),
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            ptr::null(),
+            ptr::null(),
+            WINHTTP_FLAG_ASYNC,
+        )
+    });
+    if session.0.is_null() {
+        return Err(download_network_error(NetworkStage::Open, cancel, deadline));
+    }
+    if unsafe {
+        WinHttpSetStatusCallback(
+            session.0,
+            Some(http_status_callback),
+            WINHTTP_CALLBACK_FLAG_COMPLETIONS,
+            0,
+        )
+    } == usize::MAX
+    {
+        return Err(download_network_error(NetworkStage::Open, cancel, deadline));
+    }
+
+    let total = update.size;
+    let mut last_error = None;
+    let mut completed = false;
+    for (index, candidate_url) in urls.iter().enumerate() {
+        ensure_active(cancel, deadline)?;
+        if index > 0 {
+            reset_staged_output(&mut output, &staged_path, total, &mut on_event)?;
+        }
+        let tier_timeout = DOWNLOAD_TIER_TIMEOUTS
+            .get(index)
+            .copied()
+            .unwrap_or(DOWNLOAD_OPERATION_TIMEOUT);
+        let initial_deadline = attempt_deadline(Instant::now(), deadline, tier_timeout);
+        let result = download_candidate(
+            session.0,
+            candidate_url,
+            update,
+            &expected_sha256,
+            &mut output,
+            &staged_path,
+            cancel,
+            deadline,
+            initial_deadline,
+            &mut on_event,
+        );
+        match result {
+            Ok(()) => {
+                completed = true;
+                break;
+            }
+            Err(error) if stops_download_fallback(&error) => return Err(error),
+            Err(error) => last_error = Some(error),
+        }
+    }
+    if !completed {
+        return Err(last_error.unwrap_or(UpdateDownloadError::Transport));
+    }
     drop(output);
     if let Some(downloads_dir) = read_only_fallback {
         let _verified = verify_staged_file(&staged_path, &expected_sha256)?;
@@ -1423,11 +1757,11 @@ impl UpdateCheckError {
             .replace("{detail}", detail),
             Self::Timeout => phrase(
                 lang,
-                "检查更新超时（15 秒），请检查网络连接后重试。",
-                "檢查更新逾時（15 秒），請檢查網路連線後重試。",
-                "The update check timed out after 15 seconds. Check your connection and try again.",
-                "更新確認が 15 秒以内に完了しませんでした。ネットワーク接続を確認して再試行してください。",
-                "업데이트 확인이 15초 안에 완료되지 않았습니다. 네트워크 연결을 확인한 후 다시 시도하세요.",
+                "检查更新超时（27 秒），请检查网络连接后重试。",
+                "檢查更新逾時（27 秒），請檢查網路連線後重試。",
+                "The update check timed out after 27 seconds. Check your connection and try again.",
+                "更新確認が 27 秒以内に完了しませんでした。ネットワーク接続を確認して再試行してください。",
+                "업데이트 확인이 27초 안에 완료되지 않았습니다. 네트워크 연결을 확인한 후 다시 시도하세요.",
             )
             .to_owned(),
             Self::Cancelled => phrase(
@@ -2517,30 +2851,59 @@ mod tests {
     fn release_update(sha256: Option<String>) -> Update {
         Update {
             version: "v1.3".into(),
-            download_url: format!("{DOWNLOAD_URL_PREFIX}v1.3/DVD-Audio-Maker-v1.3-win-x64.exe"),
+            download_url: "https://github.com/Yuzuriha03/DVD-Audio-Maker/releases/download/v1.3/DVD-Audio-Maker-v1.3-win-x64.exe".into(),
             size: Some(MIN_EXECUTABLE_BYTES),
             sha256,
         }
     }
 
     #[test]
-    fn download_validation_requires_the_pinned_server_and_a_sha256_digest() {
+    fn download_validation_expands_pinned_urls_and_requires_a_sha256_digest() {
         let digest = "ab".repeat(32);
         let update = release_update(Some(digest.to_ascii_uppercase()));
-        let (host, port, path, normalized) = validate_download_request(&update).unwrap();
-        assert_eq!(host, "dvda.maphymistry.com");
-        assert_eq!(port, 443);
+        let (urls, filename) = validate_download_request(&update).unwrap();
+        assert_eq!(filename, "DVD-Audio-Maker-v1.3-win-x64.exe");
         assert_eq!(
-            path,
-            "/releases/download/v1.3/DVD-Audio-Maker-v1.3-win-x64.exe"
+            urls,
+            vec![
+                format!(
+                    "https://github.com/Yuzuriha03/DVD-Audio-Maker/releases/download/v1.3/{filename}"
+                ),
+                format!(
+                    "https://gh-proxy.com/https://github.com/Yuzuriha03/DVD-Audio-Maker/releases/download/v1.3/{filename}"
+                ),
+                format!(
+                    "https://gh-proxy.org/https://github.com/Yuzuriha03/DVD-Audio-Maker/releases/download/v1.3/{filename}"
+                ),
+                format!("https://dvda.maphymistry.com/releases/download/v1.3/{filename}"),
+            ]
         );
-        assert_eq!(normalized, digest);
+        assert_eq!(normalized_download_sha256(&update).unwrap(), digest);
+        let mirror = Update {
+            download_url: format!(
+                "https://gh-proxy.org/https://github.com/Yuzuriha03/DVD-Audio-Maker/releases/download/v1.3/{filename}"
+            ),
+            ..update.clone()
+        };
+        assert_eq!(
+            validate_download_request(&mirror).unwrap(),
+            (urls.clone(), filename.clone())
+        );
+        let fallback = Update {
+            download_url: format!("https://dvda.maphymistry.com/releases/download/v1.3/{filename}"),
+            ..update.clone()
+        };
+        assert_eq!(
+            validate_download_request(&fallback).unwrap(),
+            (urls, filename)
+        );
 
         for url in [
-            "http://dvda.maphymistry.com/releases/download/v1.3/file.exe",
-            "https://dvda.maphymistry.com/releases/latest",
-            "https://dvda.maphymistry.com.evil.invalid/releases/download/v1.3/file.exe",
-            "https://updates.maphymistry.com/releases/download/v1.3/file.exe",
+            "http://github.com/Yuzuriha03/DVD-Audio-Maker/releases/download/v1.3/DVD-Audio-Maker-v1.3-win-x64.exe",
+            "https://github.com/Yuzuriha03/DVD-Audio-Maker/releases/latest",
+            "https://github.com.evil.invalid/Yuzuriha03/DVD-Audio-Maker/releases/download/v1.3/DVD-Audio-Maker-v1.3-win-x64.exe",
+            "https://updates.maphymistry.com/releases/download/v1.3/DVD-Audio-Maker-v1.3-win-x64.exe",
+            "https://dvda.maphymistry.com/releases/download/v1.3/app.exe",
         ] {
             let mut invalid = update.clone();
             invalid.download_url = url.into();
@@ -2565,6 +2928,129 @@ mod tests {
             validate_download_request(&oversized),
             Err(UpdateDownloadError::TooLarge)
         ));
+    }
+
+    #[test]
+    fn github_redirects_only_allow_pinned_asset_hosts_and_targets() {
+        assert_eq!(
+            validate_github_redirect_url(
+                "https://release-assets.githubusercontent.com/github-production-release-asset/123?sig=abc&se=1"
+            ),
+            Some((
+                "release-assets.githubusercontent.com".into(),
+                443,
+                "/github-production-release-asset/123?sig=abc&se=1".into(),
+            ))
+        );
+        assert_eq!(
+            validate_github_redirect_url(
+                "HTTPS://objects.githubusercontent.com:443/path/file.bin?x=1"
+            ),
+            Some((
+                "objects.githubusercontent.com".into(),
+                443,
+                "/path/file.bin?x=1".into(),
+            ))
+        );
+        for rejected in [
+            "http://release-assets.githubusercontent.com/path",
+            "https://example.com/path",
+            "https://release-assets.githubusercontent.com.evil.invalid/path",
+            "https://sub.release-assets.githubusercontent.com/path",
+            "https://release-assets.githubusercontent.com:444/path",
+            "https://release-assets.githubusercontent.com:0443/path",
+            "https://release-assets.githubusercontent.com./path",
+            "https://user@release-assets.githubusercontent.com/path",
+            "https://release-assets.githubusercontent.com/path#fragment",
+            "https://release-assets.githubusercontent.com/path\\evil",
+            "https://release-assets.githubusercontent.com/",
+            "https://release-assets.githubusercontent.com",
+            "https://release-assets.githubusercontent.com/path with space",
+            "https://release-assets.githubusercontent.com/path\tcontrol",
+            "https://192.0.2.1/path",
+            "https://RELEASE-ASSETS.GITHUBUSERCONTENT.COM/path",
+        ] {
+            assert_eq!(
+                validate_github_redirect_url(rejected),
+                None,
+                "accepted: {rejected}"
+            );
+        }
+    }
+
+    #[test]
+    fn fallback_budgets_and_error_classification_are_bounded() {
+        assert_eq!(CHECK_TIMEOUT, Duration::from_secs(27));
+        assert_eq!(
+            CHECK_ATTEMPT_BUDGETS,
+            [
+                Duration::from_secs(5),
+                Duration::from_secs(6),
+                Duration::from_secs(6),
+                Duration::from_secs(10),
+            ]
+        );
+        assert_eq!(
+            DOWNLOAD_TIER_TIMEOUTS,
+            [
+                Duration::from_secs(8),
+                Duration::from_secs(10),
+                Duration::from_secs(10),
+                Duration::from_secs(15),
+            ]
+        );
+        let now = Instant::now();
+        let overall = now + Duration::from_secs(7);
+        assert_eq!(
+            attempt_deadline(now, overall, Duration::from_secs(5)),
+            now + Duration::from_secs(5)
+        );
+        assert_eq!(
+            attempt_deadline(now, overall, Duration::from_secs(10)),
+            overall
+        );
+
+        assert!(is_terminal_check_error(&UpdateCheckError::Cancelled));
+        assert!(is_terminal_check_error(&UpdateCheckError::Update(
+            UpdateError::InvalidCurrentVersion
+        )));
+        for error in [
+            UpdateCheckError::Timeout,
+            UpdateCheckError::Transport,
+            UpdateCheckError::Http(500),
+            UpdateCheckError::ResponseTooLarge,
+            UpdateCheckError::InvalidUtf8,
+            UpdateCheckError::Update(UpdateError::InvalidResponse),
+            UpdateCheckError::Update(UpdateError::InvalidReleaseVersion),
+            UpdateCheckError::Update(UpdateError::InvalidAsset),
+        ] {
+            assert!(!is_terminal_check_error(&error));
+        }
+
+        assert!(stops_download_fallback(&UpdateDownloadError::Cancelled));
+        assert!(stops_download_fallback(&UpdateDownloadError::Io(
+            "disk full".into()
+        )));
+        for error in [
+            UpdateDownloadError::InvalidUrl,
+            UpdateDownloadError::Timeout,
+            UpdateDownloadError::Http(302),
+            UpdateDownloadError::Transport,
+            UpdateDownloadError::HashMismatch,
+            UpdateDownloadError::SizeMismatch {
+                expected: 1,
+                actual: 2,
+            },
+            UpdateDownloadError::NotWindowsExecutable,
+        ] {
+            assert!(!stops_download_fallback(&error));
+        }
+        for status in [301, 302, 303, 307, 308] {
+            assert!(is_github_redirect_status(status));
+        }
+        for status in [200, 300, 304, 305, 306, 309, 404] {
+            assert!(!is_github_redirect_status(status));
+        }
     }
 
     #[test]

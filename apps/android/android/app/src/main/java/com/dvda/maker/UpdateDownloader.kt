@@ -46,17 +46,38 @@ internal class UpdateDownloader(
         val verifyingText: String,
         val readyTitle: String,
         val readyText: String,
+        val candidateUrls: List<String> = listOf(url),
     ) {
-        fun isValid(): Boolean =
-            SHA256_HEX.matches(expectedSha256) &&
-                (expectedSize == null || expectedSize in 1L..MAX_APK_BYTES) &&
-                validateUpdateUrl(url)?.version == version
+        fun isValid(): Boolean {
+            if (!SHA256_HEX.matches(expectedSha256)) return false
+            if (expectedSize != null && expectedSize !in 1L..MAX_APK_BYTES) return false
+            val primary = validateUpdateUrl(url) ?: return false
+            if (primary.version != version) return false
+            if (candidateUrls.isEmpty()) return false
+            val normalizedFirst = validateUpdateUrl(candidateUrls.first())?.url ?: return false
+            if (normalizedFirst != primary.url) return false
+            val seen: MutableSet<String> = mutableSetOf()
+            for (candidate in candidateUrls) {
+                val validated = validateUpdateUrl(candidate) ?: return false
+                if (validated.version != primary.version || validated.fileName != primary.fileName) {
+                    return false
+                }
+                if (!seen.add(validated.url)) return false
+            }
+            return true
+        }
     }
 
     data class ValidatedUrl(
         val url: String,
         val version: String,
         val fileName: String,
+    )
+
+    data class CandidateEndpoint(
+        val url: String,
+        val allowGitHubRedirects: Boolean,
+        val connectTimeoutMs: Int,
     )
 
     private val deadline = SystemClock.elapsedRealtime() + DOWNLOAD_TIMEOUT_MS
@@ -97,131 +118,51 @@ internal class UpdateDownloader(
             val updatesDirectory = updatesDirectory(appContext, create = true)
                 ?: throw IOException("Update cache directory is unavailable or unsafe")
             val target = File(updatesDirectory, validated.fileName)
-            val temporary = File(updatesDirectory, ".tmp-${UUID.randomUUID()}.apk")
-            if (!temporary.createNewFile()) throw IOException("Cannot create update temporary file")
-            tempFile = temporary
-
-            val https = (URL(request.url).openConnection() as? HttpsURLConnection)
-                ?: throw IOException("Update URL is not HTTPS")
-            connection = https
-            checkActive()
-            https.instanceFollowRedirects = false
-            https.connectTimeout = CONNECT_TIMEOUT_MS
-            https.readTimeout = READ_TIMEOUT_MS
-            https.useCaches = false
-            https.requestMethod = "GET"
-            https.setRequestProperty("User-Agent", "DVD-Audio-Maker-Android/${installedVersion()}")
-            https.setRequestProperty("Accept", "$MIME_TYPE, application/octet-stream")
-            https.setRequestProperty("Accept-Encoding", "identity")
-
-            checkActive()
-            val responseCode = https.responseCode
-            if (responseCode != HttpURLConnection.HTTP_OK) {
-                throw IOException("Update server returned HTTP $responseCode; direct HTTP 200 is required")
+            if (request.candidateUrls.isEmpty()) {
+                throw IOException("Refusing unpinned update endpoint")
             }
-            if (https.url.host != PINNED_HOST ||
-                https.url.authority != PINNED_HOST ||
-                https.url.userInfo != null ||
-                https.url.port != -1
-            ) {
-                throw IOException("Refusing unpinned update connection")
+            val candidates = request.candidateUrls.map { rawUrl ->
+                endpointFor(rawUrl) ?: throw IOException("Refusing unpinned update endpoint")
             }
-
-            val contentLength = https.contentLengthLong
-            if (contentLength > MAX_APK_BYTES) {
-                throw IOException("Update download exceeds the 256 MiB limit")
-            }
-            if (expectedSize != null && contentLength >= 0L && contentLength != expectedSize) {
-                throw IOException(
-                    "Update size mismatch: server reports $contentLength bytes, expected $expectedSize",
-                )
-            }
-            val total = when {
-                contentLength >= 0L -> contentLength
-                expectedSize != null -> expectedSize
-                else -> -1L
-            }
-            UpdateCoordinator.progress(id, "downloading", 0L, total)
-
-            val digest = MessageDigest.getInstance("SHA-256")
-            val zipPrefix = ByteArray(4)
-            var zipPrefixLength = 0
-            var downloaded = 0L
-            var lastReportAt = SystemClock.elapsedRealtime()
-            checkActive()
-            https.inputStream.use { input ->
-                FileOutputStream(temporary).use { fileOutput ->
-                    BufferedOutputStream(fileOutput, BUFFER_BYTES).use { output ->
-                        val buffer = ByteArray(BUFFER_BYTES)
-                        while (true) {
-                            checkActive()
-                            val read = input.read(buffer)
-                            if (read < 0) break
-                            checkActive()
-                            if (read == 0) continue
-
-                            val nextDownloaded = downloaded + read.toLong()
-                            if (nextDownloaded > MAX_APK_BYTES) {
-                                throw IOException("Update download exceeds the 256 MiB limit")
-                            }
-                            if (expectedSize != null && nextDownloaded > expectedSize) {
-                                throw IOException(
-                                    "Downloaded update exceeds expected size of $expectedSize bytes",
-                                )
-                            }
-                            if (zipPrefixLength < zipPrefix.size) {
-                                val copyCount = minOf(zipPrefix.size - zipPrefixLength, read)
-                                System.arraycopy(buffer, 0, zipPrefix, zipPrefixLength, copyCount)
-                                zipPrefixLength += copyCount
-                            }
-                            output.write(buffer, 0, read)
-                            digest.update(buffer, 0, read)
-                            downloaded = nextDownloaded
-                            val now = SystemClock.elapsedRealtime()
-                            if (now - lastReportAt >= PROGRESS_INTERVAL_MS) {
-                                lastReportAt = now
-                                UpdateCoordinator.progress(id, "downloading", downloaded, total)
-                            }
-                        }
-                        output.flush()
+            var lastFailure: IOException? = null
+            var attempted = 0
+            for (candidate in candidates) {
+                checkActive()
+                if (attempted > 0) {
+                    UpdateCoordinator.progress(id, "downloading", 0L, expectedSize ?: -1L)
+                }
+                attempted += 1
+                val temporary = File(updatesDirectory, ".tmp-${UUID.randomUUID()}.apk")
+                try {
+                    if (!temporary.createNewFile()) {
+                        throw IOException("Cannot create update temporary file")
                     }
+                    tempFile = temporary
+                    downloadCandidate(candidate, validated, temporary, expectedSize)
+                    checkActive()
+                    verifyArchive(temporary)
+                    UpdateCoordinator.publish(id, target) {
+                        checkActive()
+                        Os.rename(temporary.path, target.path)
+                        tempFile = null
+                        cleanupStaleFiles(updatesDirectory, keep = target)
+                    }
+                    return
+                } catch (failure: IOException) {
+                    lastFailure = failure
+                    if (tempFile === temporary) {
+                        tempFile = null
+                        runCatching { temporary.delete() }
+                    }
+                } catch (failure: Exception) {
+                    if (tempFile === temporary) {
+                        tempFile = null
+                        runCatching { temporary.delete() }
+                    }
+                    throw failure
                 }
             }
-
-            checkActive()
-            UpdateCoordinator.progress(id, "verifying", downloaded, total)
-
-            if (expectedSize != null && downloaded != expectedSize) {
-                throw IOException(
-                    "Downloaded update size mismatch: got $downloaded bytes, expected $expectedSize",
-                )
-            }
-            if (contentLength >= 0L && downloaded != contentLength) {
-                throw IOException(
-                    "Downloaded update size mismatch: got $downloaded bytes, " +
-                        "expected $contentLength from the server",
-                )
-            }
-            if (zipPrefixLength < zipPrefix.size ||
-                zipPrefix[0] != 0x50.toByte() ||
-                zipPrefix[1] != 0x4B.toByte() ||
-                zipPrefix[2] != 0x03.toByte() ||
-                zipPrefix[3] != 0x04.toByte()
-            ) {
-                throw IOException("Downloaded update is not a valid APK (missing ZIP signature)")
-            }
-
-            if (!constantTimeEquals(toHex(digest.digest()), request.expectedSha256.lowercase())) {
-                throw IOException("SHA-256 mismatch for update ${request.version}")
-            }
-            checkActive()
-            verifyArchive(temporary)
-            UpdateCoordinator.publish(id, target) {
-                checkActive()
-                Os.rename(temporary.path, target.path)
-                tempFile = null
-                cleanupStaleFiles(updatesDirectory, keep = target)
-            }
+            throw lastFailure ?: IOException("Update download failed")
         } catch (_: CancellationException) {
             // The coordinator already emitted cancellation or timeout for this generation.
         } catch (failure: Exception) {
@@ -230,6 +171,219 @@ internal class UpdateDownloader(
             runCatching { tempFile?.delete() }
             runCatching { connection?.disconnect() }
             connection = null
+        }
+    }
+
+    private fun downloadCandidate(
+        candidate: CandidateEndpoint,
+        validated: ValidatedUrl,
+        temporary: File,
+        expectedSize: Long?,
+    ) {
+        val initialUrl = runCatching { URL(candidate.url) }.getOrNull()
+            ?: throw IOException("Invalid update endpoint")
+        if (initialUrl.protocol != "https" ||
+            initialUrl.userInfo != null ||
+            (initialUrl.port != -1 && initialUrl.port != 443) ||
+            initialUrl.query != null ||
+            initialUrl.ref != null
+        ) {
+            throw IOException("Refusing unpinned update endpoint")
+        }
+        val endpointPath = initialUrl.path ?: throw IOException("Invalid update endpoint")
+        val root = ALLOWED_ROOTS.firstOrNull { pinned ->
+            initialUrl.host == pinned.host && endpointPath.startsWith(pinned.pathPrefix)
+        } ?: throw IOException("Refusing unpinned update endpoint")
+        if (root.allowGitHubRedirects != candidate.allowGitHubRedirects ||
+            root.connectTimeoutMs != candidate.connectTimeoutMs
+        ) {
+            throw IOException("Refusing unpinned update endpoint")
+        }
+        val validatedEndpoint = validateUpdateUrl(candidate.url)
+            ?: throw IOException("Refusing unpinned update endpoint")
+        if (validatedEndpoint.version != validated.version ||
+            validatedEndpoint.fileName != validated.fileName
+        ) {
+            throw IOException("Refusing unpinned update endpoint")
+        }
+        var currentUrl = initialUrl
+        val expectedHost = root.host
+        var directAttempt = true
+        var redirectHops = 0
+
+        while (true) {
+            checkActive()
+            var https: HttpsURLConnection? = null
+            try {
+                val opened = (currentUrl.openConnection() as? HttpsURLConnection)
+                    ?: throw IOException("Update URL is not HTTPS")
+                https = opened
+                connection = opened
+                checkActive()
+                opened.instanceFollowRedirects = false
+                opened.connectTimeout = candidate.connectTimeoutMs
+                opened.readTimeout = READ_TIMEOUT_MS
+                opened.useCaches = false
+                opened.requestMethod = "GET"
+                opened.setRequestProperty(
+                    "User-Agent",
+                    "DVD-Audio-Maker-Android/${installedVersion()}",
+                )
+                opened.setRequestProperty("Accept", "$MIME_TYPE, application/octet-stream")
+                opened.setRequestProperty("Accept-Encoding", "identity")
+
+                checkActive()
+                val responseCode = opened.responseCode
+                if (responseCode in REDIRECT_RESPONSE_CODES) {
+                    if (!candidate.allowGitHubRedirects) {
+                        throw IOException(
+                            "Update server returned HTTP $responseCode; direct HTTP 200 is required",
+                        )
+                    }
+                    if (redirectHops >= MAX_GITHUB_REDIRECT_HOPS) {
+                        throw IOException("Update download exceeded the redirect limit")
+                    }
+                    val location = opened.getHeaderField("Location")
+                        ?: throw IOException("Update redirect is missing a Location header")
+                    val next = validateGitHubRedirectUrl(location)
+                        ?: throw IOException("Refusing unpinned update redirect")
+                    if (connection === opened) connection = null
+                    runCatching { opened.disconnect() }
+                    https = null
+                    currentUrl = next
+                    directAttempt = false
+                    redirectHops += 1
+                    continue
+                }
+                if (responseCode != HttpURLConnection.HTTP_OK) {
+                    throw IOException(
+                        "Update server returned HTTP $responseCode; direct HTTP 200 is required",
+                    )
+                }
+                verifyConnectionTarget(opened, expectedHost, directAttempt)
+
+                val contentLength = opened.contentLengthLong
+                if (contentLength > MAX_APK_BYTES) {
+                    throw IOException("Update download exceeds the 256 MiB limit")
+                }
+                if (expectedSize != null && contentLength >= 0L && contentLength != expectedSize) {
+                    throw IOException(
+                        "Update size mismatch: server reports $contentLength bytes, expected $expectedSize",
+                    )
+                }
+                val total = when {
+                    contentLength >= 0L -> contentLength
+                    expectedSize != null -> expectedSize
+                    else -> -1L
+                }
+                UpdateCoordinator.progress(id, "downloading", 0L, total)
+
+                val digest = MessageDigest.getInstance("SHA-256")
+                val zipPrefix = ByteArray(4)
+                var zipPrefixLength = 0
+                var downloaded = 0L
+                var lastReportAt = SystemClock.elapsedRealtime()
+                checkActive()
+                opened.inputStream.use { input ->
+                    FileOutputStream(temporary).use { fileOutput ->
+                        BufferedOutputStream(fileOutput, BUFFER_BYTES).use { output ->
+                            val buffer = ByteArray(BUFFER_BYTES)
+                            while (true) {
+                                checkActive()
+                                val read = input.read(buffer)
+                                if (read < 0) break
+                                checkActive()
+                                if (read == 0) continue
+
+                                val nextDownloaded = downloaded + read.toLong()
+                                if (nextDownloaded > MAX_APK_BYTES) {
+                                    throw IOException("Update download exceeds the 256 MiB limit")
+                                }
+                                if (expectedSize != null && nextDownloaded > expectedSize) {
+                                    throw IOException(
+                                        "Downloaded update exceeds expected size of $expectedSize bytes",
+                                    )
+                                }
+                                if (zipPrefixLength < zipPrefix.size) {
+                                    val copyCount = minOf(zipPrefix.size - zipPrefixLength, read)
+                                    System.arraycopy(buffer, 0, zipPrefix, zipPrefixLength, copyCount)
+                                    zipPrefixLength += copyCount
+                                }
+                                output.write(buffer, 0, read)
+                                digest.update(buffer, 0, read)
+                                downloaded = nextDownloaded
+                                val now = SystemClock.elapsedRealtime()
+                                if (now - lastReportAt >= PROGRESS_INTERVAL_MS) {
+                                    lastReportAt = now
+                                    UpdateCoordinator.progress(id, "downloading", downloaded, total)
+                                }
+                            }
+                            output.flush()
+                        }
+                    }
+                }
+
+                checkActive()
+                UpdateCoordinator.progress(id, "verifying", downloaded, total)
+
+                if (expectedSize != null && downloaded != expectedSize) {
+                    throw IOException(
+                        "Downloaded update size mismatch: got $downloaded bytes, expected $expectedSize",
+                    )
+                }
+                if (contentLength >= 0L && downloaded != contentLength) {
+                    throw IOException(
+                        "Downloaded update size mismatch: got $downloaded bytes, " +
+                            "expected $contentLength from the server",
+                    )
+                }
+                if (zipPrefixLength < zipPrefix.size ||
+                    zipPrefix[0] != 0x50.toByte() ||
+                    zipPrefix[1] != 0x4B.toByte() ||
+                    zipPrefix[2] != 0x03.toByte() ||
+                    zipPrefix[3] != 0x04.toByte()
+                ) {
+                    throw IOException("Downloaded update is not a valid APK (missing ZIP signature)")
+                }
+
+                if (!constantTimeEquals(toHex(digest.digest()), request.expectedSha256.lowercase())) {
+                    throw IOException("SHA-256 mismatch for update ${request.version}")
+                }
+                return
+            } finally {
+                val pending = https
+                if (pending != null) {
+                    if (connection === pending) connection = null
+                    runCatching { pending.disconnect() }
+                }
+            }
+        }
+    }
+
+    private fun verifyConnectionTarget(
+        connection: HttpsURLConnection,
+        expectedHost: String,
+        directAttempt: Boolean,
+    ) {
+        val url = connection.url
+        if (url.protocol != "https" || url.userInfo != null || url.ref != null) {
+            throw IOException("Refusing unpinned update connection")
+        }
+        val port = url.port
+        if (port != -1 && port != 443) {
+            throw IOException("Refusing unpinned update connection")
+        }
+        val host = url.host ?: throw IOException("Refusing unpinned update connection")
+        val allowedHost = if (directAttempt) {
+            host == expectedHost
+        } else {
+            host == GITHUB_RELEASE_ASSET_HOST || host == GITHUB_OBJECTS_HOST
+        }
+        if (!allowedHost) {
+            throw IOException("Refusing unpinned update connection")
+        }
+        if (directAttempt && url.query != null) {
+            throw IOException("Refusing unpinned update connection")
         }
     }
 
@@ -262,10 +416,46 @@ internal class UpdateDownloader(
         const val MIME_TYPE = "application/vnd.android.package-archive"
         const val MAX_APK_BYTES = 256L * 1024L * 1024L
 
-        private const val PINNED_HOST = "dvda.maphymistry.com"
-        private const val DOWNLOAD_PATH_PREFIX = "/releases/download/"
-        private const val CONNECT_TIMEOUT_MS = 15_000
+        private const val GITHUB_RELEASE_ASSET_HOST = "release-assets.githubusercontent.com"
+        private const val GITHUB_OBJECTS_HOST = "objects.githubusercontent.com"
+        private const val MAX_GITHUB_REDIRECT_HOPS = 2
         private const val READ_TIMEOUT_MS = 30_000
+        private val REDIRECT_RESPONSE_CODES = setOf(301, 302, 303, 307, 308)
+
+        private data class PinnedRoot(
+            val host: String,
+            val pathPrefix: String,
+            val allowGitHubRedirects: Boolean,
+            val connectTimeoutMs: Int,
+        )
+
+        private val ALLOWED_ROOTS = listOf(
+            PinnedRoot(
+                host = "github.com",
+                pathPrefix = "/Yuzuriha03/DVD-Audio-Maker/releases/download/",
+                allowGitHubRedirects = true,
+                connectTimeoutMs = 8_000,
+            ),
+            PinnedRoot(
+                host = "gh-proxy.com",
+                pathPrefix = "/https://github.com/Yuzuriha03/DVD-Audio-Maker/releases/download/",
+                allowGitHubRedirects = false,
+                connectTimeoutMs = 10_000,
+            ),
+            PinnedRoot(
+                host = "gh-proxy.org",
+                pathPrefix = "/https://github.com/Yuzuriha03/DVD-Audio-Maker/releases/download/",
+                allowGitHubRedirects = false,
+                connectTimeoutMs = 10_000,
+            ),
+            PinnedRoot(
+                host = "dvda.maphymistry.com",
+                pathPrefix = "/releases/download/",
+                allowGitHubRedirects = false,
+                connectTimeoutMs = 15_000,
+            ),
+        )
+
         private const val DOWNLOAD_TIMEOUT_MS = 15L * 60L * 1000L
         private val executor = Executors.newCachedThreadPool()
         private val timer = Executors.newSingleThreadScheduledExecutor()
@@ -278,36 +468,74 @@ internal class UpdateDownloader(
         private val SHA256_HEX = Regex("^[0-9a-fA-F]{64}$")
 
         fun validateUpdateUrl(raw: String): ValidatedUrl? {
+            if (raw.isEmpty() || hasForbiddenUrlChars(raw)) return null
             val uri = runCatching { Uri.parse(raw) }.getOrNull() ?: return null
-            if (uri.scheme != "https" || uri.encodedAuthority != PINNED_HOST) {
-                return null
-            }
-            if (uri.userInfo != null || uri.port != -1 || uri.query != null || uri.fragment != null) {
-                return null
-            }
+            if (uri.scheme != "https") return null
+            val root = ALLOWED_ROOTS.firstOrNull { it.host == uri.host } ?: return null
+            val authority = uri.encodedAuthority ?: return null
+            if (authority != root.host && authority != "${root.host}:443") return null
+            if (uri.userInfo != null || uri.query != null || uri.fragment != null) return null
+            val port = uri.port
+            if (port != -1 && port != 443) return null
             val path = uri.path ?: return null
-            if (uri.encodedPath != path || !path.startsWith(DOWNLOAD_PATH_PREFIX)) {
-                return null
-            }
-            val remainder = path.removePrefix(DOWNLOAD_PATH_PREFIX)
+            if (uri.encodedPath != path || !path.startsWith(root.pathPrefix)) return null
+            val remainder = path.removePrefix(root.pathPrefix)
             val separator = remainder.indexOf('/')
-            if (separator <= 0 || separator != remainder.lastIndexOf('/')) {
-                return null
-            }
+            if (separator <= 0 || separator != remainder.lastIndexOf('/')) return null
             val tag = remainder.substring(0, separator)
             val fileName = remainder.substring(separator + 1)
-            if (!VERSION_TAG.matches(tag)) {
-                return null
-            }
-            if (fileName != "DVD-Audio-Maker-$tag-android-arm64.apk") {
-                return null
-            }
+            if (!VERSION_TAG.matches(tag)) return null
+            if (fileName != "DVD-Audio-Maker-$tag-android-arm64.apk") return null
             return ValidatedUrl(
                 url = uri.toString(),
                 version = tag,
                 fileName = fileName,
             )
         }
+
+        fun endpointFor(rawUrl: String): CandidateEndpoint? {
+            val validated = validateUpdateUrl(rawUrl) ?: return null
+            val uri = runCatching { Uri.parse(validated.url) }.getOrNull() ?: return null
+            val root = ALLOWED_ROOTS.firstOrNull { it.host == uri.host } ?: return null
+            val path = uri.path ?: return null
+            if (!path.startsWith(root.pathPrefix)) return null
+            return CandidateEndpoint(
+                url = validated.url,
+                allowGitHubRedirects = root.allowGitHubRedirects,
+                connectTimeoutMs = root.connectTimeoutMs,
+            )
+        }
+
+        fun validateGitHubRedirectUrl(location: String): URL? {
+            if (location.isEmpty() || location.contains('#') || hasForbiddenUrlChars(location)) {
+                return null
+            }
+            val uri = runCatching { Uri.parse(location) }.getOrNull() ?: return null
+            if (uri.scheme != "https") return null
+            val host = uri.host ?: return null
+            if (host != GITHUB_RELEASE_ASSET_HOST && host != GITHUB_OBJECTS_HOST) return null
+            val authority = uri.encodedAuthority ?: return null
+            if (authority != host && authority != "$host:443") return null
+            if (uri.userInfo != null || authority.contains('@')) return null
+            val port = uri.port
+            if (port != -1 && port != 443) return null
+            val path = uri.path ?: return null
+            if (path.isEmpty() || !path.startsWith("/")) return null
+            val url = runCatching { URL(location) }.getOrNull() ?: return null
+            if (url.protocol != "https" ||
+                url.userInfo != null ||
+                url.host != host ||
+                (url.port != -1 && url.port != 443) ||
+                url.ref != null ||
+                url.path.isNullOrEmpty()
+            ) {
+                return null
+            }
+            return url
+        }
+
+        private fun hasForbiddenUrlChars(raw: String): Boolean =
+            raw.any { it == '\\' || it.isWhitespace() || it < ' ' || it in '\u007f'..'\u009f' }
 
         fun cleanupStaleTemps(context: Context) {
             val updatesDirectory = updatesDirectory(context, create = false) ?: return
@@ -505,6 +733,7 @@ internal object UpdateCoordinator {
         val current = active?.request
         if (current != null) {
             return if (current.url == request.url &&
+                current.candidateUrls == request.candidateUrls &&
                 current.expectedSha256.equals(request.expectedSha256, ignoreCase = true) &&
                 current.expectedSize == request.expectedSize
             ) {

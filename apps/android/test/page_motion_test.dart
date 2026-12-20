@@ -28,7 +28,7 @@ class _Updates extends UpdateService {
   _Updates()
     : super(
         platform: PlatformService(),
-        updateApiUrl: () => throw StateError('Unexpected network request'),
+        updateApiUrls: () => throw StateError('Unexpected network request'),
         selectUpdate: (_, _) => null,
       );
 

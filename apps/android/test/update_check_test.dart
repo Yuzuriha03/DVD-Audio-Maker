@@ -8,14 +8,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 const _download =
-    'https://dvda.maphymistry.com/releases/download/'
+    'https://github.com/Yuzuriha03/DVD-Audio-Maker/releases/download/'
     'v1.3/DVD-Audio-Maker-v1.3-android-arm64.apk';
 
 class _ManualCheck extends UpdateService {
   _ManualCheck(this.result)
     : super(
         platform: PlatformService(),
-        updateApiUrl: () => throw StateError('no network in a widget test'),
+        updateApiUrls: () => throw StateError('no network in a widget test'),
         selectUpdate: (_, _) => throw StateError('unexpected parser call'),
       );
 

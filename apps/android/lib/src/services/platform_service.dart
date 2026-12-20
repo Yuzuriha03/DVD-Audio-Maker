@@ -683,6 +683,7 @@ class PlatformService {
     required String title,
     required String text,
     required String downloadUrl,
+    List<String>? candidateUrls,
     String? version,
     String? expectedSha256,
     int? expectedSize,
@@ -691,12 +692,18 @@ class PlatformService {
     String? readyTitle,
     String? readyText,
   }) async {
+    if (candidateUrls != null &&
+        (candidateUrls.isEmpty ||
+            candidateUrls.any((url) => !url.startsWith('https://')))) {
+      return false;
+    }
     final result = await _invoke<Object?>(
       'showUpdateNotification',
       <String, Object?>{
         'title': title,
         'text': text,
         'downloadUrl': downloadUrl,
+        'candidateUrls': ?candidateUrls,
         'version': ?version,
         'expectedSha256': ?expectedSha256,
         'expectedSize': ?expectedSize,
@@ -720,6 +727,7 @@ class PlatformService {
   Future<bool> startUpdateDownload({
     required String url,
     required String version,
+    List<String>? candidateUrls,
     String? expectedSha256,
     int? expectedSize,
     String? notificationTitle,
@@ -730,11 +738,17 @@ class PlatformService {
     if (!url.startsWith('https://')) {
       return false;
     }
+    if (candidateUrls != null &&
+        (candidateUrls.isEmpty ||
+            candidateUrls.any((candidate) => !candidate.startsWith('https://')))) {
+      return false;
+    }
     final result = await _invoke<Object?>(
       'startUpdateDownload',
       <String, Object?>{
         'url': url,
         'version': version,
+        'candidateUrls': ?candidateUrls,
         'expectedSha256': ?expectedSha256,
         'expectedSize': ?expectedSize,
         'notificationTitle': ?notificationTitle,

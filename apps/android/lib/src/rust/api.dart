@@ -83,8 +83,17 @@ Future<String> exportLog({required int session}) =>
 String filterLog({required String text, required String query}) =>
     RustLib.instance.api.crateApiFilterLog(text: text, query: query);
 
-String updateReleaseApiUrl() =>
-    RustLib.instance.api.crateApiUpdateReleaseApiUrl();
+List<String> updateReleaseApiUrls() =>
+    RustLib.instance.api.crateApiUpdateReleaseApiUrls();
+
+/// Expands a pinned Android ARM64 download URL into the ordered fallback list.
+///
+/// # Errors
+/// Returns an error if the URL is not a pinned Android ARM64 release asset.
+List<String> updateDownloadUrls({required String downloadUrl}) => RustLib
+    .instance
+    .api
+    .crateApiUpdateDownloadUrls(downloadUrl: downloadUrl);
 
 /// Validates the fetched release and returns zero or one Android ARM64 package.
 ///

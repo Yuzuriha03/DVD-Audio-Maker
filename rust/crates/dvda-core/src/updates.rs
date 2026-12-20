@@ -7,9 +7,23 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::fmt;
 
-pub const RELEASE_API_URL: &str = "https://dvda.maphymistry.com/releases/latest";
+pub const RELEASE_API_URL: &str =
+    "https://api.github.com/repos/Yuzuriha03/DVD-Audio-Maker/releases/latest";
 
-const DOWNLOAD_ROOT: &str = "https://dvda.maphymistry.com/releases/download";
+pub const RELEASE_API_URLS: &[&str] = &[
+    RELEASE_API_URL,
+    "https://gh-proxy.com/https://api.github.com/repos/Yuzuriha03/DVD-Audio-Maker/releases/latest",
+    "https://gh-proxy.org/https://api.github.com/repos/Yuzuriha03/DVD-Audio-Maker/releases/latest",
+    "https://dvda.maphymistry.com/releases/latest",
+];
+
+pub const GITHUB_DOWNLOAD_ROOT: &str =
+    "https://github.com/Yuzuriha03/DVD-Audio-Maker/releases/download/";
+pub const GH_PROXY_COM_DOWNLOAD_ROOT: &str =
+    "https://gh-proxy.com/https://github.com/Yuzuriha03/DVD-Audio-Maker/releases/download/";
+pub const GH_PROXY_ORG_DOWNLOAD_ROOT: &str =
+    "https://gh-proxy.org/https://github.com/Yuzuriha03/DVD-Audio-Maker/releases/download/";
+pub const FALLBACK_DOWNLOAD_ROOT: &str = "https://dvda.maphymistry.com/releases/download/";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Platform {
@@ -206,11 +220,61 @@ fn release_body_sha256(body: Option<&str>, filename: &str) -> Result<Option<Stri
     Ok(found)
 }
 
+fn valid_update_filename(tag: &str, file: &str) -> bool {
+    let prefix = format!("DVD-Audio-Maker-{tag}-");
+    let Some(suffix) = file.strip_prefix(&prefix) else {
+        return false;
+    };
+    matches!(
+        suffix,
+        "win-x64.exe" | "win-arm64.exe" | "android-arm64.apk"
+    )
+}
+
+/// Expand a pinned release download URL into the ordered four-endpoint
+/// fallback chain: GitHub, the two mirrors, then the fallback host.
+#[must_use]
+pub fn download_urls_for(download_url: &str) -> Option<Vec<String>> {
+    let suffix = [
+        GITHUB_DOWNLOAD_ROOT,
+        GH_PROXY_COM_DOWNLOAD_ROOT,
+        GH_PROXY_ORG_DOWNLOAD_ROOT,
+        FALLBACK_DOWNLOAD_ROOT,
+    ]
+    .into_iter()
+    .find_map(|root| download_url.strip_prefix(root))?;
+    if suffix.is_empty()
+        || suffix.contains(['?', '#', '\\', '@', '%'])
+        || suffix
+            .chars()
+            .any(|character| character.is_whitespace() || character.is_control())
+    {
+        return None;
+    }
+    let mut segments = suffix.split('/');
+    let tag = segments.next()?;
+    let file = segments.next()?;
+    if tag.is_empty() || file.is_empty() || segments.next().is_some() {
+        return None;
+    }
+    version_number(tag)?;
+    if !valid_update_filename(tag, file) {
+        return None;
+    }
+    Some(vec![
+        format!("{GITHUB_DOWNLOAD_ROOT}{tag}/{file}"),
+        format!("{GH_PROXY_COM_DOWNLOAD_ROOT}{tag}/{file}"),
+        format!("{GH_PROXY_ORG_DOWNLOAD_ROOT}{tag}/{file}"),
+        format!("{FALLBACK_DOWNLOAD_ROOT}{tag}/{file}"),
+    ])
+}
+
 /// Select a newer stable release with an uploaded asset for this platform.
 ///
 /// Returns no update for equal or older releases, drafts, previews, or a release
 /// that has no uploaded package for this platform. Accept only the exact HTTPS
-/// direct-download URL belonging to the pinned update server, tag and asset name.
+/// direct-download URL belonging to a pinned release host, tag and asset name,
+/// and normalize it to the canonical GitHub release download URL.
 ///
 /// # Errors
 /// Returns an error for invalid current or release metadata, or an ambiguous or
@@ -246,8 +310,12 @@ pub fn select_update(
     let Some(asset) = candidates.next() else {
         return Ok(None);
     };
-    let expected = format!("{DOWNLOAD_ROOT}/{}/{file}", release.tag_name);
-    if asset.browser_download_url != expected || candidates.next().is_some() {
+    let github_url = format!("{GITHUB_DOWNLOAD_ROOT}{}/{file}", release.tag_name);
+    let fallback_url = format!("{FALLBACK_DOWNLOAD_ROOT}{}/{file}", release.tag_name);
+    let download_url = asset.browser_download_url.as_str();
+    if (download_url != github_url.as_str() && download_url != fallback_url.as_str())
+        || candidates.next().is_some()
+    {
         return Err(UpdateError::InvalidAsset);
     }
     let asset_sha256 = match asset.digest.as_deref() {
@@ -263,7 +331,7 @@ pub fn select_update(
     };
     Ok(Some(Update {
         version: release.tag_name,
-        download_url: expected,
+        download_url: github_url,
         size: asset.size,
         sha256,
     }))
@@ -274,13 +342,17 @@ mod tests {
     use super::*;
     use serde_json::{Value, json};
 
-    fn asset(tag: &str, suffix: &str) -> Value {
+    fn asset_at(root: &str, tag: &str, suffix: &str) -> Value {
         let name = format!("DVD-Audio-Maker-{tag}-{suffix}");
         json!({
             "name": name,
             "state": "uploaded",
-            "browser_download_url": format!("{DOWNLOAD_ROOT}/{tag}/{name}"),
+            "browser_download_url": format!("{root}{tag}/{name}"),
         })
+    }
+
+    fn asset(tag: &str, suffix: &str) -> Value {
+        asset_at(GITHUB_DOWNLOAD_ROOT, tag, suffix)
     }
 
     fn release(tag: &str) -> Value {
@@ -312,14 +384,120 @@ mod tests {
     }
 
     #[test]
+    fn release_api_url_chain_uses_four_pinned_endpoints_in_priority_order() {
+        assert_eq!(RELEASE_API_URLS.len(), 4);
+        assert_eq!(
+            RELEASE_API_URLS,
+            &[
+                "https://api.github.com/repos/Yuzuriha03/DVD-Audio-Maker/releases/latest",
+                "https://gh-proxy.com/https://api.github.com/repos/Yuzuriha03/DVD-Audio-Maker/releases/latest",
+                "https://gh-proxy.org/https://api.github.com/repos/Yuzuriha03/DVD-Audio-Maker/releases/latest",
+                "https://dvda.maphymistry.com/releases/latest",
+            ]
+        );
+    }
+
+    #[test]
+    fn download_urls_expand_all_pinned_roots_to_the_four_tier_chain() {
+        let expected_order = [
+            GITHUB_DOWNLOAD_ROOT,
+            GH_PROXY_COM_DOWNLOAD_ROOT,
+            GH_PROXY_ORG_DOWNLOAD_ROOT,
+            FALLBACK_DOWNLOAD_ROOT,
+        ];
+        for suffix in ["win-x64.exe", "win-arm64.exe", "android-arm64.apk"] {
+            let file = format!("DVD-Audio-Maker-v1.3-{suffix}");
+            let expected = expected_order
+                .iter()
+                .map(|root| format!("{root}v1.3/{file}"))
+                .collect::<Vec<_>>();
+            for root in expected_order {
+                let input = format!("{root}v1.3/{file}");
+                assert_eq!(download_urls_for(&input), Some(expected.clone()));
+            }
+        }
+    }
+
+    #[test]
+    fn download_urls_reject_untrusted_paths_hosts_and_filenames() {
+        let file = "DVD-Audio-Maker-v1.3-win-x64.exe";
+        let rejected = [
+            format!("http://github.com/Yuzuriha03/DVD-Audio-Maker/releases/download/v1.3/{file}"),
+            format!(
+                "https://github.com.evil.invalid/Yuzuriha03/DVD-Audio-Maker/releases/download/v1.3/{file}"
+            ),
+            format!(
+                "https://not-github.com/Yuzuriha03/DVD-Audio-Maker/releases/download/v1.3/{file}"
+            ),
+            format!(
+                "https://gh-proxy.com/https://github.com.evil.invalid/Yuzuriha03/DVD-Audio-Maker/releases/download/v1.3/{file}"
+            ),
+            format!("https://dvda.maphymistry.com.evil.invalid/releases/download/v1.3/{file}"),
+            format!(
+                "https://user@github.com/Yuzuriha03/DVD-Audio-Maker/releases/download/v1.3/{file}"
+            ),
+            format!("{GITHUB_DOWNLOAD_ROOT}v1.3/{file}?download=1"),
+            format!("{GITHUB_DOWNLOAD_ROOT}v1.3/{file}#fragment"),
+            format!("{GITHUB_DOWNLOAD_ROOT}v1.3/{file}%20"),
+            format!("{GITHUB_DOWNLOAD_ROOT}v1.3/{file}@evil"),
+            format!("{GITHUB_DOWNLOAD_ROOT}v1.3/{file}/extra"),
+            format!("{GITHUB_DOWNLOAD_ROOT}v1.3//{file}"),
+            format!("{GITHUB_DOWNLOAD_ROOT}v1.3/../v1.3/{file}"),
+            format!("{GITHUB_DOWNLOAD_ROOT}v1.3\\{file}"),
+            format!("{GITHUB_DOWNLOAD_ROOT}v1.3/{file} trailing"),
+            format!("{GITHUB_DOWNLOAD_ROOT}v1.3/DVD-Audio-Maker-v1.3-win-x86.exe"),
+            format!("{GITHUB_DOWNLOAD_ROOT}v1.3/DVD-Audio-Maker-v1.4-win-x64.exe"),
+            format!("{GITHUB_DOWNLOAD_ROOT}v1.4/DVD-Audio-Maker-v1.3-win-x64.exe"),
+            format!("{GITHUB_DOWNLOAD_ROOT}v1.3/DVD-Audio-Maker-v1.3-win-x64.exe.exe"),
+            format!("{GITHUB_DOWNLOAD_ROOT}v1/DVD-Audio-Maker-v1-win-x64.exe"),
+            format!("{GITHUB_DOWNLOAD_ROOT}v1.03/DVD-Audio-Maker-v1.03-win-x64.exe"),
+            format!("{GITHUB_DOWNLOAD_ROOT}/v1.3/{file}"),
+            format!("{GITHUB_DOWNLOAD_ROOT}v1.3/"),
+        ];
+        for input in rejected {
+            assert_eq!(download_urls_for(&input), None, "input accepted: {input}");
+        }
+    }
+
+    #[test]
+    fn accepts_github_and_fallback_asset_urls_and_normalizes_to_github() {
+        for root in [GITHUB_DOWNLOAD_ROOT, FALLBACK_DOWNLOAD_ROOT] {
+            let mut candidate = release("v1.3");
+            candidate["assets"] = json!([
+                asset_at(root, "v1.3", "android-arm64.apk"),
+                asset_at(root, "v1.3", "win-arm64.exe"),
+                asset_at(root, "v1.3", "win-x64.exe"),
+            ]);
+            for (platform, suffix) in [
+                (Platform::WindowsX64, "win-x64.exe"),
+                (Platform::WindowsArm64, "win-arm64.exe"),
+                (Platform::AndroidArm64, "android-arm64.apk"),
+            ] {
+                let found = select_update("1.2.0", &candidate.to_string(), platform)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(found.version, "v1.3");
+                assert_eq!(
+                    found.download_url,
+                    format!("{GITHUB_DOWNLOAD_ROOT}v1.3/DVD-Audio-Maker-v1.3-{suffix}")
+                );
+            }
+        }
+    }
+
+    #[test]
     fn compares_numerically_and_selects_only_the_correct_direct_link() {
         assert_eq!(
             RELEASE_API_URL,
-            "https://dvda.maphymistry.com/releases/latest"
+            "https://api.github.com/repos/Yuzuriha03/DVD-Audio-Maker/releases/latest"
         );
         assert_eq!(
-            DOWNLOAD_ROOT,
-            "https://dvda.maphymistry.com/releases/download"
+            GITHUB_DOWNLOAD_ROOT,
+            "https://github.com/Yuzuriha03/DVD-Audio-Maker/releases/download/"
+        );
+        assert_eq!(
+            FALLBACK_DOWNLOAD_ROOT,
+            "https://dvda.maphymistry.com/releases/download/"
         );
         let latest = release("v1.10").to_string();
         for (platform, suffix) in [
@@ -331,7 +509,7 @@ mod tests {
             assert_eq!(found.version, "v1.10");
             assert_eq!(
                 found.download_url,
-                format!("{DOWNLOAD_ROOT}/v1.10/DVD-Audio-Maker-v1.10-{suffix}")
+                format!("{GITHUB_DOWNLOAD_ROOT}v1.10/DVD-Audio-Maker-v1.10-{suffix}")
             );
         }
         assert!(
@@ -406,7 +584,8 @@ mod tests {
         for url in [
             "https://dvda.maphymistry.com.evil.invalid/releases/download/v1.3/DVD-Audio-Maker-v1.3-win-x64.exe",
             "https://updates.maphymistry.com/releases/download/v1.3/DVD-Audio-Maker-v1.3-win-x64.exe",
-            "https://github.com/Yuzuriha03/DVD-Audio-Maker/releases/download/v1.3/DVD-Audio-Maker-v1.3-win-x64.exe",
+            "https://gh-proxy.com/https://github.com/Yuzuriha03/DVD-Audio-Maker/releases/download/v1.3/DVD-Audio-Maker-v1.3-win-x64.exe",
+            "https://github.com.evil.invalid/Yuzuriha03/DVD-Audio-Maker/releases/download/v1.3/DVD-Audio-Maker-v1.3-win-x64.exe",
             "http://dvda.maphymistry.com/releases/download/v1.3/DVD-Audio-Maker-v1.3-win-x64.exe",
             "https://dvda.maphymistry.com/Yuzuriha03/DVD-Audio-Maker/releases/download/v1.3/DVD-Audio-Maker-v1.3-win-x64.exe",
             "https://dvda.maphymistry.com/releases/latest/v1.3/DVD-Audio-Maker-v1.3-win-x64.exe",

@@ -2728,7 +2728,7 @@ mod tests {
         assert!(!state.close_when_done);
         state.dialog_action = DialogAction::Download(dvda_core::updates::Update {
             version: "v1.3".into(),
-            download_url: "https://dvda.maphymistry.com/releases/download/v1.3/app.exe".into(),
+            download_url: "https://github.com/Yuzuriha03/DVD-Audio-Maker/releases/download/v1.3/DVD-Audio-Maker-v1.3-win-x64.exe".into(),
             size: Some(65_536),
             sha256: Some("ab".repeat(32)),
         });

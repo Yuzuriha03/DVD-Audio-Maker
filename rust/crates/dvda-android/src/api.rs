@@ -915,10 +915,25 @@ pub struct AndroidUpdate {
     pub download_url: String,
 }
 
+/// Ordered release API endpoints shared with the desktop client.
 #[frb(sync)]
 #[must_use]
-pub fn update_release_api_url() -> String {
-    dvda_core::updates::RELEASE_API_URL.to_owned()
+pub fn update_release_api_urls() -> Vec<String> {
+    dvda_core::updates::RELEASE_API_URLS
+        .iter()
+        .map(|url| (*url).to_owned())
+        .collect()
+}
+
+/// Expand an Android release APK download URL into the ordered fallback chain.
+///
+/// # Errors
+/// Returns an error when the URL is not a pinned Android update download URL.
+#[frb(sync)]
+pub fn update_download_urls(download_url: String) -> Result<Vec<String>, String> {
+    dvda_core::updates::download_urls_for(&download_url)
+        .filter(|_| download_url.ends_with("-android-arm64.apk"))
+        .ok_or_else(|| "Invalid Android update download URL".to_owned())
 }
 
 /// Validates the fetched release and returns zero or one Android ARM64 package.
@@ -953,24 +968,82 @@ mod tests {
     static API_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
+    fn bridge_exposes_update_endpoint_chains_in_priority_order() {
+        const FILE: &str = "DVD-Audio-Maker-v1.3-android-arm64.apk";
+        assert_eq!(
+            update_release_api_urls(),
+            vec![
+                "https://api.github.com/repos/Yuzuriha03/DVD-Audio-Maker/releases/latest"
+                    .to_owned(),
+                "https://gh-proxy.com/https://api.github.com/repos/Yuzuriha03/DVD-Audio-Maker/releases/latest"
+                    .to_owned(),
+                "https://gh-proxy.org/https://api.github.com/repos/Yuzuriha03/DVD-Audio-Maker/releases/latest"
+                    .to_owned(),
+                "https://dvda.maphymistry.com/releases/latest".to_owned(),
+            ]
+        );
+
+        let expected_download_urls = vec![
+            format!("https://github.com/Yuzuriha03/DVD-Audio-Maker/releases/download/v1.3/{FILE}"),
+            format!(
+                "https://gh-proxy.com/https://github.com/Yuzuriha03/DVD-Audio-Maker/releases/download/v1.3/{FILE}"
+            ),
+            format!(
+                "https://gh-proxy.org/https://github.com/Yuzuriha03/DVD-Audio-Maker/releases/download/v1.3/{FILE}"
+            ),
+            format!("https://dvda.maphymistry.com/releases/download/v1.3/{FILE}"),
+        ];
+        for root in [
+            "https://github.com/Yuzuriha03/DVD-Audio-Maker/releases/download/",
+            "https://dvda.maphymistry.com/releases/download/",
+        ] {
+            let input = format!("{root}v1.3/{FILE}");
+            assert_eq!(
+                update_download_urls(input),
+                Ok(expected_download_urls.clone())
+            );
+        }
+        for rejected in [
+            "https://github.com/Yuzuriha03/DVD-Audio-Maker/releases/download/v1.3/DVD-Audio-Maker-v1.3-win-x64.exe",
+            "https://github.com.evil.invalid/Yuzuriha03/DVD-Audio-Maker/releases/download/v1.3/DVD-Audio-Maker-v1.3-android-arm64.apk",
+            "https://user@github.com/Yuzuriha03/DVD-Audio-Maker/releases/download/v1.3/DVD-Audio-Maker-v1.3-android-arm64.apk",
+            "http://dvda.maphymistry.com/releases/download/v1.3/DVD-Audio-Maker-v1.3-android-arm64.apk",
+        ] {
+            assert_eq!(
+                update_download_urls(rejected.to_owned()),
+                Err("Invalid Android update download URL".to_owned())
+            );
+        }
+    }
+
+    #[test]
     fn bridge_checks_installed_version_and_only_returns_android_assets() {
-        const LINK: &str = "https://dvda.maphymistry.com/releases/download/v1.3/DVD-Audio-Maker-v1.3-android-arm64.apk";
-        let metadata = serde_json::json!({
-            "tag_name": "v1.3", "draft": false, "prerelease": false,
-            "assets": [{
-                "name": "DVD-Audio-Maker-v1.3-android-arm64.apk",
-                "state": "uploaded", "browser_download_url": LINK,
-            }],
-        });
-        let results = select_update("1.2.0".into(), metadata.to_string()).unwrap();
-        assert_eq!(results.len(), 1);
-        let result = &results[0];
-        assert_eq!(result.version, "v1.3");
-        assert_eq!(result.download_url, LINK);
-        assert!(select_update("1.3.0".into(), metadata.to_string())
-            .unwrap()
-            .is_empty());
-        assert!(select_update("1.2.0".into(), "invalid data".into()).is_err());
+        const FILE: &str = "DVD-Audio-Maker-v1.3-android-arm64.apk";
+        const CANONICAL: &str = "https://github.com/Yuzuriha03/DVD-Audio-Maker/releases/download/v1.3/DVD-Audio-Maker-v1.3-android-arm64.apk";
+        for link in [
+            CANONICAL,
+            "https://dvda.maphymistry.com/releases/download/v1.3/DVD-Audio-Maker-v1.3-android-arm64.apk",
+        ] {
+            let metadata = serde_json::json!({
+                "tag_name": "v1.3", "draft": false, "prerelease": false,
+                "assets": [{
+                    "name": FILE,
+                    "state": "uploaded", "browser_download_url": link,
+                }],
+            });
+            let results = select_update("1.2.0".into(), metadata.to_string()).unwrap();
+            assert_eq!(results.len(), 1);
+            let result = &results[0];
+            assert_eq!(result.version, "v1.3");
+            assert_eq!(result.download_url, CANONICAL);
+            assert_eq!(
+                select_update("1.3.0".into(), metadata.to_string())
+                    .unwrap()
+                    .len(),
+                0
+            );
+            assert!(select_update("1.2.0".into(), "invalid data".into()).is_err());
+        }
     }
 
     #[test]

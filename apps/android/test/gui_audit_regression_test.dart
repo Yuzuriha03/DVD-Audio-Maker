@@ -80,7 +80,7 @@ class _StubUpdateService extends UpdateService {
   _StubUpdateService({required this.version})
     : super(
         platform: _StubPlatform(),
-        updateApiUrl: () => 'https://example.invalid/releases/latest',
+        updateApiUrls: () => const ['https://example.invalid/releases/latest'],
         selectUpdate: (_, _) => null,
       );
 

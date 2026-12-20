@@ -1725,6 +1725,27 @@ class MainActivity : FlutterActivity() {
             val value = args[key]
             if (value != null && value !is String) return null
         }
+        val candidateUrlsArg = args["candidateUrls"]
+        val candidateUrls = if (candidateUrlsArg == null) {
+            listOf(validated.url)
+        } else {
+            val entries = candidateUrlsArg as? List<*> ?: return null
+            val unique = linkedSetOf<String>()
+            for (entry in entries) {
+                if (entry !is String) return null
+                val candidate = UpdateDownloader.validateUpdateUrl(entry) ?: return null
+                if (candidate.version != validated.version ||
+                    candidate.fileName != validated.fileName
+                ) {
+                    return null
+                }
+                unique.add(candidate.url)
+            }
+            if (unique.isEmpty()) return null
+            val deduped = unique.toList()
+            if (deduped.first() != validated.url) return null
+            deduped
+        }
         return UpdateDownloader.Request(
             url = validated.url,
             version = validated.version,
@@ -1734,6 +1755,7 @@ class MainActivity : FlutterActivity() {
             verifyingText = (args["verifyingText"] as? String).orEmpty(),
             readyTitle = (args["readyTitle"] as? String).orEmpty(),
             readyText = (args["readyText"] as? String).orEmpty(),
+            candidateUrls = candidateUrls,
         ).takeIf { it.isValid() }
     }
 
@@ -1899,11 +1921,17 @@ class MainActivity : FlutterActivity() {
     }
 
     /**
-     * Only the pinned Android ARM64 release asset:
-     * https://dvda.maphymistry.com/releases/download/<tag>/DVD-Audio-Maker-<tag>-android-arm64.apk
-     * with a numeric tag, no query/fragment/userinfo and no encoded path
-     * differences. Everything else is rejected so update actions can never
-     * open an arbitrary URL.
+     * Only pinned Android ARM64 release assets from the allowlist shared with
+     * [UpdateDownloader] are accepted:
+     * - https://github.com/Yuzuriha03/DVD-Audio-Maker/releases/download/<tag>/DVD-Audio-Maker-<tag>-android-arm64.apk
+     * - https://gh-proxy.com/https://github.com/Yuzuriha03/DVD-Audio-Maker/releases/download/<tag>/...
+     * - https://gh-proxy.org/https://github.com/Yuzuriha03/DVD-Audio-Maker/releases/download/<tag>/...
+     * - https://dvda.maphymistry.com/releases/download/<tag>/DVD-Audio-Maker-<tag>-android-arm64.apk
+     * Candidate URL generation and ordering come from the Rust update core;
+     * Kotlin enforces this pinned security allowlist for every candidate. Each
+     * URL must use a numeric tag, no query/fragment/userinfo and no encoded
+     * path differences. Everything else is rejected so update actions can
+     * never open an arbitrary URL.
      */
     private fun updateDownloadUri(raw: String): Uri? {
         return UpdateDownloader.validateUpdateUrl(raw)?.let { validated ->

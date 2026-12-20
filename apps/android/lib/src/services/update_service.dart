@@ -9,8 +9,18 @@ import '../../bridge.dart';
 import '../localization/app_strings.dart';
 import 'platform_service.dart';
 
-/// Returns the fixed release API URL supplied by the shared core.
-typedef UpdateApiUrl = String Function();
+/// Returns the ordered release API endpoints supplied by the shared core.
+typedef UpdateApiUrls = List<String> Function();
+
+/// Expands a pinned download URL into ordered fallback endpoints via Rust.
+typedef UpdateDownloadUrls = List<String> Function(String downloadUrl);
+
+const List<Duration> _apiAttemptBudgets = <Duration>[
+  Duration(seconds: 5),
+  Duration(seconds: 6),
+  Duration(seconds: 6),
+  Duration(seconds: 10),
+];
 
 /// Parses a release payload with the shared Rust rule and compares versions.
 ///
@@ -192,29 +202,32 @@ String? parseReleaseBodySha256(String body, String expectedName) {
 class UpdateService extends ChangeNotifier {
   UpdateService({
     required this._platform,
-    required this._updateApiUrl,
+    required this._updateApiUrls,
     required this._selectUpdate,
+    this._updateDownloadUrls,
     HttpClient Function()? clientFactory,
-    this.connectTimeout = const Duration(seconds: 10),
-    this.totalTimeout = const Duration(seconds: 20),
+    this.connectTimeout = const Duration(seconds: 6),
+    this.totalTimeout = const Duration(seconds: 28),
     this.maxResponseBytes = 1024 * 1024,
   }) : _clientFactory = clientFactory ?? (() => HttpClient()) {
     _platform.onUpdateDownloadProgress = _handleDownloadEvent;
     unawaited(syncNativeDownloadState());
   }
 
-  /// Production wiring: both callbacks are implemented by the shared bridge.
+  /// Production wiring: endpoint lists and selection come from the shared bridge.
   factory UpdateService.forCurrentApp(PlatformService platform) {
     return UpdateService(
       platform: platform,
-      updateApiUrl: AppBridge.updateReleaseApiUrl,
+      updateApiUrls: AppBridge.updateReleaseApiUrls,
       selectUpdate: AppBridge.selectUpdate,
+      updateDownloadUrls: AppBridge.updateDownloadUrls,
     );
   }
 
   final PlatformService _platform;
-  final UpdateApiUrl _updateApiUrl;
+  final UpdateApiUrls _updateApiUrls;
   final SelectUpdate _selectUpdate;
+  final UpdateDownloadUrls? _updateDownloadUrls;
   final HttpClient Function() _clientFactory;
   final Duration connectTimeout;
   final Duration totalTimeout;
@@ -365,6 +378,27 @@ class UpdateService extends ChangeNotifier {
     }
   }
 
+  List<String>? _resolveDownloadUrls(String url) {
+    final List<String> candidates;
+    try {
+      candidates = _updateDownloadUrls?.call(url) ?? <String>[url];
+    } catch (_) {
+      return null;
+    }
+    final cleaned = <String>[];
+    for (final raw in candidates) {
+      final candidate = raw.trim();
+      final uri = Uri.tryParse(candidate);
+      if (uri == null || uri.scheme != 'https' || uri.host.isEmpty) {
+        return null;
+      }
+      if (!cleaned.contains(candidate)) {
+        cleaned.add(candidate);
+      }
+    }
+    return cleaned.isEmpty ? null : cleaned;
+  }
+
   /// Starts an in-app background APK download and launches the Android package
   /// installer once verified.
   Future<bool> startDownload(
@@ -384,6 +418,14 @@ class UpdateService extends ChangeNotifier {
       _notify();
       return false;
     }
+    final candidateUrls = _resolveDownloadUrls(url);
+    if (candidateUrls == null) {
+      _downloadVersion = version;
+      _downloadPhase = UpdateDownloadPhase.failed;
+      _downloadError = 'invalid download URL';
+      _notify();
+      return false;
+    }
     _downloadVersion = version;
     _downloadUrl = url;
     _downloadSha256 = sha256;
@@ -395,6 +437,7 @@ class UpdateService extends ChangeNotifier {
       final started = await _platform.startUpdateDownload(
         url: url,
         version: version,
+        candidateUrls: candidateUrls,
         expectedSha256: sha256,
         expectedSize: result.expectedSize,
         notificationTitle: strings.updateDownloading(version),
@@ -593,77 +636,123 @@ class UpdateService extends ChangeNotifier {
     if (current == null || current.trim().isEmpty) {
       return UpdateCheckResult.failed('installed version unavailable');
     }
-    final rawApi = _updateApiUrl().trim();
-    final apiUri = Uri.tryParse(rawApi);
-    if (apiUri == null || apiUri.scheme != 'https' || apiUri.host.isEmpty) {
+    final trimmedCurrent = current.trim();
+    final rawCandidates = _updateApiUrls();
+    if (rawCandidates.isEmpty) {
       return UpdateCheckResult.failed('invalid release API URL');
     }
-    HttpClient? client;
-    // One overall deadline covers connect, headers and body. The per-step
-    // timeouts below all use the remaining budget so a slow drip cannot extend
-    // the total check time.
+    // One overall deadline covers connect, headers and body across all tiers.
+    // Each tier also gets its own budget so one stalled endpoint cannot starve
+    // the fallback mirrors.
     final elapsed = Stopwatch()..start();
-    Duration remaining() {
-      final left = totalTimeout - elapsed.elapsed;
-      if (left <= Duration.zero) {
-        throw TimeoutException('release check timed out');
+    UpdateCheckResult? lastFailure;
+    var allNetworkFailures = true;
+
+    for (var i = 0; i < rawCandidates.length; i++) {
+      final rawApi = rawCandidates[i].trim();
+      final apiUri = Uri.tryParse(rawApi);
+      if (apiUri == null || apiUri.scheme != 'https' || apiUri.host.isEmpty) {
+        lastFailure = UpdateCheckResult.failed('invalid release API URL');
+        allNetworkFailures = false;
+        continue;
       }
-      return left;
+      final overallLeft = totalTimeout - elapsed.elapsed;
+      if (overallLeft <= Duration.zero) {
+        lastFailure = UpdateCheckResult.networkFailed('release API timed out');
+        break;
+      }
+      final tierBudget = i < _apiAttemptBudgets.length
+          ? _apiAttemptBudgets[i]
+          : _apiAttemptBudgets.last;
+      final budget = tierBudget < overallLeft ? tierBudget : overallLeft;
+      final attemptDeadline = elapsed.elapsed + budget;
+      Duration attemptRemaining() {
+        final left = attemptDeadline - elapsed.elapsed;
+        final totalLeft = totalTimeout - elapsed.elapsed;
+        final effective = left < totalLeft ? left : totalLeft;
+        if (effective <= Duration.zero) {
+          throw TimeoutException('release check timed out');
+        }
+        return effective;
+      }
+
+      HttpClient? client;
+      try {
+        client = _clientFactory();
+        client.connectionTimeout = connectTimeout < budget
+            ? connectTimeout
+            : budget;
+        final request = await client
+            .getUrl(apiUri)
+            .timeout(attemptRemaining());
+        // A redirect could point at an unexpected host; every API endpoint is
+        // fixed, so any redirect falls back instead of being followed.
+        request.followRedirects = false;
+        request.headers.set(
+          HttpHeaders.userAgentHeader,
+          'DVD-Audio-Maker-Android/$trimmedCurrent',
+        );
+        request.headers.set(
+          HttpHeaders.acceptHeader,
+          'application/vnd.github+json, application/json',
+        );
+        final response = await request.close().timeout(attemptRemaining());
+        // Strictly 200: redirects are disabled and any other status triggers
+        // fallback to the next configured endpoint.
+        if (response.statusCode != HttpStatus.ok) {
+          lastFailure = UpdateCheckResult.failed(
+            'release API returned HTTP ${response.statusCode}',
+          );
+          allNetworkFailures = false;
+          continue;
+        }
+        final declared = response.contentLength;
+        if (declared > maxResponseBytes) {
+          lastFailure = UpdateCheckResult.failed('release payload too large');
+          allNetworkFailures = false;
+          continue;
+        }
+        final bytes = await _readCapped(response).timeout(attemptRemaining());
+        final body = utf8.decode(bytes);
+        final selected = _selectUpdate(trimmedCurrent, body);
+        if (selected == null) {
+          return UpdateCheckResult.upToDate();
+        }
+        final downloadUrl = selected.downloadUrl.trim();
+        final downloadUri = Uri.tryParse(downloadUrl);
+        if (downloadUri == null ||
+            downloadUri.scheme != 'https' ||
+            downloadUri.host.isEmpty) {
+          lastFailure = UpdateCheckResult.failed('invalid download URL');
+          allNetworkFailures = false;
+          continue;
+        }
+        final integrity = _extractAndroidAssetIntegrity(body, selected.version);
+        return UpdateCheckResult.updateAvailable(
+          version: selected.version,
+          downloadUrl: downloadUrl,
+          expectedSha256: integrity.sha256,
+          expectedSize: integrity.size,
+        );
+      } on TimeoutException {
+        lastFailure = UpdateCheckResult.networkFailed('release API timed out');
+      } on IOException {
+        // Socket/TLS/connection failures: reachable-network category.
+        lastFailure = UpdateCheckResult.networkFailed(
+          'release API unreachable',
+        );
+      } catch (error) {
+        lastFailure = UpdateCheckResult.failed(error.toString());
+        allNetworkFailures = false;
+      } finally {
+        client?.close(force: true);
+      }
     }
 
-    try {
-      client = _clientFactory();
-      client.connectionTimeout = connectTimeout;
-      final request = await client.getUrl(apiUri).timeout(remaining());
-      // A redirect could point at an unexpected host; the API URL is fixed, so
-      // any redirect is treated as a failed check instead of followed.
-      request.followRedirects = false;
-      request.headers.set(
-        HttpHeaders.userAgentHeader,
-        'DVD-Audio-Maker-Android/${current.trim()}',
-      );
-      final response = await request.close().timeout(remaining());
-      // Strictly 200: redirects are disabled and any other status is an
-      // invalid release response, not a network-availability problem.
-      if (response.statusCode != HttpStatus.ok) {
-        return UpdateCheckResult.failed(
-          'release API returned HTTP ${response.statusCode}',
-        );
-      }
-      final declared = response.contentLength;
-      if (declared > maxResponseBytes) {
-        return UpdateCheckResult.failed('release payload too large');
-      }
-      final bytes = await _readCapped(response).timeout(remaining());
-      final body = utf8.decode(bytes);
-      final selected = _selectUpdate(current.trim(), body);
-      if (selected == null) {
-        return UpdateCheckResult.upToDate();
-      }
-      final downloadUrl = selected.downloadUrl.trim();
-      final downloadUri = Uri.tryParse(downloadUrl);
-      if (downloadUri == null ||
-          downloadUri.scheme != 'https' ||
-          downloadUri.host.isEmpty) {
-        return UpdateCheckResult.failed('invalid download URL');
-      }
-      final integrity = _extractAndroidAssetIntegrity(body, selected.version);
-      return UpdateCheckResult.updateAvailable(
-        version: selected.version,
-        downloadUrl: downloadUrl,
-        expectedSha256: integrity.sha256,
-        expectedSize: integrity.size,
-      );
-    } on TimeoutException {
-      return UpdateCheckResult.networkFailed('release API timed out');
-    } on IOException {
-      // Socket/TLS/connection failures: reachable-network category.
-      return UpdateCheckResult.networkFailed('release API unreachable');
-    } catch (error) {
-      return UpdateCheckResult.failed(error.toString());
-    } finally {
-      client?.close(force: true);
+    if (allNetworkFailures && lastFailure != null) {
+      return lastFailure;
     }
+    return lastFailure ?? UpdateCheckResult.failed('release API failed');
   }
 
   Future<List<int>> _readCapped(HttpClientResponse response) async {
@@ -687,22 +776,26 @@ class UpdateService extends ChangeNotifier {
         _postedVersion == result.version) {
       return;
     }
+    final candidateUrls = _resolveDownloadUrls(result.downloadUrl.trim());
     var posted = false;
-    try {
-      posted = await _platform.showUpdateNotification(
-        title: strings.updateNotificationTitle,
-        text: strings.updateNotificationText(result.version),
-        downloadUrl: result.downloadUrl,
-        version: result.version,
-        expectedSha256: result.expectedSha256,
-        expectedSize: result.expectedSize,
-        notificationTitle: strings.updateDownloading(result.version),
-        verifyingText: strings.updateVerifying(result.version),
-        readyTitle: strings.updateReadyTitle,
-        readyText: strings.updateReadyText(result.version),
-      );
-    } catch (_) {
-      posted = false;
+    if (candidateUrls != null) {
+      try {
+        posted = await _platform.showUpdateNotification(
+          title: strings.updateNotificationTitle,
+          text: strings.updateNotificationText(result.version),
+          downloadUrl: result.downloadUrl,
+          candidateUrls: candidateUrls,
+          version: result.version,
+          expectedSha256: result.expectedSha256,
+          expectedSize: result.expectedSize,
+          notificationTitle: strings.updateDownloading(result.version),
+          verifyingText: strings.updateVerifying(result.version),
+          readyTitle: strings.updateReadyTitle,
+          readyText: strings.updateReadyText(result.version),
+        );
+      } catch (_) {
+        posted = false;
+      }
     }
     if (_disposed || _manualEpoch != epoch) {
       if (posted) await _clearUpdateNotification();

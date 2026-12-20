@@ -6,8 +6,25 @@ import 'package:dvda_maker/src/services/platform_service.dart';
 import 'package:dvda_maker/src/services/update_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+const _githubApiUrl =
+    'https://api.github.com/repos/Yuzuriha03/DVD-Audio-Maker/releases/latest';
+const _fallbackApiUrls = <String>[
+  _githubApiUrl,
+  'https://gh-proxy.com/https://api.github.com/repos/Yuzuriha03/DVD-Audio-Maker/releases/latest',
+  'https://gh-proxy.org/https://api.github.com/repos/Yuzuriha03/DVD-Audio-Maker/releases/latest',
+  'https://dvda.maphymistry.com/releases/latest',
+];
+const _fallbackDownloadUrls = <String>[
+  _url,
+  'https://gh-proxy.com/https://github.com/Yuzuriha03/DVD-Audio-Maker/releases/download/'
+      'v1.3/DVD-Audio-Maker-v1.3-android-arm64.apk',
+  'https://gh-proxy.org/https://github.com/Yuzuriha03/DVD-Audio-Maker/releases/download/'
+      'v1.3/DVD-Audio-Maker-v1.3-android-arm64.apk',
+  'https://dvda.maphymistry.com/releases/download/'
+      'v1.3/DVD-Audio-Maker-v1.3-android-arm64.apk',
+];
 const _url =
-    'https://dvda.maphymistry.com/releases/download/'
+    'https://github.com/Yuzuriha03/DVD-Audio-Maker/releases/download/'
     'v1.3/DVD-Audio-Maker-v1.3-android-arm64.apk';
 const _sha256 =
     '93d23f4621c73b4fbfe80bccbc26e13749637afc4fa6b3cb3ed59eee1f77012d';
@@ -17,7 +34,9 @@ class _Platform extends PlatformService {
 
   final bool allowNotifications;
   final posted = <String>[];
+  final postedCandidates = <List<String>?>[];
   final startedDownloads = <String>[];
+  final startedCandidates = <List<String>?>[];
   bool cancelled = false;
   bool installed = false;
 
@@ -30,6 +49,7 @@ class _Platform extends PlatformService {
     required String title,
     required String text,
     required String downloadUrl,
+    List<String>? candidateUrls,
     String? version,
     String? expectedSha256,
     int? expectedSize,
@@ -39,6 +59,7 @@ class _Platform extends PlatformService {
     String? readyText,
   }) async {
     posted.add(downloadUrl);
+    postedCandidates.add(candidateUrls);
     return allowNotifications;
   }
 
@@ -49,6 +70,7 @@ class _Platform extends PlatformService {
   Future<bool> startUpdateDownload({
     required String url,
     required String version,
+    List<String>? candidateUrls,
     String? expectedSha256,
     int? expectedSize,
     String? notificationTitle,
@@ -57,6 +79,7 @@ class _Platform extends PlatformService {
     String? readyText,
   }) async {
     startedDownloads.add(url);
+    startedCandidates.add(candidateUrls);
     return true;
   }
 
@@ -159,14 +182,42 @@ class _Client implements HttpClient {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+class _RoutingClient implements HttpClient {
+  _RoutingClient(this.handler, this.requestedUrls);
+  final Future<HttpClientResponse> Function(Uri url) handler;
+  final List<String> requestedUrls;
+  final List<_Request> requests = [];
+  int closedCount = 0;
+
+  @override
+  Duration? connectionTimeout;
+
+  @override
+  Future<HttpClientRequest> getUrl(Uri url) async {
+    expect(url.scheme, 'https');
+    requestedUrls.add(url.toString());
+    final req = _Request(() => handler(url));
+    requests.add(req);
+    return req;
+  }
+
+  @override
+  void close({bool force = false}) => closedCount++;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 UpdateService _service(
   _Platform platform,
   _Client client, {
   bool newer = false,
+  UpdateDownloadUrls? updateDownloadUrls,
 }) {
   return UpdateService(
     platform: platform,
-    updateApiUrl: () => 'https://dvda.maphymistry.com/releases/latest',
+    updateApiUrls: () => const ['https://example.invalid/releases/latest'],
+    updateDownloadUrls: updateDownloadUrls,
     selectUpdate: (version, body) {
       expect(version, '1.2.0');
       if (body != 'fixture') throw const FormatException('invalid fixture');
@@ -357,6 +408,165 @@ void main() {
       expect(parseReleaseBodySha256(backtickBody, apk), _sha256);
       expect(parseReleaseBodySha256(plainBody, apk), _sha256);
       expect(parseReleaseBodySha256(wrongHeadingBody, apk), isNull);
+    },
+  );
+
+  test('fallback chain succeeds at Tier 1 without hitting mirrors', () async {
+    final platform = _Platform();
+    final visited = <String>[];
+    final clients = <_RoutingClient>[];
+    final service = UpdateService(
+      platform: platform,
+      updateApiUrls: () => _fallbackApiUrls,
+      updateDownloadUrls: (_) => _fallbackDownloadUrls,
+      selectUpdate: (version, body) =>
+          body == 'fixture' ? (version: 'v1.3', downloadUrl: _url) : null,
+      clientFactory: () {
+        final client = _RoutingClient(
+          (url) async => _Response(200, 'fixture'.codeUnits),
+          visited,
+        );
+        clients.add(client);
+        return client;
+      },
+    );
+    final result = await service.check(manual: true);
+    expect(result.outcome, UpdateCheckOutcome.updateAvailable);
+    expect(result.downloadUrl, _url);
+    expect(visited, [_githubApiUrl]);
+    expect(clients.every((c) => c.closedCount == 1), isTrue);
+    expect(clients.first.requests.first.followRedirects, isFalse);
+    service.dispose();
+  });
+
+  test(
+    'fallback chain tries gh-proxy.com, gh-proxy.org, then maphymistry',
+    () async {
+      for (final successIndex in [1, 2, 3]) {
+        final platform = _Platform();
+        final visited = <String>[];
+        final clients = <_RoutingClient>[];
+        final service = UpdateService(
+          platform: platform,
+          updateApiUrls: () => _fallbackApiUrls,
+          updateDownloadUrls: (_) => _fallbackDownloadUrls,
+          selectUpdate: (version, body) =>
+              body == 'fixture' ? (version: 'v1.3', downloadUrl: _url) : null,
+          clientFactory: () {
+            final client = _RoutingClient((url) async {
+              final idx = _fallbackApiUrls.indexOf(url.toString());
+              if (idx == 0) {
+                throw const SocketException('blocked');
+              }
+              if (idx == 1 && successIndex > 1) {
+                return _Response(403, 'forbidden'.codeUnits);
+              }
+              if (idx == 2 && successIndex > 2) {
+                throw TimeoutException('slow mirror');
+              }
+              return _Response(200, 'fixture'.codeUnits);
+            }, visited);
+            clients.add(client);
+            return client;
+          },
+        );
+        final result = await service.check(manual: true);
+        expect(result.outcome, UpdateCheckOutcome.updateAvailable);
+        expect(visited, _fallbackApiUrls.sublist(0, successIndex + 1));
+        expect(clients.every((c) => c.closedCount == 1), isTrue);
+        service.dispose();
+      }
+    },
+  );
+
+  test(
+    'fallback chain returns networkFailed when all 4 tiers fail with network errors',
+    () async {
+      final platform = _Platform();
+      final visited = <String>[];
+      final clients = <_RoutingClient>[];
+      final service = UpdateService(
+        platform: platform,
+        updateApiUrls: () => _fallbackApiUrls,
+        selectUpdate: (_, _) => null,
+        clientFactory: () {
+          final client = _RoutingClient(
+            (_) async => throw const SocketException('offline'),
+            visited,
+          );
+          clients.add(client);
+          return client;
+        },
+      );
+      final result = await service.check(manual: true);
+      expect(result.outcome, UpdateCheckOutcome.networkFailed);
+      expect(visited, _fallbackApiUrls);
+      expect(clients.every((c) => c.closedCount == 1), isTrue);
+      service.dispose();
+    },
+  );
+
+  test(
+    'updateDownloadUrls forwards ordered candidateUrls and rejects invalid lists',
+    () async {
+      final platform = _Platform(allowNotifications: true);
+      final client = _Client(
+        _Request(() async => _Response(200, 'fixture'.codeUnits)),
+      );
+      final service = _service(
+        platform,
+        client,
+        newer: true,
+        updateDownloadUrls: (_) => _fallbackDownloadUrls,
+      );
+      await service.autoCheck(strings);
+      expect(platform.postedCandidates, [_fallbackDownloadUrls]);
+
+      final started = await service.startDownload(
+        UpdateCheckResult.updateAvailable(
+          version: 'v1.3',
+          downloadUrl: _url,
+          expectedSha256: _sha256,
+        ),
+        strings,
+      );
+      expect(started, isTrue);
+      expect(platform.startedCandidates, [_fallbackDownloadUrls]);
+      service.dispose();
+
+      // Empty, throwing, or non-HTTPS candidate lists must be rejected.
+      for (final resolver in <UpdateDownloadUrls>[
+        (_) => const [],
+        (_) => throw const FormatException('bad url'),
+        (_) => const ['http://example.invalid/app.apk'],
+      ]) {
+        final badPlatform = _Platform(allowNotifications: true);
+        final badClient = _Client(
+          _Request(() async => _Response(200, 'fixture'.codeUnits)),
+        );
+        final badService = _service(
+          badPlatform,
+          badClient,
+          newer: true,
+          updateDownloadUrls: resolver,
+        );
+        await badService.autoCheck(strings);
+        expect(badPlatform.posted, isEmpty);
+        expect(badService.inAppNotice, isTrue);
+
+        final ok = await badService.startDownload(
+          UpdateCheckResult.updateAvailable(
+            version: 'v1.3',
+            downloadUrl: _url,
+            expectedSha256: _sha256,
+          ),
+          strings,
+        );
+        expect(ok, isFalse);
+        expect(badPlatform.startedDownloads, isEmpty);
+        expect(badService.downloadPhase, UpdateDownloadPhase.failed);
+        badService.dispose();
+      }
     },
   );
 }
